@@ -1,0 +1,677 @@
+import test from "node:test";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import assert from "node:assert/strict";
+import type { PluginFrontendContext, PluginNotification } from "learnharness-plugin-api";
+import { DEFAULT_SETTINGS, PLUGIN_ID, RPC_OPS, TOPICS, type VisualizerRecord } from "../src/contract.ts";
+import { initialState, hydrate, PluginStore, reduceNotification } from "../src/ui-state.ts";
+import { buildHostThemePalette, primeBrowserAssets, resolveDark } from "../src/ui-frame.ts";
+import { extractToolDetails, extractToolDiagnostic, toolRenderer } from "../src/ui-card.ts";
+
+const first: VisualizerRecord = {
+  id: "slope-123", revision: 1, title: "Slope", summary: "Rate of change", slug: "slope",
+  routeSlug: "slope-123-v1", file: "slope-123-v1.py", packages: ["numpy"], sessionId: "lesson",
+  createdAt: "2026-01-01T10:00:00Z", updatedAt: "2026-01-01T10:00:00Z",
+};
+const second = { ...first, revision: 2, routeSlug: "slope-123-v2", title: "Tangent" };
+const created = { topic: TOPICS.visualizerCreated, data: first };
+const updated = { topic: TOPICS.visualizerUpdated, data: second };
+const deleted = { topic: TOPICS.visualizerDeleted, data: { id: first.id } };
+
+test("a newer revision replaces the route, without allowing stale create or duplicate updates", () => {
+  const old = reduceNotification(initialState(), created);
+  const next = reduceNotification(old, updated);
+  assert.deepEqual(old.visualizers, [first]);
+  assert.deepEqual(next.visualizers, [second]);
+  assert.equal(reduceNotification(next, created), next);
+  assert.equal(reduceNotification(next, updated), next);
+});
+
+test("runtime progress and versioned settings survive delayed updates", () => {
+  const runtime = { ...initialState().runtime, phase: "starting", progressMessage: "Loading Python" };
+  const settings = { ...DEFAULT_SETTINGS, revision: 8, preferOverDemo: false };
+  const state = reduceNotification(initialState(), { topic: TOPICS.runtimeStatus, data: runtime });
+  const current = reduceNotification(state, { topic: TOPICS.settingsChanged, data: settings });
+  const next = reduceNotification(current, { topic: TOPICS.settingsChanged, data: DEFAULT_SETTINGS });
+  assert.equal(next.runtime.progressMessage, "Loading Python");
+  assert.equal(next.settings.preferOverDemo, false);
+  assert.equal(reduceNotification(next, { topic: "unrelated" }), next);
+});
+
+test("hydrate replays changes in delivery order, including deletions", () => {
+  const snapshot = { ...initialState(), visualizers: [first] };
+  assert.deepEqual(hydrate(initialState(), snapshot, [updated]).visualizers, [second]);
+  assert.deepEqual(hydrate(initialState(), snapshot, [updated, deleted]).visualizers, []);
+});
+
+test("auto follows host; explicit light and dark override either host theme", () => {
+  for (const dark of [true, false]) {
+    assert.equal(resolveDark("auto", dark), dark);
+    assert.equal(resolveDark("light", dark), false);
+    assert.equal(resolveDark("dark", dark), true);
+  }
+});
+
+test("opposite theme overrides use a complete matching palette without reading host colors", () => {
+  const unexpected = () => assert.fail("opposite host colors must not leak into the frame");
+  assert.deepEqual(buildHostThemePalette("dark", false, unexpected),
+    { dark: true, bg: "#18181b", fg: "#fafafa", border: "#3f3f46", muted: "#27272a", mutedFg: "#a1a1aa" });
+  assert.deepEqual(buildHostThemePalette("light", true, unexpected),
+    { dark: false, bg: "#ffffff", fg: "#18181b", border: "#e4e4e7", muted: "#f4f4f5", mutedFg: "#52525b" });
+});
+
+test("auto and same-theme overrides preserve live custom host colors", () => {
+  const styles = () => ({ getPropertyValue: (key: string) => ` ${key} ` });
+  for (const dark of [true, false]) {
+    for (const mode of ["auto", dark ? "dark" : "light"] as const) {
+      assert.deepEqual(buildHostThemePalette(mode, dark, styles), {
+        dark, bg: "--card", fg: "--card-foreground", border: "--border", muted: "--muted",
+        mutedFg: "--muted-foreground", fontSans: "--font-sans", fontMono: "--font-mono",
+      });
+      assert.equal(buildHostThemePalette(mode, dark, () => ({
+        getPropertyValue: key => key === "--foreground" ? "fallback" : "",
+      })).fg, "fallback");
+    }
+  }
+});
+
+test("diagnostics prefer staged errors from details or output and bound untrusted text", () => {
+  const state = "output-available";
+  const details = { stage: "syntax", error: "Expected <expression>" };
+  const result = { details, content: [], isError: false };
+  assert.equal(extractToolDiagnostic({ state, result }), "syntax: Expected <expression>");
+  assert.equal(extractToolDiagnostic({ state, output: details }), "syntax: Expected <expression>");
+  const output = { stage: "runtime", error: "x".repeat(500) };
+  assert.equal(extractToolDiagnostic({ state, output }), `runtime: ${"x".repeat(299)}…`);
+  assert.equal(extractToolDetails({ state, output, result: { ...result, details: { ...first, visualizerId: first.id } } }), null);
+});
+
+test("failed calls fall back to errorText or native text; successful calls have no diagnostic", () => {
+  assert.equal(extractToolDiagnostic({ state: "output-error", errorText: "Kernel stopped", output: { stage: "server" } }),
+    "server: Kernel stopped");
+  const result = { isError: true, details: {}, content: [{ type: "text" as const, text: "Import failed" }] };
+  assert.equal(extractToolDiagnostic({ state: "output-available", result }), "Visualizer error: Import failed");
+  assert.equal(extractToolDiagnostic({ state: "output-available", output: first }), null);
+});
+
+test("tool renderer accepts output or native result details but rejects failed, streaming and invalid results", () => {
+  const output = { ...first, visualizerId: first.id };
+  const result = { details: output, content: [], isError: false };
+  const state = "output-available";
+  assert.equal(extractToolDetails({ state, output }), output);
+  assert.equal(extractToolDetails({ state, result }), output);
+  assert.equal(extractToolDetails({ state, result: { ...result, isError: true } }), null);
+  for (const phase of ["input-streaming", "input-available", "output-error"] as const) {
+    assert.equal(extractToolDetails({ state: phase, output }), null);
+  }
+  assert.equal(extractToolDetails({ state, output: { ...output, routeSlug: "../other" } }), null);
+  assert.equal(extractToolDetails({ state, output: { ...output, error: "invalid syntax" } }), null);
+});
+
+function inlineNotebook() {
+  const source = readFileSync(new URL("../src/marimo-server.ts", import.meta.url), "utf8");
+  const script = source.match(/<script>([\s\S]*?lh-marimo-ready[\s\S]*?)<\/script>/)![1]!;
+  const win = Object.assign(new EventTarget(), { innerWidth: 720 });
+  const heights: number[] = [];
+  const parent = { postMessage: (msg: { height?: number }) => { if (msg.height) heights.push(msg.height); } };
+  const properties = new Map<string, string>();
+  const root = { classList: { toggle() {}, contains: () => true }, dataset: {},
+    style: { setProperty: properties.set.bind(properties), removeProperty: properties.delete.bind(properties) } };
+  const app = { scrollHeight: 400, busy: "", querySelectorAll: () => [], getBoundingClientRect: () => ({ height: 0 }) };
+  let now = 0, id = 0;
+  const timers = new Map<number, { at: number; fire: () => void }>();
+  function tick(ms: number) {
+    const end = now + ms;
+    for (;;) {
+      const next = [...timers].sort((a, b) => a[1].at - b[1].at)[0];
+      if (!next || next[1].at > end) break;
+      timers.delete(next[0]);
+      now = next[1].at;
+      next[1].fire();
+    }
+    now = end;
+  }
+  let observe!: () => void;
+  class Widget {
+    localName = "marimo-plotly";
+    constructor(readonly shadowRoot: { querySelector: () => object; adoptedStyleSheets: unknown[] }) {}
+    matches(selector: string) { return selector.includes(this.localName); }
+  }
+  type PlotResize = (entries: { target: Widget; contentRect: { width: number } }[]) => void;
+  let fit!: PlotResize;
+  let added!: (records: { addedNodes: Widget[] }[]) => void;
+  const timer = (fire: () => void, ms = 0) => { timers.set(++id, { at: now + ms, fire }); return id; };
+  runInNewContext(script, {
+    window: win, parent, Event, addEventListener: win.addEventListener.bind(win),
+    location: { search: "" }, URLSearchParams, HTMLElement: Widget, CSS: { supports: () => true },
+    CSSStyleSheet: class { replaceSync() {} },
+    document: { documentElement: root, body: root, readyState: "complete", getElementById: () => app,
+      querySelector: (selector: string) => app.busy && selector.includes(app.busy) },
+    ResizeObserver: class {
+      constructor(private callback: PlotResize & (() => void)) {}
+      observe(node: object) {
+        if (node === app) observe = this.callback;
+        else if (node instanceof Widget) fit = this.callback;
+      }
+    },
+    MutationObserver: class { constructor(callback: typeof added) { added = callback; } observe() {} },
+    requestAnimationFrame: timer, cancelAnimationFrame: timers.delete.bind(timers),
+    setTimeout: timer, clearTimeout: timers.delete.bind(timers), performance: { now: () => now },
+  });
+  tick(0);
+  return { app, heights, tick, win, properties, parent,
+    mountPlot(plot: object) {
+      const target = new Widget({ querySelector: () => plot, adoptedStyleSheets: [] });
+      added([{ addedNodes: [target] }]);
+      return (width: number) => fit([{ target, contentRect: { width } }]);
+    },
+    measure(height: number) { app.scrollHeight = height; observe(); tick(0); } };
+}
+
+test("shadow plots follow their container without resetting ranges or overriding explicit sizing", () => {
+  const { win, mountPlot } = inlineNotebook();
+  const layout = { width: 956, autosize: true, xaxis: { domain: [0, .6] }, xaxis2: { domain: [.7, 1] }, showlegend: true };
+  const plot = { _fullLayout: layout, layout: { yaxis2: { title: { text: "Magnitude" } } } };
+  const updates: object[] = [];
+  Object.assign(win, { Plotly: { relayout(target: object, changes: object) {
+    assert.equal(target, plot);
+    updates.push(structuredClone(changes));
+  } } });
+  const resize = mountPlot(plot);
+  resize(956.25);
+  resize(0);
+  resize(296);
+  layout.width = 296;
+  resize(296);
+  resize(956);
+  layout.autosize = false;
+  resize(420);
+  assert.deepEqual(updates, [
+    { autosize: true, legend: { orientation: "h", y: -.4 }, "yaxis2.side": "right" },
+    { autosize: true, legend: null, "yaxis2.side": null },
+  ]);
+});
+
+test("inline height ignores transient growth and shrink during scrubs, then settles after release", () => {
+  for (const end of ["pointerup", "pointercancel", "blur", "pointermove"]) {
+    const { win, heights, measure, tick, app } = inlineNotebook();
+    win.dispatchEvent(new Event("pointerdown"));
+    measure(320);
+    tick(600);
+    assert.deepEqual(heights, [400]);
+    measure(1200);
+    tick(400);
+    win.dispatchEvent(Object.assign(new Event(end), { buttons: 0 }));
+    tick(200);
+    measure(464);
+    tick(149);
+    assert.deepEqual(heights, [400]);
+    measure(300);
+    app.busy = ".running-app-icon";
+    tick(700);
+    app.busy = 'aria-busy';
+    tick(400);
+    assert.deepEqual(heights, [400]);
+    app.busy = "";
+    measure(360);
+    tick(250);
+    measure(340);
+    tick(299);
+    assert.deepEqual(heights, [400]);
+    tick(1);
+    assert.deepEqual(heights, [400, 340]);
+  }
+});
+
+test("release commits genuine growth even without another layout notification", () => {
+  const { win, heights, measure, tick } = inlineNotebook();
+  win.dispatchEvent(new Event("pointerdown"));
+  measure(560);
+  win.dispatchEvent(new Event("pointerup"));
+  tick(349);
+  assert.deepEqual(heights, [400]);
+  tick(1);
+  assert.deepEqual(heights, [400, 560]);
+});
+
+test("inline height ignores sub-8px changes and height-only resize feedback, but honors width changes", () => {
+  const { heights, measure, win, tick } = inlineNotebook();
+  measure(393);
+  tick(500);
+  measure(407);
+  win.dispatchEvent(new Event("resize"));
+  tick(500);
+  assert.deepEqual(heights, [400]);
+  win.innerWidth = 360;
+  win.dispatchEvent(new Event("resize"));
+  tick(0);
+  assert.deepEqual(heights, [400, 407]);
+});
+
+test("parent theme changes update the iframe's neutral surface, ink and border variables", () => {
+  const { win, properties, parent } = inlineNotebook();
+  for (const dark of [true, false]) {
+    const palette = buildHostThemePalette("auto", dark, () => ({ getPropertyValue: () => "" }));
+    win.dispatchEvent(Object.assign(new Event("message"), { source: parent, data: { type: "lh-marimo-theme", ...palette } }));
+    assert.deepEqual(Object.fromEntries(properties), { "--lh-bg": palette.bg, "--lh-fg": palette.fg,
+      "--lh-muted": palette.muted, "--lh-muted-fg": palette.mutedFg, "--lh-border": palette.border });
+  }
+});
+
+function bridge() {
+  const activation = new AbortController();
+  const requests: { op: string; resolve(value: unknown): void; reject(error: Error): void }[] = [];
+  let notify: ((event: PluginNotification) => void) | undefined;
+  let resync: (() => void) | undefined;
+  const ctx: Pick<PluginFrontendContext, "call" | "signal" | "onNotification" | "onResync"> = {
+    signal: activation.signal,
+    call<T>(op: string) { return new Promise<T>((resolve, reject) => requests.push({ op, resolve: value => resolve(value as T), reject })); },
+    onNotification(listener) { notify = listener; return () => { notify = undefined; }; },
+    onResync(listener) { resync = listener; return () => { resync = undefined; }; },
+  };
+  const store = new PluginStore(ctx);
+  return { store, activation, requests, emit(event: Pick<PluginNotification, "topic" | "data">) {
+    notify?.({ pluginId: PLUGIN_ID, ...event });
+  }, resync: () => resync?.(), connected: () => !!notify || !!resync };
+}
+
+// Drive the real card subscription and bridge without running a browser or a Python process.
+async function mountedCard(lazy = false, visualizers: VisualizerRecord[] = [first], state = "output-available") {
+  const api = bridge();
+  const host = { dark: false, color: "#fff", width: 720 };
+  let resize: (() => void) | undefined;
+  let changed!: () => void;
+  const timers = new Map<number, () => void>();
+  let intersect!: (entries: { isIntersecting: boolean }[]) => void;
+  let disconnected = false;
+  let animation: (() => void) | undefined;
+  const win = Object.assign(new EventTarget(), {
+    requestAnimationFrame(callback: () => void) { animation = callback; return 1; },
+    cancelAnimationFrame() { animation = undefined; },
+    IntersectionObserver: lazy ? class {
+      constructor(callback: typeof intersect) { intersect = callback; }
+      observe() {}
+      disconnect() { disconnected = true; }
+    } : undefined,
+    ResizeObserver: class {
+      constructor(private callback: (entries: Array<{ contentRect: { width: number } }>) => void) {}
+      observe(node: NodeElement) {
+        assert.equal(node.className, "lh-marimo-stage");
+        resize = () => this.callback([{ contentRect: { width: host.width } }]);
+      }
+      disconnect() { resize = undefined; }
+    },
+    MutationObserver: class {
+      constructor(callback: () => void) { changed = callback; }
+      observe() {}
+      disconnect() {}
+    },
+    getComputedStyle: () => ({ getPropertyValue: (key: string) => key === "--card" ? host.color : "" }),
+    setTimeout(callback: () => void, ms: number) { timers.set(ms, callback); return ms; },
+    clearTimeout(ms: number) { timers.delete(ms); },
+  });
+  const frames: NodeElement[] = [];
+  const nodes: NodeElement[] = [];
+  const messages: { type: string; bg?: string; origin: string }[] = [];
+  class NodeElement extends EventTarget {
+    ownerDocument = doc;
+    dataset = {};
+    style = {};
+    classList = new Set<string>();
+    className = "";
+    hidden = false;
+    inert = false;
+    src = "";
+    removed = false;
+    contentWindow = { postMessage: (data: { type: string; bg?: string }, origin: string) => messages.push({ ...data, origin }) };
+    textContent = "";
+    title = "";
+    offsetHeight = 20;
+    attributes = new Map<string, string>();
+    value = "";
+    children: NodeElement[] = [];
+    append(node: NodeElement) {
+      this.children.push(node);
+      if (node.src) frames.push(node);
+    }
+    getBoundingClientRect() { return { width: host.width }; }
+    setAttribute(key: string, value: string) { this.attributes.set(key, value); }
+    hasPointerCapture() { return true; }
+    remove() { this.removed = true; }
+    send(type: string, height?: number) {
+      win.dispatchEvent(Object.assign(new Event("message"), { source: this.contentWindow,
+        origin: new URL(this.src).origin, data: { type, height, message: "Notebook error" } }));
+    }
+  }
+  const warmups: NodeElement[] = [];
+  const doc = {
+    body: { append(node: NodeElement) { warmups.push(node); } },
+    defaultView: win,
+    documentElement: { classList: { contains: () => host.dark } },
+    createElement(): NodeElement {
+      const node = new NodeElement();
+      nodes.push(node);
+      return node;
+    },
+  };
+  const runtime = { ...initialState().runtime, phase: "ready", port: 9000, baseUrl: "http://127.0.0.1:9000" };
+  api.requests[0]!.resolve({ ...initialState(), runtime: lazy ? initialState().runtime : runtime, visualizers });
+  await Promise.resolve();
+  const renderer = toolRenderer("visualize", api.store);
+  renderer.mount(new NodeElement() as unknown as HTMLElement, {
+    signal: api.activation.signal, state, output: { ...first, visualizerId: first.id },
+  } as Parameters<typeof renderer.mount>[1]);
+  return { ...api, host, changed, frames, timers, messages, nodes, runtime, doc: doc as unknown as Document, warmups,
+    resize: () => resize?.(),
+    visible: (isIntersecting: boolean) => { if (!disconnected) intersect([{ isIntersecting }]); },
+    paint: () => animation?.(),
+  };
+}
+
+test("stage width changes request relayout twice, ignoring height-only changes and cancelling stale work", async t => {
+  const card = await mountedCard();
+  t.after(() => card.activation.abort());
+  const frame = card.frames[0]!;
+  frame.send("lh-marimo-ready");
+  card.messages.length = 0;
+  card.resize();
+  card.host.width -= 1;
+  card.doc.defaultView!.dispatchEvent(new Event("resize"));
+  assert.equal(card.timers.has(60), false);
+  assert.equal(card.timers.has(260), false);
+  card.host.width -= 1;
+  card.resize();
+  assert.deepEqual(card.messages, []);
+  const expected = { type: "lh-marimo-relayout", origin: card.runtime.baseUrl };
+  for (const delay of [60, 260]) {
+    card.timers.get(delay)!();
+    card.timers.delete(delay);
+  }
+  assert.deepEqual(card.messages, [expected, expected]);
+  frame.send("lh-marimo-resize", 500);
+  card.resize();
+  assert.equal(card.timers.has(60), false);
+  assert.equal(card.timers.has(260), false);
+  card.host.width = 900;
+  card.resize();
+  assert.ok(card.timers.has(60) && card.timers.has(260));
+  card.activation.abort();
+  assert.ok(!card.timers.has(60) && !card.timers.has(260));
+});
+
+test("streaming and mounted cards prime once per document and origin, cleaning up on load or timeout", async t => {
+  for (const state of ["input-streaming", "output-available"]) {
+    const card = await mountedCard(false, [first], state);
+    t.after(() => card.activation.abort());
+    const [warmup] = card.warmups;
+    assert.ok(warmup);
+    assert.equal(warmup.src, `${card.runtime.baseUrl}/lh-api/warmup`);
+    assert.equal(warmup.attributes.get("aria-hidden"), "true");
+    assert.ok(warmup.attributes.has("sandbox"));
+    assert.equal(card.frames.length, state === "input-streaming" ? 0 : 1);
+    primeBrowserAssets(card.doc, `${card.runtime.baseUrl}/`);
+    warmup.dispatchEvent(new Event("load"));
+    assert.equal(warmup.removed, true);
+    assert.equal(card.timers.has(4000), false);
+    primeBrowserAssets(card.doc, card.runtime.baseUrl);
+    assert.equal(card.warmups.length, 1);
+    primeBrowserAssets(card.doc, "http://127.0.0.1:9001");
+    card.timers.get(4000)!();
+    assert.equal(card.warmups[1]!.removed, true);
+  }
+});
+
+test("same-theme changes update live tokens once; only an effective theme flip replaces the iframe", async t => {
+  const card = await mountedCard();
+  t.after(() => card.activation.abort());
+  const [frame] = card.frames;
+  assert.ok(frame);
+  assert.equal(new URL(frame.src).searchParams.get("theme"), "light");
+  frame.send("lh-marimo-ready");
+  assert.equal(frame.inert, true);
+  frame.send("lh-marimo-painted");
+  assert.equal(frame.inert, false);
+  card.host.color = "#eee";
+  card.changed();
+  card.changed();
+  card.emit({ topic: TOPICS.runtimeStatus, data: card.runtime });
+  assert.equal(card.frames.length, 1);
+  assert.equal(card.messages.length, 2);
+  assert.equal(card.messages[1]!.bg, "#eee");
+  card.host.dark = true;
+  card.changed();
+  assert.equal(frame.removed, true);
+  assert.equal(new URL(card.frames[1]!.src).searchParams.get("theme"), "dark");
+  const setMode = (themeMode: string, revision: number) => card.emit({
+    topic: TOPICS.settingsChanged, data: { ...DEFAULT_SETTINGS, themeMode, revision },
+  });
+  setMode("dark", 10);
+  card.host.dark = false;
+  card.changed();
+  assert.equal(card.frames.length, 2);
+  setMode("light", 11);
+  assert.equal(card.frames.length, 3);
+  assert.equal(new URL(card.frames[2]!.src).searchParams.get("theme"), "light");
+});
+
+test("load alone cannot expose a failed navigation; a ready frame can fall back after load", async t => {
+  const card = await mountedCard();
+  t.after(() => card.activation.abort());
+  const frame = card.frames[0]!;
+  frame.dispatchEvent(new Event("load"));
+  card.timers.get(1800)!();
+  assert.equal(frame.inert, true);
+  card.timers.get(10_000)!();
+  assert.equal(card.nodes.find(node => node.className === "lh-marimo-banner")?.hidden, false);
+  assert.equal(frame.inert, true);
+  card.host.dark = true;
+  card.changed();
+  const retry = card.frames[1]!;
+  retry.send("lh-marimo-ready");
+  retry.dispatchEvent(new Event("load"));
+  assert.equal(retry.inert, true);
+  card.timers.get(1800)!();
+  assert.equal(retry.inert, false);
+  assert.equal(card.timers.has(10_000), false);
+});
+
+for (const deadline of [10_000, 4500]) {
+  test(`Retry rechecks a stale ready runtime after the ${deadline}ms timeout`, async t => {
+    const card = await mountedCard();
+    t.after(() => card.activation.abort());
+    const frame = card.frames[0]!;
+    if (deadline === 4500) {
+      frame.send("lh-marimo-ready");
+      assert.equal(card.timers.has(10_000), false);
+    }
+    card.timers.get(deadline)!();
+    assert.equal(frame.inert, true);
+    assert.equal(card.nodes.find(node => node.className === "lh-marimo-banner")!.hidden, false);
+    card.nodes.find(node => node.textContent === "Retry")!.dispatchEvent(new Event("click"));
+    assert.equal(card.requests[1]!.op, RPC_OPS.ensureReady);
+    assert.equal(frame.removed, true);
+    card.requests[1]!.resolve(card.runtime);
+    await card.store.ensureReady();
+    assert.equal(card.frames[1]!.src, frame.src);
+  });
+}
+
+test("Retry starts an unavailable runtime before opening a fresh frame", async t => {
+  const card = await mountedCard();
+  t.after(() => card.activation.abort());
+  card.emit({ topic: TOPICS.runtimeStatus, data: { ...initialState().runtime, phase: "error" } });
+  card.nodes.find(node => node.textContent === "Retry")!.dispatchEvent(new Event("click"));
+  assert.equal(card.requests[1]!.op, RPC_OPS.ensureReady);
+  assert.equal(card.frames.length, 1);
+  card.requests[1]!.resolve(card.runtime);
+  await card.store.ensureReady();
+  assert.equal(card.frames[1]!.title, first.title);
+});
+
+test("the render deadline reveals a loaded notebook even if load arrived late", async t => {
+  const card = await mountedCard();
+  t.after(() => card.activation.abort());
+  const frame = card.frames[0]!;
+  frame.send("lh-marimo-ready");
+  frame.dispatchEvent(new Event("load"));
+  card.timers.get(4500)!();
+  assert.equal(frame.inert, false);
+  assert.equal(card.timers.has(1800), false);
+});
+
+test("a bridge error before paint keeps an empty document hidden until there is meaningful output", async t => {
+  const card = await mountedCard();
+  t.after(() => card.activation.abort());
+  const frame = card.frames[0]!;
+  frame.send("lh-marimo-ready");
+  frame.dispatchEvent(new Event("load"));
+  frame.send("lh-marimo-error");
+  card.timers.get(1800)!();
+  card.timers.get(4500)!();
+  assert.equal(frame.inert, true);
+  frame.send("lh-marimo-painted");
+  assert.equal(frame.inert, false);
+});
+
+test("a delayed create restores a card missing from the snapshot, including the same revision", async t => {
+  const card = await mountedCard(false, []);
+  t.after(() => card.activation.abort());
+  const notice = card.nodes.find(node => node.className === "lh-marimo-notice")!;
+  assert.equal(notice.hidden, false);
+  assert.equal(card.frames.length, 0);
+  card.emit(created);
+  assert.equal(notice.hidden, true);
+  assert.equal(card.frames[0]!.title, first.title);
+  card.emit(deleted);
+  card.emit(created);
+  assert.equal(card.frames[0]!.removed, true);
+  assert.equal(card.frames[1]!.title, first.title);
+});
+
+test("a confirmed deletion stays unmounted through resync and a failed snapshot", async t => {
+  const card = await mountedCard();
+  t.after(() => card.activation.abort());
+  card.emit(deleted);
+  assert.equal(card.frames[0]!.removed, true);
+  card.resync();
+  assert.equal(card.frames.length, 1);
+  card.requests[1]!.reject(new Error("offline"));
+  await Promise.resolve();
+  assert.equal(card.frames.length, 1);
+  assert.equal(card.nodes.find(node => node.className === "lh-marimo-notice")?.hidden, false);
+});
+
+test("scrolling past during Python startup defers mounting without evicting a mounted notebook", async t => {
+  const card = await mountedCard(true);
+  t.after(() => card.activation.abort());
+  card.visible(true);
+  card.visible(false);
+  card.emit({ topic: TOPICS.runtimeStatus, data: card.runtime });
+  assert.equal(card.frames.length, 0);
+  assert.equal(card.warmups.length, 1);
+  card.visible(true);
+  assert.equal(card.warmups.length, 1);
+  card.visible(false);
+  card.emit({ topic: TOPICS.runtimeStatus, data: card.runtime });
+  assert.equal(card.frames.length, 1);
+  assert.equal(card.frames[0]!.removed, false);
+});
+
+test("auto height includes the grip, drag is coalesced, and reset restores the latest automatic height", async t => {
+  const card = await mountedCard();
+  t.after(() => card.activation.abort());
+  const frame = card.frames[0]!;
+  const grip = card.nodes.find(node => node.className === "lh-marimo-grip")!;
+  const value = () => grip.attributes.get("aria-valuetext");
+  frame.send("lh-marimo-resize", 400);
+  assert.equal(value(), "420 pixels, automatic");
+  for (const clientY of [500, 600]) grip.dispatchEvent(Object.assign(new Event("pointermove"), { clientY }));
+  assert.equal(value(), "420 pixels, automatic");
+  card.paint();
+  frame.send("lh-marimo-resize", 430);
+  assert.equal(value(), "600 pixels, manual");
+  grip.dispatchEvent(new Event("dblclick"));
+  assert.equal(value(), "450 pixels, automatic");
+});
+
+test("double-click and Home both cancel a queued drag before restoring automatic height", async t => {
+  const card = await mountedCard();
+  t.after(() => card.activation.abort());
+  const grip = card.nodes.find(node => node.className === "lh-marimo-grip")!;
+  for (const reset of [new Event("dblclick"), Object.assign(new Event("keydown"), { key: "Home" })]) {
+    grip.dispatchEvent(Object.assign(new Event("keydown"), { key: "ArrowDown" }));
+    card.frames[0]!.send("lh-marimo-resize", 410);
+    grip.dispatchEvent(Object.assign(new Event("pointermove"), { clientY: 700 }));
+    grip.dispatchEvent(reset);
+    card.paint();
+    assert.equal(grip.attributes.get("aria-valuetext"), "430 pixels, automatic");
+  }
+});
+
+test("disabling source closes the drawer and fences the pending read", async t => {
+  const card = await mountedCard();
+  t.after(() => card.activation.abort());
+  const source = card.nodes.find(node => node.title === "View Python Source")!;
+  const code = card.nodes.find(node => node.className === "lh-marimo-source")!;
+  source.dispatchEvent(new Event("click"));
+  assert.equal(source.attributes.get("aria-expanded"), "true");
+  card.emit({ topic: TOPICS.settingsChanged, data: { ...DEFAULT_SETTINGS, revision: 8, includeCode: false } });
+  card.requests[1]!.resolve({ ...first, code: "obsolete" });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(source.hidden, true);
+  assert.equal(source.attributes.get("aria-expanded"), "false");
+  assert.equal(code.textContent, "");
+});
+
+test("new resync wins over earlier hydration and preserves live changes during the read", async () => {
+  const { store, requests, emit, resync } = bridge();
+  resync();
+  emit(updated);
+  requests[1]!.resolve({ ...initialState(), visualizers: [first] });
+  await Promise.resolve();
+  requests[0]!.reject(new Error("obsolete"));
+  await Promise.resolve();
+  assert.equal(store.state.error, null);
+  assert.equal(store.state.loading, false);
+  assert.deepEqual(store.state.visualizers, [second]);
+});
+
+test("aborting a mount detaches its listener and rejects late source, not live events for other mounts", async () => {
+  const { store, requests, emit } = bridge();
+  const mount = new AbortController();
+  const seen: string[] = [];
+  store.subscribe(mount.signal, state => { if (state.visualizers[0]) seen.push(state.visualizers[0].title); });
+  emit(created);
+  const source = store.getSource(first.id, mount.signal);
+  mount.abort();
+  emit(updated);
+  requests[1]!.resolve({ ...first, code: "pass" });
+  await assert.rejects(source, { name: "AbortError" });
+  assert.deepEqual(seen, [first.title]);
+  assert.deepEqual(store.state.visualizers, [second]);
+});
+
+test("activation cleanup disconnects the bridge and fences pending snapshots", async () => {
+  const { store, activation, requests, connected, emit, resync } = bridge();
+  const before = store.state;
+  activation.abort();
+  requests[0]!.resolve({ ...before, visualizers: [first] });
+  await Promise.resolve();
+  emit(updated); resync();
+  assert.equal(connected(), false);
+  assert.equal(store.state, before);
+  assert.deepEqual(requests.map(item => item.op), [RPC_OPS.getState]);
+});
+
+test("simultaneously mounted notebooks share one startup; live status wins over delayed RPC", async () => {
+  const { store, requests, emit } = bridge();
+  const firstStart = store.ensureReady();
+  const secondStart = store.ensureReady();
+  assert.equal(firstStart, secondStart);
+  const ready = { ...initialState().runtime, phase: "ready", port: 9000 };
+  emit({ topic: TOPICS.runtimeStatus, data: ready });
+  requests[1]!.resolve({ ...ready, port: 8000 });
+  await firstStart;
+  assert.equal(store.state.runtime.port, 9000);
+});

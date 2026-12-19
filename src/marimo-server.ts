@@ -1,0 +1,1150 @@
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
+import * as fs from "node:fs";
+import { createServer } from "node:net";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { DEFAULT_ML_PACKAGES, DEFAULT_SETTINGS, MAX_CODE_BYTES, normalizePackageList,
+  type PluginSettings, type RuntimeStatus, type ValidationResult } from "./contract.ts";
+
+const sensitive = /API_KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH|^AWS_|^OPENAI_|^ANTHROPIC_|^GEMINI_|^GH_|^GITHUB_|^AZURE_/i;
+
+function canonicalPackage(name: string) {
+  return name.trim().toLowerCase().replace(/[-_.]+/g, "-");
+}
+
+const HOST = String.raw`import ast, asyncio, atexit, hashlib, hmac, json, os, re, signal, subprocess, sys, tempfile, threading, time
+from contextlib import ExitStack
+from importlib.metadata import distributions
+from pathlib import Path
+import marimo, uvicorn
+from marimo._ast.parse import parse_notebook
+from marimo._lint.linter import Linter
+from starlette.applications import Starlette
+from starlette.responses import HTMLResponse, JSONResponse
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+SECRET = os.environ.pop('LH_MARIMO_SECRET')
+SENSITIVE = re.compile(r'${sensitive.source}', re.I)
+
+# Defer eviction of virtual .js/.css widget bundles briefly so in-flight browser
+# ES-module imports never race reactive cell re-runs (prevents ERR_INCOMPLETE_CHUNKED_ENCODING).
+try:
+    from marimo._runtime.virtual_file.storage import InMemoryStorage as _LHVirtualStorage
+    _orig_vf_store = _LHVirtualStorage.store
+    _orig_vf_remove = _LHVirtualStorage.remove
+    _vf_pending: dict[tuple[int, str], tuple[float, object, object]] = {}
+    _vf_changed = threading.Condition(threading.Lock())
+
+    def _evict_files():
+        with _vf_changed:
+            while True:
+                if not _vf_pending:
+                    _vf_changed.wait()
+                    continue
+                # Deadlines are inserted in monotonic order, including renewals.
+                token = next(iter(_vf_pending))
+                remaining = _vf_pending[token][0] - time.monotonic()
+                if remaining > 0:
+                    _vf_changed.wait(remaining)
+                    continue
+                _, storage, buf = _vf_pending.pop(token)
+                if storage._storage.get(token[1]) is buf:
+                    storage._storage.pop(token[1], None)
+                del storage, buf
+
+    def _lh_vf_store(self, key, buffer):
+        with _vf_changed:
+            _vf_pending.pop((id(self), key), None)
+            return _orig_vf_store(self, key, buffer)
+
+    def _lh_deferred_vf_remove(self, key):
+        with _vf_changed:
+            if key.endswith(('.js', '.css')) and key in self._storage:
+                token = (id(self), key)
+                _vf_pending.pop(token, None)
+                _vf_pending[token] = (time.monotonic() + 15, self, self._storage[key])
+                if len(_vf_pending) == 1:
+                    _vf_changed.notify()
+            else:
+                _orig_vf_remove(self, key)
+
+    def _lh_vf_shutdown(self, keys=None):
+        with _vf_changed:
+            for key in list(self._storage if keys is None else keys):
+                _vf_pending.pop((id(self), key), None)
+                _orig_vf_remove(self, key)
+            _vf_changed.notify()
+
+    threading.Thread(target=_evict_files, daemon=True).start()
+    _LHVirtualStorage.store = _lh_vf_store
+    _LHVirtualStorage.remove = _lh_deferred_vf_remove
+    _LHVirtualStorage.shutdown = _lh_vf_shutdown
+except Exception as _vf_err:
+    sys.stderr.write(f'[lh-marimo] virtual-file grace patch skipped: {_vf_err}\n')
+
+asset_root = f'/lh-assets/marimo-{marimo.__version__}'
+static_dir = Path(marimo.__file__).parent / '_static'
+assets = sorted(path.name for path in (static_dir / 'assets').iterdir()
+                if re.fullmatch(r'(?:(?:run-page|Plot|index)-[\w-]+\.js|index-[\w-]+\.css)', path.name))
+preloads = ''.join(f'<link rel="modulepreload" crossorigin href="{asset_root}/assets/{name}">'
+                   for name in assets if name.endswith('.js'))
+styles = ''.join(f'<link rel="stylesheet" href="{asset_root}/assets/{name}">'
+                 for name in assets if name.endswith('.css'))
+warmup_html = f'<!doctype html><html><head>{preloads}{styles}</head><body></body></html>'
+
+async def warmup(request):
+    return HTMLResponse(warmup_html)
+
+BRIDGE_HTML = preloads + r'''<style>
+:root {
+  color-scheme: light; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+  --lh-bg: #fcfcfa; --lh-fg: #18181b; --lh-muted: #f1f2f3; --lh-muted-fg: #52525b;
+  --lh-border: #d8dadd; --lh-tangle: #0369a1; --lh-tangle-border: rgba(3,105,161,0.5);
+  --lh-body: var(--lh-sans, Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif);
+}
+:root.dark {
+  color-scheme: dark; --lh-bg: #141414; --lh-fg: #e8eaed; --lh-muted: #222428; --lh-muted-fg: #b4bac4;
+  --lh-border: #393c41; --lh-tangle: #38bdf8; --lh-tangle-border: rgba(56,189,248,0.55);
+}
+.lh-embed .marimo-watermark,
+.lh-embed #marimo-footer,
+.lh-embed [data-testid="marimo-logo"],
+.lh-embed [data-testid="marimo-badge"],
+.lh-embed [data-testid="notebook-actions-dropdown"],
+.lh-embed [data-testid="app-config-button"],
+.lh-embed [aria-label="App menu"] { display: none !important; }
+.vega-actions-wrapper, .vega-actions, details[title="Click to view actions"] { display: none !important; }
+html.lh-embed, .lh-embed body, .lh-embed #root, .lh-embed #App {
+  background: var(--lh-bg) !important; color: var(--lh-fg) !important;
+  font-family: var(--lh-body); font-variant-numeric: tabular-nums;
+}
+.lh-embed, .lh-embed * { scrollbar-width: thin; scrollbar-color: var(--lh-border) transparent; }
+.lh-embed #App { padding: 0.8rem 1rem 0.75rem !important; max-width: 100% !important; }
+.lh-embed #App > div { padding: 0 !important; min-width: 0; }
+.lh-embed #App > div > .pb-24 { padding-bottom: 0 !important; }
+.lh-embed #App .marimo-cell { background: transparent !important; }
+.lh-embed #App :is(.markdown, p, li, h1, h2, h3) { font-family: var(--lh-body); color: inherit; }
+.lh-embed #App :is(h1, h2, h3) { font-weight: 600; letter-spacing: -0.02em; line-height: 1.25; text-wrap: balance; }
+.lh-embed #App h1 { font-size: 1.4rem; }
+.lh-embed #App h2 { font-size: 1.18rem; }
+.lh-embed #App h3 { font-size: 1.04rem; }
+.lh-embed #App :is(h1, h2, h3):first-child { margin-top: 0; }
+.lh-embed #App :is(p, li) { line-height: 1.62; max-inline-size: 74ch; text-wrap: pretty; }
+.lh-embed #App :is(code, pre) { font-family: var(--lh-mono, ui-monospace, Consolas, monospace); }
+.lh-embed #App :not(pre) > code { background: var(--lh-muted); color: var(--lh-fg); padding: 0.1em 0.3em; border-radius: 0.25em; font-size: 0.9em; }
+.lh-embed .katex { color: inherit; }
+.lh-embed #vg-tooltip-element { background: var(--lh-bg); color: var(--lh-fg); border-color: var(--lh-border); font-family: var(--lh-body); }
+.lh-embed #vg-tooltip-element td.key { color: var(--lh-muted-fg); }
+.lh-embed marimo-button[data-kind*="neutral"] button,
+.lh-embed button[data-kind*="neutral"] { background: var(--lh-muted) !important; color: var(--lh-fg) !important; border-color: var(--lh-border) !important; box-shadow: none !important; }
+.lh-embed marimo-button[data-kind*="neutral"] button:hover,
+.lh-embed button[data-kind*="neutral"]:hover { background: color-mix(in srgb, var(--lh-muted), var(--lh-fg) 8%) !important; }
+.lh-embed .output-area { overflow-x: auto; }
+html.lh-inline { min-height: 0 !important; height: auto !important; overflow-y: auto !important; }
+.lh-inline body, .lh-inline #root, .lh-inline #App { min-height: 0 !important; height: auto !important; overflow: visible !important; }
+</style><style id="lh-widget-styles">
+/* Marimo redeclares its palette inside .marimo, including in open shadow roots. */
+html.lh-embed, .lh-embed body, .lh-embed .marimo, :host, :host .marimo {
+  --background: var(--lh-bg) !important; --foreground: var(--lh-fg) !important;
+  --card: var(--lh-bg) !important; --card-foreground: var(--lh-fg) !important;
+  --popover: var(--lh-bg) !important; --popover-foreground: var(--lh-fg) !important;
+  --muted: var(--lh-muted) !important; --muted-foreground: var(--lh-muted-fg) !important;
+  --border: var(--lh-border) !important; --input: var(--lh-border) !important;
+  --sage-1: var(--lh-bg); --sage-2: var(--lh-muted); --sage-3: var(--lh-muted);
+  --sage-4: color-mix(in srgb, var(--lh-muted), var(--lh-border) 35%);
+  --sage-5: color-mix(in srgb, var(--lh-muted), var(--lh-border) 65%);
+  --sage-6: var(--lh-border); --sage-7: var(--lh-border);
+  --sage-8: color-mix(in srgb, var(--lh-border), var(--lh-muted-fg) 45%);
+  --sage-9: color-mix(in srgb, var(--lh-border), var(--lh-muted-fg) 70%);
+  --sage-10: var(--lh-muted-fg); --sage-11: var(--lh-muted-fg); --sage-12: var(--lh-fg);
+}
+:is(marimo-stat, marimo-callout-output, marimo-image-comparison, marimo-matrix, marimo-table, marimo-anywidget),
+:is(.latex-tangle, .formula-animation, .latex-tangle__stage, .latex-tangle__formula, .formula-animation__stage,
+    .formula-animation__slot, .formula-animation__formula, .formula-animation__controls, .circular-slider-wrapper,
+    .griddraw, .gd-toolbar, .heatmap-select, .admonition, audio, img-comparison-slider),
+[style*="flex-direction: row"] > *, [style*="flex-direction:row"] > * {
+  min-width: 0 !important; max-width: 100%; box-sizing: border-box;
+}
+/* Marimo serializes hstack as flex-flow: wrap; an SVG's old width must not set the next flex minimum. */
+[style*="flex-flow: wrap"]:has(> div > marimo-ui-element > marimo-plotly) > div { min-width: 0; max-width: 100%; }
+@media (max-width: 640px) {
+  [style*="flex-flow: wrap"]:has(> div > marimo-ui-element > marimo-plotly) > div { flex: 1 1 100% !important; }
+}
+marimo-plotly { display: block !important; width: 100%; min-width: 0; container-type: inline-size; }
+/* Keep hover and box selection in the plot, not invisible axis drags on toolbar-free charts. */
+.js-plotly-plot:not(:has(.modebar)) .draglayer .drag:not(.nsewdrag) { pointer-events: none !important; }
+@container (max-width: 480px) {
+  .js-plotly-plot:has(.subplot.xy2, .subplot.x2y2) .annotation-text { font-size: clamp(10px, 3.4cqi, 14px) !important; }
+}
+:is([style*="flex-direction: row"], [style*="flex-direction:row"]):has(> marimo-stat, > div > marimo-stat) {
+  align-items: stretch !important;
+}
+:is([style*="flex-direction: row"], [style*="flex-direction:row"]) > div:has(> marimo-stat:only-child) { display: flex; }
+marimo-stat, marimo-stat .text-card-foreground, :host(marimo-stat) .text-card-foreground {
+  display: block; flex: 1; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums;
+}
+:is(marimo-stat, :host(marimo-stat)) .text-card-foreground { height: 100%; box-sizing: border-box; padding: clamp(.75rem, 3vw, 1.5rem); }
+:is(marimo-stat, :host(marimo-stat)) p.flex { align-items: center; min-height: 1.25rem; white-space: normal; }
+:is(marimo-stat, :host(marimo-stat)) p.flex svg { flex: none; }
+.admonition {
+  background: var(--lh-muted) !important; color: var(--lh-fg) !important; overflow-wrap: anywhere;
+  border: 1px solid var(--lh-border) !important; border-inline-start-width: 3px !important;
+}
+.admonition.neutral { --admonition-heading-color: var(--lh-muted-fg) !important; }
+.admonition:is(.info,.success,.warning,.danger) { border-inline-start-color: var(--admonition-heading-color) !important; }
+marimo-matrix, marimo-table { display: block; overflow-x: auto; }
+marimo-callout-output, marimo-image-comparison { display: block; }
+marimo-anywidget { max-width: 100%; }
+audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
+img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider-svg {
+  box-sizing: border-box; max-width: 100%; height: auto !important;
+}
+.latex-tangle, .formula-animation {
+  container-type: inline-size; color-scheme: inherit !important; font-family: var(--lh-body) !important;
+  --lt-stage: var(--lh-muted) !important; --lt-surface: var(--lh-bg) !important;
+  --lt-line: var(--lh-border) !important; --lt-ink: var(--lh-fg) !important; --lt-muted: var(--lh-muted-fg) !important;
+  --fa-stage: var(--lh-muted) !important; --fa-surface: var(--lh-bg) !important;
+  --fa-line: var(--lh-border) !important; --fa-ink: var(--lh-fg) !important; --fa-muted: var(--lh-muted-fg) !important;
+  --fa-box-bg: var(--lh-bg) !important; --fa-box-ink: var(--lh-fg) !important;
+  --fa-btn-bg: var(--lh-bg) !important; --fa-btn-hover: var(--lh-border) !important;
+}
+.latex-tangle__stage { grid-template-columns: minmax(0, 1fr); padding-inline: clamp(6px, 3cqi, 18px) !important; }
+.latex-tangle__formula { font-size: clamp(.875rem, 4cqi, 1.42rem) !important; }
+.formula-animation__formula { font-size: clamp(1rem, 4.5cqi, 1.9rem) !important; }
+.formula-animation__controls { flex-wrap: wrap; }
+.circular-slider-wrapper { --cs-track: var(--lh-border) !important; --cs-text: var(--lh-fg) !important; --cs-handle: var(--lh-bg) !important; }
+.circular-slider-wrapper :is(.circular-slider-title,.circular-slider-label) { white-space: normal; overflow-wrap: anywhere; }
+.griddraw {
+  --gd-panel: var(--lh-muted) !important; --gd-bg: var(--lh-bg) !important; --gd-panel-border: var(--lh-border) !important;
+  --gd-button: var(--lh-bg) !important; --gd-button-hover: var(--lh-border) !important;
+  --gd-text: var(--lh-fg) !important; --gd-ink: var(--lh-fg) !important; --gd-grid: var(--lh-border) !important;
+}
+.heatmap-select { --hs-bg: var(--lh-bg) !important; --hs-label: var(--lh-muted-fg) !important; --hs-frame: var(--lh-border) !important; }
+/* These canvases hit-test in unscaled CSS pixels. Keep their coordinate space local. */
+.heatmap-select, div[style*="inline-block"]:has(> canvas:only-child) { max-width: 100%; box-sizing: border-box; overflow-x: auto; }
+.tangle-value,.tangle-input,.tangle-choice { color: var(--lh-tangle) !important; border-bottom-color: var(--lh-tangle-border) !important; }
+</style><script>
+(() => {
+ const root = document.documentElement;
+ const params = new URLSearchParams(location.search);
+ if (params.get('embed') === 'true') root.classList.add('lh-embed');
+ if (params.get('inline') === '1') root.classList.add('lh-inline');
+ const styled = new WeakSet();
+ let widgetSheet;
+ const widgets = 'marimo-anywidget, marimo-stat, marimo-callout-output, marimo-matrix, marimo-table, marimo-image-comparison, marimo-vega, marimo-plotly, marimo-button[data-kind*="neutral"], marimo-button:not([data-kind])';
+ let plots;
+ const compactPlots = new WeakMap();
+ const fitPlots = entries => {
+   for (const {target, contentRect: {width}} of entries) {
+     if (!width) continue;
+     const plot = target.shadowRoot.querySelector('.js-plotly-plot');
+     const layout = plot?._fullLayout;
+     if (!layout?.autosize) continue;
+     // Make room for adjacent panels without overriding authored legend or axis positions.
+     const original = compactPlots.get(plot.layout);
+     let changes;
+     if (width <= 480 && !original && layout.xaxis2?.domain[0] >= layout.xaxis?.domain[1]) {
+       const {legend, yaxis2} = plot.layout;
+       const restore = {};
+       if (layout.showlegend && !legend?.orientation && legend?.x == null && legend?.y == null) {
+         // Plotly synthesizes x/y on orientation changes; restore the whole legend on expansion.
+         restore.legend = legend ?? null;
+         changes = {legend:{...legend, orientation:'h', y:-0.4}};
+       }
+       if (yaxis2?.title?.text && !yaxis2.side && layout.xaxis2.domain[1] === 1) {
+         restore['yaxis2.side'] = null;
+         (changes ??= {})['yaxis2.side'] = 'right';
+       }
+       if (changes) compactPlots.set(plot.layout, restore);
+     } else if (width > 480 && original) {
+       compactPlots.delete(plot.layout);
+       changes = original;
+     }
+     // A sibling or scrollbar can change the available space without a window resize.
+     if (changes || Math.abs(layout.width - width) > 1) window.Plotly.relayout(plot, {autosize:true, ...changes});
+   }
+ };
+ const styleWidget = widget => {
+   const shadow = widget.shadowRoot;
+   if (!shadow || styled.has(shadow)) return;
+   styled.add(shadow);
+   if (!widgetSheet) {
+     widgetSheet = new CSSStyleSheet();
+     widgetSheet.replaceSync(document.getElementById('lh-widget-styles').textContent);
+   }
+   shadow.adoptedStyleSheets.push(widgetSheet);
+   if (widget.localName === 'marimo-plotly') {
+     plots ??= new ResizeObserver(fitPlots);
+     plots.observe(widget);
+   }
+   if (widget.localName === 'marimo-vega' || widget.localName === 'marimo-button') {
+     const style = document.createElement('style');
+     style.textContent = widget.localName === 'marimo-vega'
+       ? '.vega-actions-wrapper,.vega-actions,details[title="Click to view actions"],.vega-embed>details{display:none !important;}'
+       : 'button{background: var(--lh-muted) !important; color: var(--lh-fg) !important; border-color: var(--lh-border) !important; box-shadow: none !important;}button:hover{background: color-mix(in srgb, var(--lh-muted), var(--lh-fg) 8%) !important;}';
+     shadow.appendChild(style);
+   }
+ };
+ const install = widget => {
+   if (widget.shadowRoot) styleWidget(widget);
+   else customElements.whenDefined(widget.localName).then(() => requestAnimationFrame(() => styleWidget(widget)));
+ };
+ const inspect = node => {
+   if (!(node instanceof HTMLElement)) return;
+   if (node.matches(widgets)) install(node);
+   else if (node.childElementCount && !node.closest('.js-plotly-plot, .katex')) {
+     for (const widget of node.querySelectorAll(widgets)) install(widget);
+   }
+ };
+ const colors = {bg:'bg', fg:'fg', border:'border', muted:'muted', mutedFg:'muted-fg'};
+ const applyTheme = msg => {
+   const dark = msg.dark;
+   const mode = dark ? 'dark' : 'light';
+   root.dataset.theme = mode;
+   root.style.colorScheme = mode;
+   for (const el of [root, document.body]) {
+     if (!el) continue;
+     el.classList.toggle('dark', dark);
+     el.classList.toggle('dark-theme', dark);
+   }
+   if (document.body) document.body.dataset.vscodeThemeKind = 'vscode-' + mode;
+   for (const [key, name] of Object.entries(colors)) {
+     const val = msg[key];
+     if (typeof val === 'string' && CSS.supports('color', val)) root.style.setProperty('--lh-' + name, val);
+     else root.style.removeProperty('--lh-' + name);
+   }
+   for (const [name, val] of [['sans',msg.fontSans], ['mono',msg.fontMono]]) {
+     if (typeof val === 'string' && /^[\w "'.,-]{1,512}$/.test(val) && CSS.supports('font-family', val)) {
+       root.style.setProperty('--lh-' + name, val);
+     } else root.style.removeProperty('--lh-' + name);
+   }
+ };
+ let theme = {dark: params.get('theme') === 'dark'};
+ applyTheme(theme);
+ const embedded = window !== parent;
+ addEventListener('message', e => {
+   const msg = e.data;
+   if (!embedded || e.source !== parent || msg?.type !== 'lh-marimo-theme' || typeof msg.dark !== 'boolean') return;
+   theme = msg;
+   applyTheme(theme);
+ });
+ const report = message => {
+   const text = String(message || '').slice(-1500);
+   if (!embedded || !text || /ResizeObserver loop/i.test(text)) return;
+   parent.postMessage({type:'lh-marimo-error', message:text}, '*');
+ };
+ addEventListener('error', e => report(e.message));
+ addEventListener('unhandledrejection', e => report(e.reason));
+ const init = () => {
+   applyTheme(theme);
+   if (embedded) parent.postMessage({type:'lh-marimo-ready'}, '*');
+   let app = document.getElementById('App');
+   const inline = root.classList.contains('lh-inline');
+   let painted = false, frame = 0, last = 0;
+   const placeholder = '.animate-spin, .animate-pulse, .spinner, .loading, [role="progressbar"], [aria-busy="true"], [data-testid*="loading"]';
+   const visible = el => !el.closest(placeholder) && el.getBoundingClientRect().height >= 16 &&
+     el.checkVisibility({visibilityProperty:true, opacityProperty:true});
+   let chartChanges;
+   const checkPainted = () => {
+     const cells = app.querySelectorAll('.marimo-cell, [id^="cell-"]');
+     let pendingPlotly = false;
+     for (const cell of cells) {
+       for (const chart of cell.querySelectorAll('marimo-plotly, marimo-vega')) {
+         if (chart.localName === 'marimo-vega') {
+           if (visible(chart)) return true;
+           continue;
+         }
+         // A host can reserve full height before its shadow SVG hydrates.
+         const shadow = chart.shadowRoot;
+         const svg = shadow?.querySelector('.main-svg');
+         if (svg && visible(svg)) return true;
+         pendingPlotly = true;
+         if (shadow) {
+           // The body observer cannot see mutations inside a shadow root.
+           chartChanges ??= new MutationObserver(schedule);
+           chartChanges.observe(shadow, {childList:true, subtree:true});
+         } else if (!customElements.get('marimo-plotly')) {
+           customElements.whenDefined('marimo-plotly').then(schedule);
+         } else resize.observe(chart);
+       }
+     }
+     // Introductory text can mount while the chart cell is still running.
+     if (pendingPlotly || document.querySelector?.('.running-app-icon')) return false;
+     for (const cell of cells) {
+       for (const el of cell.querySelectorAll('.js-plotly-plot, canvas, svg, img, table, marimo-anywidget, input, select, button, .katex, .markdown')) {
+         if (visible(el)) return true;
+       }
+       const text = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+       for (let node; (node = text.nextNode());) {
+         const value = node.data.trim();
+         if (value && !/^(?:loading|running|connecting|initializing)(?:[.…]+)?$/i.test(value) &&
+             visible(node.parentElement)) return true;
+       }
+     }
+     return false;
+   };
+   const pointers = new Set();
+   let graceUntil = 0, shrinkTimer, candidate, stableAt;
+   const cancelShrink = () => {
+     clearTimeout(shrinkTimer);
+     shrinkTimer = candidate = undefined;
+   };
+   if (inline) {
+     const clearPointers = () => {
+       if (!pointers.size) return;
+       pointers.clear();
+       graceUntil = performance.now() + 350;
+       schedule();
+     };
+     addEventListener('pointerdown', e => {
+       pointers.add(e.pointerId);
+       cancelShrink();
+     }, true);
+     const release = e => {
+       if (!pointers.delete(e.pointerId) || pointers.size) return;
+       graceUntil = performance.now() + 350;
+       schedule();
+     };
+     addEventListener('pointerup', release, true);
+     addEventListener('pointercancel', release, true);
+     addEventListener('pointermove', e => { if (pointers.size && e.buttons === 0) clearPointers(); }, true);
+     addEventListener('blur', clearPointers);
+   }
+   const measure = (force = false) => {
+     frame = 0;
+     if (!app) return;
+     if (!painted && checkPainted()) {
+       painted = true;
+       chartChanges?.disconnect();
+       parent.postMessage({type:'lh-marimo-painted'}, '*');
+       if (!inline) resize.disconnect();
+     }
+     if (!inline) return;
+     const height = Math.ceil(Math.max(app.scrollHeight, app.getBoundingClientRect().height));
+     if ((!painted && height < 60) || height === last || (!force && Math.abs(height - last) < 8)) {
+       if (height !== candidate) cancelShrink();
+       return;
+     }
+     // Reactive outputs can briefly stack old and new charts. Hold both directions during scrubbing.
+     if (last && pointers.size) return;
+     if (last && ((!force && height < last) || (graceUntil && performance.now() < graceUntil))) {
+       const now = performance.now();
+       if (height !== candidate) {
+         cancelShrink();
+         candidate = height;
+         stableAt = Math.max(now + 300, graceUntil);
+       }
+       if (document.querySelector?.('.running-app-icon, .marimo-cell[aria-busy="true"]')) stableAt = Math.max(stableAt, now + 300);
+       if (now < stableAt) {
+         shrinkTimer ??= setTimeout(() => {
+           shrinkTimer = undefined;
+           if (frame) cancelAnimationFrame(frame);
+           measure();
+         }, stableAt - now);
+         return;
+       }
+     }
+     cancelShrink();
+     last = height;
+     parent.postMessage({type:'lh-marimo-resize', height}, '*');
+   };
+   const schedule = () => {
+     if (embedded && !frame && (!painted || inline)) frame = requestAnimationFrame(() => measure());
+   };
+   const resize = new ResizeObserver(schedule);
+   new MutationObserver(records => {
+     for (const record of records) {
+       for (const node of record.addedNodes) inspect(node);
+     }
+     // React mounts #App after DOMContentLoaded inside a zero-height shell.
+     if (!app?.isConnected) {
+       app = document.getElementById('App');
+       if (app && embedded && (inline || !painted)) resize.observe(app);
+       schedule();
+     } else if (!painted) schedule();
+   }).observe(document.body, {childList:true, subtree:true});
+   inspect(document.body);
+   if (!embedded) return;
+   let relayouting = false, timers = [];
+   const remeasure = () => {
+     if (relayouting || (!inline && painted)) return;
+     for (const timer of timers) clearTimeout(timer);
+     timers = [0, 100, 280].map(ms => setTimeout(() => {
+       if (frame) cancelAnimationFrame(frame);
+       measure(true);
+     }, ms));
+   };
+   let width = window.innerWidth;
+   addEventListener('resize', () => {
+     // Host auto-height writes resize this window too. Only width changes need forced layout.
+     if (width !== undefined && width === window.innerWidth) return;
+     width = window.innerWidth;
+     remeasure();
+   });
+   addEventListener('message', e => {
+     if (e.source !== parent || e.data?.type !== 'lh-marimo-relayout' || relayouting) return;
+     // Plotly's responsive handler listens on window even inside its shadow root.
+     relayouting = true;
+     try { window.dispatchEvent(new Event('resize')); }
+     finally { relayouting = false; }
+     remeasure();
+   });
+   if (app) resize.observe(app);
+   schedule();
+ };
+ if (document.readyState === 'loading') addEventListener('DOMContentLoaded', init, {once:true});
+ else init();
+})();</script>'''
+
+def installed_packages():
+    return sorted({d.name.lower() for d in distributions() if d.name})
+
+packages = installed_packages()
+
+def health(request):
+    global packages
+    if request.query_params.get('refresh') == '1':
+        packages = installed_packages()
+    return JSONResponse(dict(ok=True, marimoVersion=marimo.__version__, packages=packages, pid=os.getpid(),
+        validatorReady=VALIDATOR.ready()),
+        headers={'X-LH-Instance': hashlib.sha256(SECRET.encode()).hexdigest()})
+
+_WORKER = r'''
+def main():
+    import inspect, json, os, runpy, sys
+    import marimo, numpy, wigglystuff
+    import plotly.graph_objects as _go, plotly.io as _pio
+    _pio.to_json(_go.Figure(data=[_go.Scatter(x=[0], y=[0], mode='lines')], layout={'template': 'plotly_white'}))
+    # App.run lazily imports matplotlib; App() also resolves source paths for
+    # the whole import graph on its first inspect.stack() call on Windows.
+    import marimo._output.mpl
+    profile = sys.argv.pop()
+    if profile == 'scipy':
+        import scipy.integrate, scipy.stats
+    elif profile == 'altair':
+        import altair, pandas
+    elif profile == 'matplotlib':
+        import matplotlib.figure
+    inspect.stack()
+    print("READY", flush=True)
+    line = sys.stdin.buffer.readline()
+    if not line:
+        return
+    request = json.loads(line)
+    os.chdir(request["cwd"])
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    runpy.run_path(request["path"], run_name="__main__")
+main()
+'''
+
+def spawn_validator(args, cwd, log, warm=False):
+    env = {k:v for k,v in os.environ.items() if not SENSITIVE.search(k)}
+    env.update(MPLBACKEND='Agg', PYTHONIOENCODING='utf-8', OMP_NUM_THREADS='1',
+        OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1', NUMEXPR_NUM_THREADS='1',
+        VECLIB_MAXIMUM_THREADS='1', BLIS_NUM_THREADS='1')
+    return subprocess.Popen([sys.executable, '-I', '-X', 'utf8', *args], cwd=cwd, env=env,
+        stdin=subprocess.PIPE if warm else subprocess.DEVNULL,
+        stdout=subprocess.PIPE if warm else log, stderr=log, start_new_session=os.name != 'nt')
+
+def kill_validator(proc):
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == 'nt':
+            subprocess.run(['taskkill', '/PID', str(proc.pid), '/T', '/F'], check=True,
+                timeout=2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, subprocess.SubprocessError):
+        proc.kill()
+    proc.wait(timeout=2)
+
+class _WarmValidator:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.standby = None
+        self.closed = False
+        self.warming = False
+        self.booting = None
+        self.active = set()
+
+    def warm_async(self, profile='base'):
+        with self.lock:
+            if not self.closed and not self.warming and self.standby is None:
+                self.warming = True
+                threading.Thread(target=self._prepare, args=(profile,), daemon=True).start()
+
+    def _prepare(self, profile):
+        with ExitStack() as stack:
+            prepared = False
+            try:
+                tmp = stack.enter_context(tempfile.TemporaryDirectory())
+                log = stack.enter_context(tempfile.TemporaryFile())
+                proc = stack.enter_context(spawn_validator(['-c', _WORKER, profile], tmp, log, warm=True))
+                stack.callback(kill_validator, proc)
+                with self.lock:
+                    if self.closed:
+                        return
+                    self.booting = proc
+                watchdog = threading.Timer(15, kill_validator, args=(proc,))
+                watchdog.start()
+                try:
+                    ready = proc.stdout.readline().strip() == b'READY'
+                finally:
+                    watchdog.cancel()
+                    watchdog.join()
+                if not ready or proc.poll() is not None:
+                    raise RuntimeError('Worker exited before READY')
+                prepared = True
+            except Exception as exc:
+                sys.stderr.write(f'[lh-marimo] validator prewarm skipped: {exc}\n')
+            finally:
+                with self.lock:
+                    self.booting = None
+                    self.warming = False
+                    if prepared and not self.closed:
+                        self.standby = (proc, log, stack.pop_all())
+
+    def ready(self):
+        with self.lock:
+            return self.standby is not None and self.standby[0].poll() is None
+
+    def checkout(self, stack, path):
+        with self.lock:
+            if self.closed:
+                raise RuntimeError('Validator is shutting down')
+            worker, self.standby = self.standby, None
+            if worker and worker[0].poll() is not None:
+                worker[2].close()
+                worker = None
+            if worker:
+                proc, log, resources = worker
+                stack.enter_context(resources)
+            else:
+                log = stack.enter_context(tempfile.TemporaryFile())
+                proc = stack.enter_context(spawn_validator([str(path)], path.parent, log))
+                stack.callback(kill_validator, proc)
+            self.active.add(proc)
+            stack.callback(self.release, proc)
+        return proc, log, worker is not None
+
+    def release(self, proc):
+        with self.lock:
+            self.active.discard(proc)
+
+    def shutdown(self):
+        with self.lock:
+            self.closed = True
+            worker, self.standby = self.standby, None
+            processes = self.active.copy()
+            if self.booting:
+                processes.add(self.booting)
+        for proc in processes:
+            kill_validator(proc)
+        if worker:
+            worker[2].close()
+
+if __name__ == '__main__':
+    VALIDATOR = _WarmValidator()
+    atexit.register(VALIDATOR.shutdown)
+    VALIDATOR.warm_async()
+
+# Finish formatter-sensitive imports before threaded kernels inspect sys.modules.
+# Leave other libraries to normal notebook imports, never a background importer.
+for _mod in (
+    'IPython.display',
+    'anywidget',
+    'wigglystuff',
+    'numpy',
+    # Concurrent Plotly formatting can otherwise see pandas before Series exists.
+    'pandas',
+    'plotly.graph_objects',
+    'plotly.subplots',
+    # ChartPuck and marimo's post-cell cleanup both import Figure on first use.
+    'matplotlib.figure',
+):
+    try:
+        __import__(_mod)
+    except Exception as _err:
+        sys.stderr.write(f'[lh-marimo] prewarm {_mod} skipped: {_err}\n')
+
+try:
+    import plotly.graph_objects as go, plotly.io as pio
+    pio.to_json(go.Figure(data=[go.Scatter(x=[0], y=[0], mode='lines')], layout={'template': 'plotly_white'}))
+except Exception as exc:
+    sys.stderr.write(f'[lh-marimo] Plotly serializer prewarm skipped: {exc}\n')
+
+def validation_profile(tree):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules = (alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            modules = (node.module,)
+        else:
+            continue
+        for module in modules:
+            root = module.partition('.')[0]
+            if root == 'pandas':
+                return 'altair'
+            if root in ('scipy', 'altair', 'matplotlib'):
+                return root
+    return 'base'
+
+def dry_run(code, timeout, profile):
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+        path = Path(tmp) / 'visualizer.py'
+        path.write_bytes(code.encode('utf-8'))
+        proc, log, warm = VALIDATOR.checkout(stack, path)
+        VALIDATOR.warm_async(profile)
+        if warm:
+            proc.stdin.write(json.dumps(dict(path=str(path), cwd=tmp)).encode() + b'\n')
+            proc.stdin.close()
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            kill_validator(proc)
+            return f'Notebook validation timed out after {timeout:g} seconds'
+        if proc.returncode:
+            log.seek(max(0, log.seek(0, os.SEEK_END) - 6000))
+            return log.read().decode('utf-8', 'replace')[-1500:] or f'Python exited {proc.returncode}'
+
+async def validate(request):
+    if not hmac.compare_digest(request.headers.get('x-lh-secret', '').encode(), SECRET.encode()):
+        return JSONResponse({'ok': False}, status_code=403)
+    start = time.perf_counter()
+    warnings = []
+    def reply(**kwargs):
+        return JSONResponse(dict(**kwargs, warnings=warnings, durationMs=round((time.perf_counter()-start)*1000)))
+    stage = 'syntax'
+    try:
+        data = await request.json()
+        code = data['code'].removeprefix('\ufeff')
+        if len(code.encode()) > ${MAX_CODE_BYTES}:
+            raise ValueError('Notebook too large')
+        tree = ast.parse(code)
+        stage = 'marimo'
+        notebook = parse_notebook(code)
+        if not notebook or not notebook.valid or not notebook.cells or not any(
+            isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == 'app' and
+            isinstance(n.value, ast.Call) and ast.unparse(n.value.func) == 'marimo.App' for n in tree.body):
+            raise ValueError('Expected import marimo, app = marimo.App(...) and @app.cell functions')
+        engine = Linter()._rule_engine_for_file('visualizer.py')
+        diagnostics = await engine.check_notebook(notebook, code)
+        errors = []
+        for d in diagnostics:
+            target = errors if d.severity.value == 'breaking' else warnings
+            target.append(f'{d.code} line {d.line}: {d.message}')
+        if errors:
+            raise ValueError('; '.join(errors))
+        # A missing run guard would let Python silently skip every cell.
+        if not any(isinstance(n, ast.If) and ast.unparse(n.test) == "__name__ == '__main__'" and
+                   any(ast.unparse(s) == 'app.run()' for s in n.body) for n in tree.body):
+            code += '\napp.run()\n'
+        stage = 'runtime'
+        timeout = min(12, max(0.1, float(data.get('timeoutSeconds', 12))))
+        error = await asyncio.to_thread(dry_run, code, timeout, validation_profile(tree))
+        if error:
+            return reply(ok=False, stage=stage, error=error)
+        return reply(ok=True)
+    except Exception as exc:
+        return reply(ok=False, stage=stage, error=str(exc)[-1500:])
+
+class SharedStatic(StaticFiles):
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if Path(path).parts[:1] == ('assets',) and response.status_code in (200, 206, 304):
+            response.headers['Cache-Control'] = 'public, max-age=31536000, immutable'
+        return response
+
+notebooks_dir = str(Path(__file__).parent / 'notebooks')
+notebooks = marimo.create_asgi_app(quiet=True, include_code=sys.argv[2]=='true', session_ttl=int(sys.argv[3]),
+    show_tracebacks=True, html_head=BRIDGE_HTML, asset_url=asset_root).with_dynamic_directory(path='/nb', directory=notebooks_dir).build()
+app = Starlette(routes=[
+    Route('/lh-api/health', health),
+    Route('/lh-api/validate', validate, methods=['POST']),
+    Route('/lh-api/warmup', warmup),
+    Mount(asset_root, app=SharedStatic(directory=static_dir)),
+    Mount('/', app=notebooks),
+])
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1'])
+if __name__ == '__main__':
+    uvicorn.run(app, host='127.0.0.1', port=int(sys.argv[1]), log_level='warning', access_log=False)
+`;
+
+const windows = process.platform === "win32";
+
+export type PythonInstaller =
+  | { kind: "uv"; executable: string }
+  | { kind: "pip"; executable: string; prefixArgs: string[] };
+
+export interface InstallerProbeOptions {
+  disableUv?: boolean;
+  platform?: NodeJS.Platform;
+  probe?: (executable: string, args: string[]) => boolean;
+}
+
+function defaultProbe(executable: string, args: string[]) {
+  const result = spawnSync(executable, args, { windowsHide: true, stdio: "ignore", timeout: 4000 });
+  return !result.error && result.status === 0;
+}
+
+export function resolvePythonInstaller(options: InstallerProbeOptions = {}): PythonInstaller | null {
+  const isWin = (options.platform ?? process.platform) === "win32";
+  const probe = options.probe ?? defaultProbe;
+
+  if (!options.disableUv) {
+    const uvName = isWin ? "uv.exe" : "uv";
+    const uvCandidates = [
+      join(homedir(), ".local", "bin", uvName),
+      join(homedir(), ".cargo", "bin", uvName),
+    ].filter(candidate => fs.existsSync(candidate));
+    uvCandidates.push("uv");
+    for (const executable of uvCandidates) {
+      if (probe(executable, ["--version"])) return { kind: "uv", executable };
+    }
+  }
+
+  const pyCandidates: Array<[string, string[]]> = isWin
+    ? [["py", ["-3.13"]], ["py", ["-3.12"]], ["py", ["-3.11"]], ["py", ["-3.10"]], ["py", ["-3"]], ["python3", []], ["python", []]]
+    : [["python3.13", []], ["python3.12", []], ["python3.11", []], ["python3.10", []], ["python3", []], ["python", []]];
+  const check = ["-c", "import sys, venv, importlib.util; raise SystemExit(0 if sys.version_info >= (3, 10) and (importlib.util.find_spec('pip') or importlib.util.find_spec('ensurepip')) else 1)"];
+  for (const [executable, prefixArgs] of pyCandidates) {
+    if (probe(executable, [...prefixArgs, ...check])) return { kind: "pip", executable, prefixArgs };
+  }
+  return null;
+}
+
+async function freePort() {
+  const socket = createServer();
+  try {
+    socket.listen(38421, "127.0.0.1");
+    await once(socket, "listening");
+  } catch {
+    socket.listen(0, "127.0.0.1");
+    await once(socket, "listening");
+  }
+  const address = socket.address();
+  socket.close();
+  await once(socket, "close");
+  if (!address || typeof address === "string") throw new Error("Failed to allocate a local port");
+  return address.port;
+}
+
+function killTree(child: ChildProcess, force: boolean) {
+  if (!child.pid) return;
+  if (windows) {
+    const result = spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"],
+      { windowsHide: true, stdio: "ignore", timeout: 2000 });
+    if (result.status !== 0) child.kill("SIGKILL");
+  } else {
+    try { process.kill(-child.pid, force ? "SIGKILL" : "SIGTERM"); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+  }
+}
+
+export class MarimoRuntime {
+  private readonly python: string;
+  private readonly marker: string;
+  private readonly secret = randomBytes(32).toString("hex");
+  private server?: ChildProcess;
+  private lastVerified = 0;
+  private readonly instance = createHash("sha256").update(this.secret).digest("hex");
+  private installer?: ChildProcess;
+  private disposed = false;
+  private queue: Promise<void> = Promise.resolve();
+  private starting?: Promise<RuntimeStatus>;
+  private state: RuntimeStatus;
+  private readonly onExit = () => {
+    if (this.server) killTree(this.server, true);
+    if (this.installer) killTree(this.installer, true);
+  };
+
+  constructor(private readonly directory: string, private readonly onStatusChange?: (status: RuntimeStatus) => void,
+    private settings: PluginSettings = DEFAULT_SETTINGS, private readonly installerOptions: InstallerProbeOptions = {}) {
+    this.python = join(directory, ".venv", windows ? "Scripts/python.exe" : "bin/python");
+    this.marker = join(directory, ".venv", ".lh-marimo-0.25.2-v2");
+    const venvReady = fs.existsSync(this.python) && fs.existsSync(this.marker);
+    let packageManager: "uv" | "pip" | null = null;
+    if (venvReady) {
+      try {
+        const tag = fs.readFileSync(this.marker, "utf8").trim();
+        if (tag === "uv" || tag === "pip") packageManager = tag;
+      } catch {
+        // Ignore unreadable legacy marker.
+      }
+    }
+    this.state = { phase: "idle", port: null, baseUrl: null, venvReady, packageManager,
+      marimoVersion: null, installedPackages: [], progressMessage: null, error: null };
+    process.once("exit", this.onExit);
+  }
+
+  get status() { return this.state; }
+
+  private publish(patch: Partial<RuntimeStatus>) {
+    this.state = { ...this.state, ...patch };
+    if (!this.disposed) this.onStatusChange?.(this.state);
+    return this.state;
+  }
+
+  private checkAlive() {
+    if (this.disposed) throw new Error("Marimo runtime disposed");
+  }
+
+  private enqueue(action: () => Promise<RuntimeStatus>, signal?: AbortSignal) {
+    const result = this.queue.then(() => {
+      this.checkAlive();
+      signal?.throwIfAborted();
+      return action();
+    });
+    this.queue = result.then(() => {}, error => {
+      if (this.disposed || this.state.phase === "ready") return;
+      if (signal?.aborted) {
+        if (this.state.phase === "bootstrapping") this.publish({ phase: "idle", progressMessage: null });
+        return;
+      }
+      this.publish({ phase: "error", progressMessage: null, error: String(error) });
+    });
+    return result;
+  }
+
+  private async runCommand(executable: string, args: string[], label: string, signal?: AbortSignal) {
+    this.checkAlive();
+    signal?.throwIfAborted();
+    const child = this.installer = spawn(executable, args, { cwd: this.directory, windowsHide: true,
+      detached: !windows, stdio: ["ignore", "pipe", "pipe"] });
+    const abort = () => killTree(child, true);
+    signal?.addEventListener("abort", abort, { once: true });
+    let tail = "";
+    let nextProgress = 0;
+    const progress = (data: Buffer) => {
+      tail = (tail + data).slice(-2000);
+      const now = performance.now();
+      if (now < nextProgress || signal?.aborted) return;
+      nextProgress = now + 150;
+      this.publish({ progressMessage: tail.trim().split(/[\r\n]/).at(-1) ?? null });
+    };
+    child.stdout.on("data", progress);
+    child.stderr.on("data", progress);
+    try {
+      const [code] = await once(child, "close");
+      signal?.throwIfAborted();
+      if (code !== 0) throw new Error(`${label} failed: ${tail}`);
+      this.checkAlive();
+    } finally {
+      signal?.removeEventListener("abort", abort);
+      this.installer = undefined;
+    }
+  }
+
+  private async installWithPipOrUv(packages: string[], signal?: AbortSignal, resolved?: PythonInstaller) {
+    const installer = resolved ?? resolvePythonInstaller(this.installerOptions);
+    if (installer?.kind === "uv") {
+      this.publish({ packageManager: "uv" });
+      await this.runCommand(installer.executable, ["pip", "install", "--python", this.python, ...packages], "uv pip", signal);
+      return "uv" as const;
+    }
+    this.publish({ packageManager: "pip" });
+    if (!defaultProbe(this.python, ["-m", "pip", "--version"])) {
+      this.publish({ progressMessage: "Bootstrapping pip inside virtual environment…" });
+      await this.runCommand(this.python, ["-m", "ensurepip", "--upgrade"], "python -m ensurepip", signal);
+    }
+    await this.runCommand(
+      this.python,
+      ["-m", "pip", "install", "--disable-pip-version-check", "--no-input", ...packages],
+      "pip install",
+      signal,
+    );
+    return "pip" as const;
+  }
+
+  private async bootstrap(extra: string[], signal?: AbortSignal) {
+    fs.mkdirSync(this.directory, { recursive: true });
+    const installer = resolvePythonInstaller(this.installerOptions);
+    if (!installer) {
+      throw new Error("Neither uv nor Python 3.10+ (with venv) was found on PATH. Install uv (recommended, https://docs.astral.sh/uv/) or Python 3.10+ with pip, then retry.");
+    }
+    this.publish({
+      phase: this.state.phase === "ready" ? "ready" : "bootstrapping",
+      packageManager: installer.kind,
+      error: null,
+      progressMessage: installer.kind === "uv" ? "Preparing Python environment with uv…" : "Preparing Python environment with pip…",
+    });
+    if (!fs.existsSync(this.python)) {
+      if (installer.kind === "uv") {
+        try { await this.runCommand(installer.executable, ["venv", "--python", "3.13", ".venv"], "uv venv", signal); }
+        catch { await this.runCommand(installer.executable, ["venv", ".venv"], "uv venv", signal); }
+      } else {
+        await this.runCommand(installer.executable, [...installer.prefixArgs, "-m", "venv", ".venv"], "python -m venv", signal);
+      }
+    }
+    // The embedded linter uses marimo's version-specific internal API.
+    const packages = DEFAULT_ML_PACKAGES.map(pkg => pkg === "marimo" ? "marimo==0.25.2" : pkg);
+    try {
+      await this.installWithPipOrUv([...packages, ...extra], signal, installer);
+    } finally {
+      if (this.state.phase === "ready") this.publish({ progressMessage: null });
+    }
+    fs.writeFileSync(this.marker, installer.kind);
+    this.publish({ venvReady: true, packageManager: installer.kind, progressMessage: null });
+  }
+
+  installPackages(packages: string[], signal?: AbortSignal) {
+    const names = new Set(normalizePackageList(packages).map(canonicalPackage));
+    if (!names.size) throw new Error("Specify at least one Python package");
+    return this.enqueue(async () => {
+      if (!this.state.venvReady) {
+        await this.bootstrap([...names], signal);
+      } else {
+        if (this.state.phase !== "ready") await this.start();
+        signal?.throwIfAborted();
+        for (const installed of this.state.installedPackages) names.delete(canonicalPackage(installed));
+        if (!names.size) return this.state;
+        this.publish({ progressMessage: `Installing ${[...names].join(", ")}…` });
+        try {
+          await this.installWithPipOrUv(["marimo==0.25.2", ...names], signal);
+        } finally {
+          if (this.state.progressMessage !== null) this.publish({ progressMessage: null });
+        }
+      }
+      return this.start();
+    }, signal);
+  }
+
+  async updateSettings(settings: PluginSettings) {
+    this.settings = settings;
+    if (this.state.phase === "ready" || this.state.phase === "starting") await this.restart(settings);
+  }
+
+  ensureStarted(settings: PluginSettings = this.settings) {
+    this.settings = settings;
+    if (!this.starting) {
+      this.starting = this.enqueue(async () => {
+        if (this.server && this.state.phase === "ready") {
+          if (performance.now() - this.lastVerified <= 10_000) return this.state;
+          const health = await this.healthCheck(this.state.baseUrl!, 1500);
+          if (health && this.server) return this.state;
+        }
+        if (!this.state.venvReady) await this.bootstrap([]);
+        return this.start();
+      }).finally(() => { this.starting = undefined; });
+    }
+    return this.starting;
+  }
+
+  private async healthCheck(baseUrl: string, timeout: number) {
+    try {
+      const response = await fetch(`${baseUrl}/lh-api/health`, { signal: AbortSignal.timeout(timeout), redirect: "error" });
+      const health = await response.json() as { ok: boolean; packages: string[]; marimoVersion: string };
+      if (response.ok && health.ok && response.headers.get("x-lh-instance") === this.instance) {
+        this.lastVerified = performance.now();
+        return health;
+      }
+    } catch {
+      // A failed probe during startup is expected until uvicorn binds its socket.
+    }
+  }
+
+  private async start() {
+    this.checkAlive();
+    if (this.server) await this.stop();
+    const port = await freePort();
+    this.checkAlive();
+    const baseUrl = `http://127.0.0.1:${port}`;
+    let log = "";
+    {
+      const script = join(this.directory, "_lh_marimo_host.py");
+      fs.mkdirSync(join(this.directory, "notebooks"), { recursive: true });
+      fs.writeFileSync(script, HOST);
+      this.publish({ phase: "starting", port, baseUrl, progressMessage: "Starting marimo…", error: null });
+      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !sensitive.test(key)));
+      const child = this.server = spawn(this.python, [script, String(port), String(this.settings.includeCode),
+        String(this.settings.sessionTtlSeconds)], { cwd: this.directory, windowsHide: true, detached: !windows,
+        stdio: ["ignore", "ignore", "pipe"], env: {
+          ...env, LH_MARIMO_SECRET: this.secret, PYTHONUTF8: "1", MPLBACKEND: "Agg",
+          OMP_NUM_THREADS: "1", OPENBLAS_NUM_THREADS: "1", MKL_NUM_THREADS: "1", NUMEXPR_NUM_THREADS: "1",
+        } });
+      child.stderr.on("data", data => { log = (log + data).slice(-1800); });
+      child.once("error", error => { log = error.message; });
+      const exited = (code: number | null, signal: NodeJS.Signals | null) => {
+        if (this.server !== child) return;
+        this.server = undefined;
+        child.stderr.destroy();
+        if (this.state.phase !== "idle") this.publish({ phase: "error", port: null, baseUrl: null,
+          progressMessage: null, error: log || `Marimo exited (${signal ?? code})` });
+      };
+      child.once("exit", exited);
+      child.once("close", exited);
+    }
+    const deadline = Date.now() + 25_000;
+    while (Date.now() < deadline && this.server && !this.disposed) {
+      const health = await this.healthCheck(baseUrl, 1200);
+      if (health && this.server && !this.disposed) {
+        return this.publish({ phase: "ready", marimoVersion: health.marimoVersion, installedPackages: health.packages,
+          progressMessage: null, error: null });
+      }
+      await delay(120);
+    }
+    await this.stop();
+    throw new Error(`Marimo failed to start: ${log}`);
+  }
+
+  async validateCode(code: string, signal?: AbortSignal): Promise<ValidationResult> {
+    const start = Date.now();
+    try {
+      signal?.throwIfAborted();
+      const { baseUrl } = await this.ensureStarted();
+      this.checkAlive();
+      const timeout = AbortSignal.timeout(20_000);
+      const response = await fetch(`${baseUrl}/lh-api/validate`, { method: "POST", body: JSON.stringify({ code }),
+        signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+        headers: { "Content-Type": "application/json", "X-LH-Secret": this.secret } });
+      if (!response.ok) throw new Error(`Validation service returned HTTP ${response.status}`);
+      return await response.json() as ValidationResult;
+    } catch (error) {
+      signal?.throwIfAborted();
+      return { ok: false, stage: "server", error: String(error), warnings: [], durationMs: Date.now() - start };
+    }
+  }
+
+  private async stop() {
+    const child = this.server;
+    this.publish({ phase: "idle", port: null, baseUrl: null, error: null, progressMessage: null });
+    if (!child?.pid) return;
+    try {
+      const exited = once(child, "exit");
+      killTree(child, false);
+      if (!windows && !await Promise.race([exited, delay(1200, null, { ref: false })])) killTree(child, true);
+      if (!await Promise.race([exited, delay(3000, null, { ref: false })])) {
+        throw new Error("Marimo did not exit after forced shutdown");
+      }
+    } catch (error) {
+      this.publish({ phase: "error", error: String(error) });
+      throw error;
+    }
+  }
+
+  restart(settings: PluginSettings) {
+    this.settings = settings;
+    return this.enqueue(async () => {
+      await this.stop();
+      if (!this.state.venvReady) await this.bootstrap([]);
+      return this.start();
+    });
+  }
+
+  async dispose() {
+    this.disposed = true;
+    if (this.installer) killTree(this.installer, true);
+    try {
+      await this.stop();
+      await this.queue;
+    } finally {
+      process.off("exit", this.onExit);
+    }
+  }
+}

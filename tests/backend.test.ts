@@ -1,0 +1,653 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import * as fs from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { runInNewContext } from "node:vm";
+import type { PluginBackendContext, PluginTools } from "learnharness-plugin-api";
+import { activate } from "../src/backend.ts";
+import { DEFAULT_SETTINGS, MAX_CODE_BYTES, RPC_OPS, TOOL_NAMES, TOPICS, buildNotebookUrl,
+  isMarimoToolDetails, isValidRouteSlug, isValidVisualizerId, normalizePackageList,
+  normalizeSettings, parseSettings, parseSettingsPatch, slugifyTitle, stripBom } from "../src/contract.ts";
+import { normalizeNotebookSource } from "../src/helpers.ts";
+import { buildTeacherInstructions, getWidgetHelp, SAMPLE_ML_NOTEBOOK } from "../src/instructions.ts";
+import { MarimoRuntime, resolvePythonInstaller } from "../src/marimo-server.ts";
+import { Store } from "../src/store.ts";
+
+function temp(t: TestContext) {
+  const path = fs.mkdtempSync(join(tmpdir(), "lh-marimo-"));
+  t.after(() => fs.promises.rm(path, { recursive: true, force: true, maxRetries: 5 }));
+  return path;
+}
+
+const draft = { title: "Loss & Learning", summary: "Tune a rate", code: SAMPLE_ML_NOTEBOOK, packages: [], sessionId: "chat" };
+
+test("teacher prompt stays compact and routes concepts to specific widgets", () => {
+  const routes = [
+    /coefficients.*TangleLatex.*55 visible chars.*committed_values ghost curve/,
+    /derivations.*FormulaAnimation/, /phase.*CircularSlider.*CircularRangeSlider/,
+    /trajectories.*ChartPuck/, /mazes.*GridDraw/, /PageRank.*EdgeDraw/,
+    /Clustering.*regression.*ScatterWidget/, /sketch curves.*SplineDraw.*BezierCurve/,
+    /kernels.*HeatmapSelect/, /SVD.*mo\.image_compare/, /beats.*mo\.audio/,
+    /Simpson.*mo\.ui\.altair_chart brush.*mo\.ui\.table/, /Markov.*mo\.ui\.matrix/,
+    /Bayesian.*Monte Carlo.*mo\.state buttons.*TangleDistribution/,
+    /eigenvectors.*ThreeWidget/, /feature brushing.*ParallelCoordinates/, /ranking.*SortableList/,
+    /thresholds.*mo\.stat.*mo\.callout.*caption/, /Intervals.*mo\.ui\.range_slider/,
+    /counts.*mo\.ui\.number/, /scalar.*mo\.ui\.slider/, /Slow fits.*@mo\.cache.*mo\.lazy.*mo\.ui\.form/,
+  ];
+  for (const preferOverDemo of [true, false]) {
+    const prompt = buildTeacherInstructions({ ...DEFAULT_SETTINGS, preferOverDemo });
+    assert.ok(prompt.length <= 2750, `${prompt.length} characters`);
+    assert.match(prompt, /Preinstalled:.*numpy.*wigglystuff/);
+    assert.match(prompt, /never display inside if\/else/);
+    assert.ok(prompt.includes("marimo_visualize"));
+    assert.equal(prompt.includes("ALWAYS call `marimo_visualize` instead of the built-in `demo`"), preferOverDemo);
+    for (const route of routes) assert.match(prompt, route);
+    assert.match(prompt, /Always call marimo_widget_help before unfamiliar widgets/);
+    assert.match(prompt, /Fix axis ranges while scrubbing/);
+    assert.match(prompt, /lh_plotly.*selectable=True/);
+  }
+});
+
+test("widget help resolves individual constructors and wrapper traits without unrelated recipes", () => {
+  for (const name of [
+    "ChartPuck", "GridDraw", "EdgeDraw", "HeatmapSelect", "ScatterWidget", "PlaySlider",
+    "FormulaAnimation", "SplineDraw", "BezierCurve", "ThreeWidget", "ParallelCoordinates",
+    "TangleDistribution", "TangleChoice", "TangleSlider", "mo.ui.matrix", "mo.ui.range_slider",
+    "mo.ui.slider", "mo.ui.number", "mo.ui.data_editor", "mo.ui.form", "mo.ui.table", "mo.ui.altair_chart",
+    "mo.image_compare", "mo.audio", "mo.state", "@mo.cache", "mo.lazy", "mo.callout",
+  ]) {
+    const help = getWidgetHelp([name]);
+    assert.ok(help.includes(name), name);
+    assert.doesNotMatch(help, /Available widgets:/);
+  }
+  for (const name of ["CircularSlider", "CircularRangeSlider", "SortableList"]) {
+    const help = getWidgetHelp([`wigglystuff.${name}`]);
+    assert.match(help, /mo\.ui\.anywidget/);
+    assert.match(help, /w\.value\["value"\]/);
+  }
+  const formula = getWidgetHelp(["TangleLatex"]);
+  assert.match(formula, /raw string.*55 visible chars.*w\.values.*w\.dragging.*ghost curve.*w\.committed_values/);
+  assert.ok(formula.includes('theme="dark" if lh_dark() else "light"'));
+  assert.doesNotMatch(formula, /Plotly|mo\.stat/);
+  assert.match(getWidgetHelp(["mo.stat"]), /mo\.hstack.*caption=.*caption=.*mo\.callout.*concise/);
+  assert.match(getWidgetHelp(["mo.ui.form"]), /f\.value is not None/);
+});
+
+test("resolvePythonInstaller prefers uv and falls back to Python 3.10+ venv/pip across platforms", () => {
+  const uvPreferred = resolvePythonInstaller({
+    platform: "linux",
+    probe: (cmd, args) => cmd === "uv" && args[0] === "--version",
+  });
+  assert.deepEqual(uvPreferred, { kind: "uv", executable: "uv" });
+
+  const winPip = resolvePythonInstaller({
+    disableUv: true,
+    platform: "win32",
+    probe: (cmd, args) => cmd === "py" && args[0] === "-3.12",
+  });
+  assert.deepEqual(winPip, { kind: "pip", executable: "py", prefixArgs: ["-3.12"] });
+
+  const posixPip = resolvePythonInstaller({
+    disableUv: true,
+    platform: "darwin",
+    probe: (cmd) => cmd === "python3",
+  });
+  assert.deepEqual(posixPip, { kind: "pip", executable: "python3", prefixArgs: [] });
+
+  const missing = resolvePythonInstaller({
+    disableUv: true,
+    platform: "linux",
+    probe: () => false,
+  });
+  assert.equal(missing, null);
+});
+
+test("normalization preserves prose, existing definitions and dependencies", () => {
+  const prose = "```py\n@app.cell\ndef _():\n    return\n```\nComment\n```python\npass\n```";
+  assert.equal(normalizeNotebookSource(prose).code, prose);
+  assert.equal(normalizeNotebookSource("Notes:\n" + prose).code, "Notes:\n" + prose);
+  const interpolated = normalizeNotebookSource('@app.cell\ndef _():\n    f"Theme: {lh_dark()}"\n    return');
+  assert.match(interpolated.code, /def _\(lh_dark\):/);
+  for (const language of ["", "py", "python"]) {
+    assert.equal(normalizeNotebookSource(`\ufeff  \`\`\`${language}\r\nx = 1\r\n\`\`\`  `).code, "x = 1");
+  }
+  const source = `import marimo
+app = marimo.App(
+    width="full",
+)
+
+@app.cell
+def _():
+    def lh_dark():
+        return True
+    return (lh_dark,)
+
+@app.cell(hide_code=True)
+def _(a, b):
+    # lh_plotly()
+    _example = """lh_graph_from(w)"""
+    _x = lh_palette()
+    return
+
+@app.cell
+def _(lh_dark):
+    lh_dark()
+    return
+
+if __name__ == '__main__':
+    app.run()
+`;
+  const { code } = normalizeNotebookSource(source);
+  assert.match(code, /def _\(lh_dark\):\n    def lh_palette/);
+  assert.match(code, /def _\(a, b, lh_palette\):/);
+  assert.doesNotMatch(code, /def lh_(plotly|graph_from)|lh_dark, lh_dark/);
+  assert.equal(code.match(/def lh_dark/g)?.length, 1);
+  assert.equal(code.match(/app\.run\(\)/g)?.length, 1);
+  assert.deepEqual(normalizeNotebookSource(code), { code, normalized: [] });
+  assert.equal(normalizeNotebookSource(SAMPLE_ML_NOTEBOOK).code, SAMPLE_ML_NOTEBOOK);
+});
+
+test("contract guards Python inputs, identifiers and settings bounds", () => {
+  assert.equal(stripBom("\ufeffimport marimo"), "import marimo");
+  assert.deepEqual(normalizePackageList([" NumPy ", "numpy", "scikit-learn"]), ["numpy", "scikit-learn"]);
+  for (const name of ["--index-url", "-r file", "foo;echo", "a..b", "x==2", "../x", "https://example.org"]) {
+    assert.throws(() => normalizePackageList([name]), /Invalid/);
+  }
+  assert.throws(() => normalizePackageList(Array.from({ length: 9 }, (_, i) => `a${i}`)), /Too many/);
+  for (const key of ["../file", "x", "foo.py", "A/B", "a".repeat(82)]) {
+    assert.equal(isValidVisualizerId(key), false);
+    assert.equal(isValidRouteSlug(key), false);
+  }
+  assert.equal(slugifyTitle("Loss & Learning"), "loss-learning");
+  assert.equal(slugifyTitle("---"), "visualizer");
+  assert.throws(() => parseSettings({ version: 2 }));
+  for (const sessionTtlSeconds of [29, 3601, NaN]) assert.throws(() => parseSettingsPatch({ sessionTtlSeconds }));
+  assert.deepEqual(parseSettingsPatch({ sessionTtlSeconds: 30 }), { sessionTtlSeconds: 30 });
+});
+
+test("legacy sidebar settings are ignored on load and omitted on save", t => {
+  const dir = temp(t);
+  const file = join(dir, "settings.json");
+  const preferences = { themeMode: "dark", includeCode: false, preferOverDemo: true, sessionTtlSeconds: 90 };
+  const legacy = { ...preferences, version: 1, revision: 5, showLabInSidebar: true, autoOpenSidePanel: "invalid", defaultHeightPx: 500 };
+  assert.deepEqual(normalizeSettings(legacy), preferences);
+  fs.writeFileSync(file, JSON.stringify(legacy));
+  const store = new Store(dir);
+  assert.deepEqual(store.loadSettings(), { ...preferences, version: 1, revision: 5 });
+  store.saveSettings({ themeMode: "light" });
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { ...preferences, themeMode: "light", version: 1, revision: 6 });
+});
+
+test("store preserves revision files across updates, deletes all revisions, and refuses corrupt settings", t => {
+  const dir = temp(t);
+  const store = new Store(dir);
+  assert.deepEqual(store.loadSettings(), DEFAULT_SETTINGS);
+  store.saveSettings({ themeMode: "dark" });
+  assert.deepEqual(new Store(dir).loadSettings(), { ...DEFAULT_SETTINGS, themeMode: "dark", revision: 1 });
+  const first = store.createVisualizer(draft);
+  const other = store.createVisualizer(draft);
+  const next = store.updateVisualizer(first.id, { title: "Renamed", code: "# revision 2" });
+  assert.equal(next.revision, 2);
+  assert.notEqual(first.routeSlug, next.routeSlug);
+  assert.equal(fs.readFileSync(join(store.notebooks, first.file), "utf8"), draft.code);
+  assert.deepEqual(new Store(dir).getVisualizerWithSource(first.id), { ...next, code: "# revision 2" });
+  store.deleteVisualizer(first.id);
+  assert.deepEqual(fs.readdirSync(store.notebooks), [other.file]);
+  assert.deepEqual(store.listVisualizers(), [other]);
+  assert.equal(fs.readdirSync(dir).some(name => name.includes(".tmp-")), false);
+  const file = join(dir, "settings.json");
+  for (const bad of ["{", '{"version":2}', '{"version":1,"revision":0,"includeCode":"oops"}']) {
+    fs.writeFileSync(file, bad);
+    assert.throws(() => store.saveSettings({ includeCode: false }));
+    assert.equal(fs.readFileSync(file, "utf8"), bad);
+  }
+});
+
+test("an orphaned v2 notebook cannot wedge a committed v1 update", t => {
+  const dir = temp(t);
+  const store = new Store(dir);
+  const first = store.createVisualizer(draft);
+  const orphan = first.file.replace(/-v1\.py$/, "-v2.py");
+  fs.writeFileSync(join(store.notebooks, orphan), "# interrupted update");
+  const recovered = new Store(dir);
+  assert.equal(recovered.getVisualizerWithSource(first.id).code, draft.code);
+  const next = recovered.updateVisualizer(first.id, { code: "# recovered" });
+  assert.equal(next.file, orphan);
+  assert.equal(next.revision, 2);
+  assert.equal(new Store(dir).getVisualizerWithSource(first.id).code, "# recovered");
+  assert.equal(fs.readFileSync(join(store.notebooks, first.file), "utf8"), draft.code);
+  assert.deepEqual(fs.readdirSync(store.notebooks).sort(), [first.file, orphan]);
+});
+
+test("deletion commits the index even if a revision cannot be unlinked", t => {
+  const dir = temp(t);
+  const store = new Store(dir);
+  const item = store.createVisualizer(draft);
+  const next = store.updateVisualizer(item.id, { code: "# revision 2" });
+  const blocked = join(store.notebooks, item.file);
+  fs.unlinkSync(blocked);
+  fs.mkdirSync(blocked);
+  const warning = t.mock.method(console, "warn", () => {
+    assert.deepEqual(new Store(dir).listVisualizers(), [], "index must already be committed during cleanup");
+  });
+  store.deleteVisualizer(item.id);
+  assert.equal(warning.mock.callCount(), 1);
+  assert.deepEqual(new Store(dir).listVisualizers(), []);
+  assert.ok(fs.statSync(blocked).isDirectory());
+  assert.equal(fs.existsSync(join(store.notebooks, next.file)), false);
+});
+
+test("untrusted index paths and directory links cannot escape notebooks", t => {
+  const dir = temp(t);
+  const store = new Store(dir);
+  const item = store.createVisualizer(draft);
+  const outside = join(dir, "outside.py");
+  fs.writeFileSync(outside, "untouched");
+  fs.writeFileSync(join(dir, "visualizers.json"), JSON.stringify({ version: 1, items: [{ ...item, file: "../outside.py" }] }));
+  assert.throws(() => store.getVisualizerWithSource(item.id), /unsafe/i);
+  assert.throws(() => store.deleteVisualizer(item.id), /unsafe/i);
+  assert.equal(fs.readFileSync(outside, "utf8"), "untouched");
+  const other = temp(t);
+  fs.symlinkSync(dir, join(other, "notebooks"), "junction");
+  assert.throws(() => new Store(other), /unsafe/i);
+});
+
+test("activation, validation retry, update, read, sample, instructions and idempotent deactivation", async t => {
+  const handlers = new Map<string, (input: unknown) => unknown>();
+  const events: string[] = [];
+  let tools: PluginTools | undefined;
+  let instructions = "";
+  let cleanup!: () => void | Promise<void>;
+  const ctx = {
+    dataDirectory: temp(t), signal: new AbortController().signal,
+    cleanup(fn) { cleanup = fn; },
+    registerInstructions(value) { instructions = value.text; return () => { instructions = ""; }; },
+    registerTools(value) { tools = value; return () => { tools = undefined; }; },
+    handle(name, handler) { handlers.set(name, handler); return () => { handlers.delete(name); }; },
+    events: { emit(topic: string) { events.push(topic); }, on() { return () => {}; } },
+  } satisfies Partial<PluginBackendContext>;
+  const validate = t.mock.method(MarimoRuntime.prototype, "validateCode", async (code: string) => code === "broken"
+    ? { ok: false, stage: "runtime", error: "NameError", warnings: [], durationMs: 1 }
+    : { ok: true, warnings: [], durationMs: 10 });
+  const dispose = activate(ctx as Partial<PluginBackendContext> as PluginBackendContext);
+  try {
+    assert.deepEqual([...handlers.keys()].sort(), Object.values(RPC_OPS).sort());
+    assert.match(instructions, /ALWAYS call `marimo_visualize` instead of the built-in `demo`/);
+    await t.test("idle server settings persist without starting Python", async () => {
+      await handlers.get(RPC_OPS.updateSettings)!({ patch: { preferOverDemo: false, includeCode: false, sessionTtlSeconds: 300 } });
+      const saved = new Store(ctx.dataDirectory).loadSettings();
+      assert.equal(saved.includeCode, false);
+      assert.equal(saved.sessionTtlSeconds, 300);
+      assert.equal(fs.existsSync(join(ctx.dataDirectory, ".venv")), false);
+      assert.deepEqual(events, [TOPICS.settingsChanged]);
+    });
+    assert.doesNotMatch(instructions, /ALWAYS call `marimo_visualize` instead of the built-in `demo`/);
+    assert.deepEqual(tools!.agents, ["teacher", "practice"]);
+    const available = tools!.create({ chatId: "chat", agent: "teacher" });
+    const invoke = (name: string, args: object) => available.find(tool => tool.name === name)!.execute("call", args);
+    const call = (code: string) => invoke(TOOL_NAMES.visualize, { ...draft, code });
+    await assert.rejects(call("é".repeat(MAX_CODE_BYTES / 2 + 1)), /bytes/);
+    await assert.rejects(call("@app.cell\ndef _():\n    lh_palette()\n    return\n#".padEnd(MAX_CODE_BYTES)), /bytes/);
+    const help = await invoke(TOOL_NAMES.widgetHelp, { widgets: ["ScatterWidget", "mo.ui.altair_chart", "PLAYSLIDER"] });
+    const recipes = JSON.stringify(help.content);
+    assert.match(recipes, /mo\.ui\.anywidget/);
+    assert.match(recipes, /w\.data_as_X_y/);
+    assert.match(recipes, /chart_selection=\\?"interval\\?"/);
+    assert.match(recipes, /interval_ms=200/);
+    assert.doesNotMatch(recipes, /ChartPuck/);
+    assert.match(JSON.stringify((await invoke(TOOL_NAMES.widgetHelp, {})).content), /Available widgets: chartpuck/);
+    assert.equal(validate.mock.callCount(), 0);
+    assert.equal(fs.existsSync(join(ctx.dataDirectory, ".venv")), false);
+    await assert.rejects(invoke(TOOL_NAMES.installPackage, { packages: ["-U"] }), /Invalid/);
+    const failed = await call("\ufeffbroken");
+    assert.deepEqual(failed.details, { error: "NameError", stage: "runtime" });
+    assert.match(JSON.stringify(failed.content), /Fix the code and call marimo_visualize again/);
+    assert.deepEqual(new Store(ctx.dataDirectory).listVisualizers(), []);
+    const { details } = await call(draft.code);
+    assert.ok(isMarimoToolDetails(details));
+    const visualizerId = details.visualizerId;
+    await invoke(TOOL_NAMES.update, { visualizerId, code: "broken" });
+    assert.equal(new Store(ctx.dataDirectory).getVisualizer(visualizerId).revision, 1);
+    const replacement = "@app.cell\ndef _():\n    # new\n    lh_palette()\n    return";
+    const updated = await invoke(TOOL_NAMES.update, { visualizerId, code: replacement });
+    const persisted = new Store(ctx.dataDirectory).getVisualizerWithSource(visualizerId).code;
+    assert.equal(persisted, validate.mock.calls.at(-1)!.arguments[0]);
+    assert.match(persisted, /def _\(lh_palette\):/);
+    assert.ok(isMarimoToolDetails(updated.details));
+    assert.equal(updated.details.revision, 2);
+    assert.match(JSON.stringify((await invoke(TOOL_NAMES.read, { visualizerId })).content), /# new/);
+    const sample = await call(SAMPLE_ML_NOTEBOOK);
+    assert.ok(isMarimoToolDetails(sample.details));
+    const store = new Store(ctx.dataDirectory);
+    const saved = store.getVisualizerWithSource(sample.details.visualizerId);
+    assert.equal(saved.sessionId, "chat");
+    assert.equal(saved.code, SAMPLE_ML_NOTEBOOK);
+    assert.deepEqual(await handlers.get(RPC_OPS.getSource)!({ id: saved.id }), saved);
+    store.deleteVisualizer(saved.id);
+    assert.deepEqual(store.listVisualizers().map(record => record.id), [visualizerId]);
+    assert.deepEqual(events, [TOPICS.settingsChanged, TOPICS.visualizerCreated, TOPICS.visualizerUpdated, TOPICS.visualizerCreated]);
+  } finally { await cleanup(); await dispose(); }
+  assert.equal(handlers.size, 0);
+  assert.equal(tools, undefined);
+  assert.equal(instructions, "");
+});
+
+test("real uv environment, single-flight ASGI, protected validation, sample route and restart", async t => {
+  const dir = temp(t);
+  const store = new Store(dir);
+  const phases: string[] = [];
+  const runtime = new MarimoRuntime(dir, status => phases.push(status.phase));
+  try {
+    const blocker = createServer();
+    blocker.listen(38421, "127.0.0.1");
+    try {
+      await once(blocker, "listening");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE") throw error;
+    }
+    const ownedPort = blocker.listening;
+    const original = process.env.LH_TEST_API_KEY;
+    process.env.LH_TEST_API_KEY = "test-only";
+    const first = runtime.ensureStarted(DEFAULT_SETTINGS);
+    assert.equal(runtime.ensureStarted(DEFAULT_SETTINGS), first);
+    const status = await first.finally(() => {
+      if (ownedPort) blocker.close();
+      if (original === undefined) delete process.env.LH_TEST_API_KEY;
+      else process.env.LH_TEST_API_KEY = original;
+    });
+    assert.notEqual(status.port, 38421, "an occupied preferred port must fall back to an ephemeral port");
+    assert.equal(status.marimoVersion, "0.25.2");
+    assert.ok(status.installedPackages.includes("numpy"));
+    assert.ok(status.installedPackages.includes("networkx"));
+    const base = status.baseUrl!;
+    await t.test("failed offline install keeps the same healthy server throughout", async () => {
+      phases.length = 0;
+      const offline = process.env.UV_OFFLINE;
+      process.env.UV_OFFLINE = "1";
+      try {
+        await assert.rejects(runtime.installPackages(["lh-marimo-nonexistent-test-distribution"]), /uv pip failed/);
+      } finally {
+        if (offline === undefined) delete process.env.UV_OFFLINE;
+        else process.env.UV_OFFLINE = offline;
+      }
+      assert.ok(phases.every(phase => phase === "ready"));
+      assert.deepEqual(runtime.status, status);
+      assert.equal((await fetch(`${base}/lh-api/health`)).status, 200);
+    });
+    await t.test("queued abort and equivalent package names never launch uv", async () => {
+      phases.length = 0;
+      const cancel = new AbortController();
+      const known = runtime.installPackages([" Scikit_Learn ", "scikit.learn"]);
+      const pending = runtime.installPackages(["lh-marimo-cancelled-test"], cancel.signal);
+      cancel.abort();
+      await assert.rejects(pending, { name: "AbortError" });
+      assert.deepEqual(await known, status);
+      assert.deepEqual(phases, []);
+    });
+    const denied = await fetch(`${base}/lh-api/validate`, { method: "POST", body: "{}" });
+    assert.equal(denied.status, 403);
+    const cell = (name: string, arg: string, value: string) => `\n\n@app.cell\ndef _(${arg}):\n    ${name} = ${value}\n    return (${name},)\n`;
+    const header = 'import marimo\n__generated_with = "0.25.2"\napp = marimo.App()\n';
+    const health = async (url: string) => (await (await fetch(`${url}/lh-api/health`)).json()) as {
+      pid: number; validatorReady: boolean;
+    };
+    const waitForStandby = async () => {
+      const deadline = performance.now() + 15_000;
+      while (!(await health(base)).validatorReady) {
+        assert.ok(performance.now() < deadline, "standby did not become ready");
+        await delay(75);
+      }
+    };
+    await t.test("single-use warm validation accelerates isolated imports and reports failures", async t => {
+      const code = (header + `
+@app.cell
+def _():
+    import os, sys, numpy, wigglystuff
+    import plotly.graph_objects as go, plotly.io as pio
+    assert sys.flags.utf8_mode and sys.stdout.encoding == sys.stderr.encoding == 'utf-8'
+    assert pio.to_json(go.Figure(data=[go.Scatter(x=[1], y=[2], mode='lines')], layout={'template': 'plotly_white'}))
+    assert sys.flags.isolated and os.environ['OMP_NUM_THREADS'] == '1'
+    assert 'LH_TEST_API_KEY' not in os.environ and 'LH_MARIMO_SECRET' not in os.environ
+    assert os.environ['MPLBACKEND'] == 'Agg' and os.environ['PYTHONIOENCODING'] == 'utf-8'
+    assert b'\\r\\r\\n' not in open(sys.argv[0], 'rb').read()
+    return
+`).replaceAll("\n", "\r\n");
+      await waitForStandby();
+      // Consume the spare, then immediately validate while its replacement imports.
+      const prime = await runtime.validateCode(header + cell("x", "", "1"));
+      assert.ok(prime.ok, prime.error);
+      assert.equal((await health(base)).validatorReady, false);
+      const cold = await runtime.validateCode(code);
+      assert.ok(cold.ok, cold.error);
+      await waitForStandby();
+      const warm = await runtime.validateCode(code);
+      assert.ok(warm.ok, warm.error);
+      t.diagnostic(`Plotly: cold ${cold.durationMs} ms, warm ${warm.durationMs} ms (${(cold.durationMs / warm.durationMs).toFixed(1)}x)`);
+      assert.ok(warm.durationMs < cold.durationMs * 0.65, "standby should avoid most import time");
+      await waitForStandby();
+      assert.equal((await runtime.validateCode("def (")).stage, "syntax");
+      assert.equal((await health(base)).validatorReady, true);
+      const failure = await runtime.validateCode(header + cell("x", "", "1 / 0"));
+      assert.equal(failure.stage, "runtime");
+      assert.match(failure.error!, /ZeroDivisionError/);
+      await waitForStandby();
+    });
+    await t.test("validation strips credentials, preserves Python settings and kills timed-out descendants", async () => {
+      const pidFile = join(dir, "descendant.pid");
+      const code = header + `
+@app.cell
+def _():
+    import os, subprocess, sys, time
+    assert 'LH_TEST_API_KEY' not in os.environ and 'LH_MARIMO_SECRET' not in os.environ
+    assert os.environ['MPLBACKEND'] == 'Agg' and os.environ['PATH']
+    _proc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(15)'])
+    with open(${JSON.stringify(pidFile)}, 'w') as _file:
+        _file.write(str(_proc.pid))
+    time.sleep(15)
+    return
+`;
+      const res = await fetch(`${base}/lh-api/validate`, { method: "POST",
+        headers: { "X-LH-Secret": runtime["secret"], "Content-Type": "application/json" },
+        body: JSON.stringify({ code, timeoutSeconds: 5 }) });
+      const body = await res.json() as { error: string };
+      assert.match(body.error, /timed out/);
+      const pid = Number(fs.readFileSync(pidFile, "utf8"));
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    });
+    for (const [stage, code] of [
+      ["syntax", "def ("], ["marimo", "import marimo\n"],
+      ["marimo", header + cell("x", "", "1") + cell("x", "", "2")],
+      ["marimo", header + cell("x", "y", "y") + cell("y", "x", "x")],
+      ["runtime", header + cell("x", "", "1 / 0")],
+    ] as const) {
+      const result = await runtime.validateCode(code);
+      t.diagnostic(`${stage}: ${result.durationMs} ms · ${result.error?.slice(-110)}`);
+      assert.equal(result.stage, stage, JSON.stringify(result));
+      assert.equal(result.ok, false);
+    }
+    await t.test("portable helpers pass marimo lint, dry run and isolated Python", async () => {
+      const cells = `@app.cell
+def _():
+    import plotly.graph_objects as go
+    from wigglystuff import EdgeDraw, ScatterWidget
+    return EdgeDraw, ScatterWidget, go
+
+
+@app.cell
+def _(go, lh_palette):
+    _colors = lh_palette()
+    _fig = go.Figure(go.Scatter(x=[0], y=[1], marker_color=_colors["blue"]))
+    _chart = lh_plotly(_fig)
+    assert _fig.layout.xaxis.automargin and _fig.layout.yaxis.automargin
+    assert _fig.layout.dragmode is False
+    _selectable = go.Figure(_fig)
+    _selection = lh_plotly(_selectable, selectable=True)
+    assert _selectable.layout.dragmode == "select"
+    _chart
+    return
+
+
+@app.cell
+def _():
+    _fig, _ax = lh_mpl()
+    assert _fig.dpi == 135 and _ax.patch.get_alpha() == 0
+    _fig
+    return
+
+
+@app.cell
+def _(
+    EdgeDraw,
+    ScatterWidget,
+):
+    assert lh_scatter_xy(ScatterWidget()).shape == (0, 2)
+    _points = lh_scatter_xy(ScatterWidget(data=[{"x":0.3, "y":0.6, "color":"#1f77b4"}]))
+    assert _points.tolist() == [[0.3, 0.6]]
+    for _directed in (True, False):
+        _graph = lh_graph_from(EdgeDraw(names=["A","B","C"], directed=_directed, links=[("A","B")]))
+        assert _graph.is_directed() == _directed and _graph.has_edge("A", "B") and "C" in _graph
+    return`;
+      const { code, normalized } = normalizeNotebookSource("\ufeff```python\r\n" + cells.replaceAll("\n", "\r\n") + "\r\n```");
+      assert.deepEqual(normalized, ["stripped_fence", "added_header", "added_run_guard"]);
+      assert.match(code, /^import marimo\n/);
+      assert.match(code, /def _\(go, lh_palette, lh_plotly\):/);
+      assert.match(code, /def _\(lh_mpl\):/);
+      assert.match(code, /if __name__ == "__main__":\n    app.run\(\)\n$/);
+      assert.equal(normalizeNotebookSource(code).code, code);
+      const checked = await runtime.validateCode(code);
+      assert.ok(checked.ok, checked.error);
+      assert.deepEqual(checked.warnings, []);
+      const file = join(dir, "portable.py");
+      fs.writeFileSync(file, code);
+      execFileSync(runtime["python"], ["-I", file], { timeout: 20_000, windowsHide: true });
+    });
+    const validation = await runtime.validateCode(`\ufeff${draft.code}`);
+    t.diagnostic(`sample: ${validation.durationMs} ms · warnings: ${validation.warnings.join("; ")}`);
+    assert.equal(validation.ok, true, validation.error);
+    assert.deepEqual(validation.warnings, []);
+    const record = store.createVisualizer(draft);
+    const response = await fetch(buildNotebookUrl(base, record.routeSlug, false), { redirect: "manual" });
+    assert.equal(response.status, 200);
+    const html = await response.text();
+    await t.test("warmup primes notebook modules and CSS without booting the app", async () => {
+      const response = await fetch(`${base}/lh-api/warmup`);
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get("content-type") ?? "", /^text\/html/);
+      const warmup = await response.text();
+      assert.match(warmup, /^<!doctype html><html><head>(?:<link [^>]+>)+<\/head><body><\/body><\/html>$/);
+      const assets = `/lh-assets/marimo-${status.marimoVersion}/assets/`;
+      for (const prefix of ["index-", "run-page-", "Plot-"]) {
+        const link = [...warmup.matchAll(/<link rel="modulepreload" crossorigin href="([^"]+\.js)">/g)]
+          .find(match => match[1]!.startsWith(assets + prefix));
+        assert.ok(link, `missing ${prefix} module`);
+        assert.ok(html.includes(link[0]), `notebook must preload ${link[1]}`);
+        const bundle = await fetch(base + link[1]);
+        assert.equal(bundle.status, 200);
+        await bundle.body?.cancel();
+      }
+      assert.ok(warmup.includes(`<link rel="stylesheet" href="${assets}index-`));
+    });
+    await t.test("notebook loads immutable hashed bundles from the shared marimo version", async () => {
+      const asset = html.match(/(?:src|href)="(\/lh-assets\/marimo-[^/"]+\/assets\/[^/"]+-[\w-]{6,}\.(?:js|css))"/)?.[1];
+      assert.ok(asset?.startsWith(`/lh-assets/marimo-${status.marimoVersion}/assets/`));
+      const bundle = await fetch(base + asset);
+      assert.equal(bundle.status, 200);
+      assert.match(bundle.headers.get("cache-control") ?? "", /immutable/);
+      await bundle.body?.cancel();
+      const etag = bundle.headers.get("etag");
+      assert.ok(etag);
+      for (const [headers, expected] of [[{ Range: "bytes=0-15" }, 206], [{ "If-None-Match": etag }, 304]] as const) {
+        const cached = await fetch(base + asset, { headers });
+        assert.equal(cached.status, expected);
+        assert.match(cached.headers.get("cache-control") ?? "", /immutable/);
+        await cached.body?.cancel();
+      }
+    });
+    await t.test("the embedded bridge waits for output, even after all loading timers fire", () => {
+      const bridge = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].find(match => match[0].includes("lh-marimo-ready"))?.[1];
+      assert.ok(bridge);
+      const messages: string[] = [];
+      const timers: Array<() => void> = [];
+      let measure!: () => void;
+      const root = { classList: { toggle() {}, contains() { return false; } }, dataset: {}, style: { removeProperty() {} } };
+      const text = { data: "Loading…", parentElement: {
+        closest: () => null, getBoundingClientRect: () => ({ height: 16 }), checkVisibility: () => true,
+      } };
+      const app = { querySelectorAll: () => [{ querySelectorAll: () => [] }] };
+      runInNewContext(bridge, {
+        window: {}, location: { search: "" }, URLSearchParams, HTMLElement: class {}, NodeFilter: { SHOW_TEXT: 4 },
+        parent: { postMessage: ({ type }: { type: string }) => messages.push(type) },
+        document: { documentElement: root, body: root, readyState: "complete", getElementById: () => app,
+          createTreeWalker: () => { const nodes = [text]; return { nextNode: () => nodes.pop() }; } },
+        addEventListener() {}, ResizeObserver: class { observe() {} disconnect() {} }, MutationObserver: class { observe() {} },
+        requestAnimationFrame: (callback: () => void) => { measure = callback; return 1; },
+        setTimeout: (callback: () => void) => timers.push(callback), clearTimeout() {},
+      });
+      measure();
+      for (const fire of timers) fire();
+      assert.deepEqual(messages, ["lh-marimo-ready"]);
+      text.data = "42";
+      measure();
+      assert.deepEqual(messages, ["lh-marimo-ready", "lh-marimo-painted"]);
+    });
+    await t.test("parent relayout nudges charts once and native resize replaces pending measurements", () => {
+      const bridge = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].find(match => match[0].includes("lh-marimo-ready"))?.[1];
+      assert.ok(bridge);
+      const win = new EventTarget();
+      const heights: number[] = [];
+      const parent = { postMessage: (msg: { height?: number }) => { if (msg.height) heights.push(msg.height); } };
+      const root = { classList: { toggle() {}, contains: () => true }, dataset: {}, style: { removeProperty() {} } };
+      const app = { querySelectorAll: () => [], scrollHeight: 200, getBoundingClientRect: () => ({ height: 200 }) };
+      const timers = new Map<number, { ms: number; fire: () => void }>();
+      let id = 0, nudges = 0;
+      win.addEventListener("resize", () => nudges++);
+      runInNewContext(bridge, {
+        window: win, parent, Event, addEventListener: win.addEventListener.bind(win),
+        location: { search: "" }, URLSearchParams, HTMLElement: class {},
+        document: { documentElement: root, body: root, readyState: "complete", getElementById: () => app },
+        ResizeObserver: class { observe() {} }, MutationObserver: class { observe() {} },
+        requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+        setTimeout: (fire: () => void, ms: number) => { timers.set(++id, { ms, fire }); return id; },
+        clearTimeout: (key: number) => timers.delete(key),
+      });
+      const relayout = (source: object) => win.dispatchEvent(Object.assign(new Event("message"),
+        { source, data: { type: "lh-marimo-relayout" } }));
+      relayout({});
+      assert.equal(nudges, 0);
+      relayout(parent);
+      assert.equal(nudges, 1);
+      assert.equal(id, 3);
+      win.dispatchEvent(new Event("resize"));
+      assert.equal(nudges, 2);
+      assert.deepEqual([...timers.values()].map(timer => timer.ms), [0, 100, 280]);
+      for (const timer of timers.values()) {
+        timer.fire();
+        app.scrollHeight++;
+      }
+      assert.deepEqual(heights, [200, 201, 202]);
+    });
+    const next = await runtime.restart({ ...DEFAULT_SETTINGS, includeCode: false });
+    if (ownedPort) assert.equal(next.port, 38421, "restart should prefer the released port");
+    assert.equal(next.phase, "ready");
+    assert.ok((await runtime.installPackages(["numpy"])).installedPackages.includes("numpy"));
+    await t.test("unexpected host exit invalidates ready and the next validation recovers", async () => {
+      const { pid } = await health(next.baseUrl!);
+      const exited = once(runtime["server"]!, "exit", { signal: AbortSignal.timeout(5000) });
+      process.kill(pid, "SIGKILL");
+      await exited;
+      assert.equal(runtime.status.phase, "error");
+      assert.equal(runtime.status.baseUrl, null);
+      const result = await runtime.validateCode(header + cell("x", "", "42"));
+      assert.ok(result.ok, result.error);
+      const recovered = await runtime.ensureStarted();
+      assert.equal(recovered.phase, "ready");
+      assert.notEqual((await health(recovered.baseUrl!)).pid, pid);
+    });
+  } finally { await runtime.dispose(); }
+  assert.equal(runtime.status.phase, "idle");
+});

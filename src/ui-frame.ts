@@ -1,0 +1,421 @@
+import { buildNotebookUrl, type ThemeMode } from "./contract.ts";
+import { message, type PluginStore } from "./ui-state.ts";
+
+export function element<K extends keyof HTMLElementTagNameMap>(parent: HTMLElement, tag: K, name: string, text?: string) {
+  const node = parent.ownerDocument.createElement(tag);
+  node.className = `lh-marimo-${name}`;
+  if (text !== undefined) node.textContent = text;
+  parent.append(node);
+  return node;
+}
+
+export function button(parent: HTMLElement, label: string, signal: AbortSignal, click: () => void) {
+  const node = element(parent, "button", "button", label);
+  node.type = "button";
+  node.addEventListener("click", click, { signal });
+  return node;
+}
+
+export function resolveDark(mode: ThemeMode, hostDark: boolean) {
+  return mode === "auto" ? hostDark : mode === "dark";
+}
+
+interface Palette {
+  dark: boolean;
+  bg: string;
+  fg: string;
+  border: string;
+  muted: string;
+  mutedFg: string;
+  fontSans?: string;
+  fontMono?: string;
+}
+
+export function buildHostThemePalette(mode: ThemeMode, hostDark: boolean, readStyles: () => Pick<CSSStyleDeclaration, "getPropertyValue">): Palette {
+  const dark = resolveDark(mode, hostDark);
+  const fallback = dark
+    ? { dark, bg: "#18181b", fg: "#fafafa", border: "#3f3f46", muted: "#27272a", mutedFg: "#a1a1aa" }
+    : { dark, bg: "#ffffff", fg: "#18181b", border: "#e4e4e7", muted: "#f4f4f5", mutedFg: "#52525b" };
+  if (dark !== hostDark) return fallback;
+  const styles = readStyles();
+  const token = (name: string) => styles.getPropertyValue(`--${name}`).trim();
+  return {
+    dark, bg: token("card") || token("background") || fallback.bg,
+    fg: token("card-foreground") || token("foreground") || fallback.fg,
+    border: token("border") || fallback.border, muted: token("muted") || fallback.muted,
+    mutedFg: token("muted-foreground") || fallback.mutedFg,
+    fontSans: token("font-sans"), fontMono: token("font-mono"),
+  };
+}
+
+function createThemeSource(doc: Document) {
+  const win = doc.defaultView!;
+  const html = doc.documentElement;
+  const listeners = new Set<() => void>();
+  const palettes = new Map<boolean, Palette>();
+  const observer = new win.MutationObserver(() => {
+    palettes.clear();
+    for (const listener of listeners) listener();
+  });
+  observer.observe(html, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
+  return {
+    get(mode: ThemeMode) {
+      const hostDark = html.classList.contains("dark");
+      const dark = resolveDark(mode, hostDark);
+      let palette = palettes.get(dark);
+      if (!palette) {
+        palette = buildHostThemePalette(mode, hostDark, () => win.getComputedStyle(html));
+        palettes.set(dark, palette);
+      }
+      return palette;
+    },
+    subscribe(signal: AbortSignal, listener: () => void) {
+      listeners.add(listener);
+      signal.addEventListener("abort", () => {
+        listeners.delete(listener);
+        if (!listeners.size) { observer.disconnect(); themeSources.delete(doc); }
+      }, { once: true });
+    },
+  };
+}
+const themeSources = new WeakMap<Document, {
+  get(mode: ThemeMode): Palette;
+  subscribe(signal: AbortSignal, listener: () => void): void;
+}>();
+
+const primedOrigins = new WeakMap<Document, Set<string>>();
+
+export function primeBrowserAssets(doc: Document, baseUrl: string) {
+  const origin = new URL(baseUrl).origin;
+  let origins = primedOrigins.get(doc);
+  if (!origins) primedOrigins.set(doc, origins = new Set());
+  if (origins.has(origin)) return;
+  origins.add(origin);
+
+  const win = doc.defaultView!;
+  const primer = doc.createElement("iframe");
+  primer.setAttribute("aria-hidden", "true");
+  primer.tabIndex = -1;
+  primer.setAttribute("sandbox", "allow-scripts allow-same-origin");
+  primer.style.cssText = "display:none;position:absolute;width:0;height:0;border:0;pointer-events:none";
+  primer.src = `${baseUrl.replace(/\/+$/, "")}/lh-api/warmup`;
+  function remove() {
+    win.clearTimeout(timeout);
+    primer.remove();
+  }
+  const timeout = win.setTimeout(remove, 4000);
+  primer.addEventListener("load", remove, { once: true });
+  doc.body.append(primer);
+}
+
+function observeStage(stage: HTMLElement, child: HTMLIFrameElement, origin: string, signal: AbortSignal) {
+  const win = stage.ownerDocument.defaultView!;
+  let lastStageWidth = Math.round(stage.getBoundingClientRect().width);
+  let debounce: number | undefined;
+  let trailing: number | undefined;
+  function cancel() {
+    win.clearTimeout(debounce);
+    win.clearTimeout(trailing);
+  }
+  function relayout() {
+    child.contentWindow?.postMessage({ type: "lh-marimo-relayout" }, origin);
+  }
+  const observer = new win.ResizeObserver(([entry]) => {
+    const width = Math.round(entry!.contentRect.width);
+    if (Math.abs(width - lastStageWidth) < 2) return;
+    lastStageWidth = width;
+    cancel();
+    debounce = win.setTimeout(relayout, 60);
+    // Charts and grids can settle after the first measurement.
+    trailing = win.setTimeout(relayout, 260);
+  });
+  observer.observe(stage);
+  signal.addEventListener("abort", () => { observer.disconnect(); cancel(); }, { once: true });
+}
+
+function addResizeGrip(root: HTMLElement, initial: number, signal: AbortSignal) {
+  const grip = element(root, "div", "grip");
+  grip.tabIndex = 0;
+  grip.setAttribute("role", "separator");
+  grip.setAttribute("aria-label", "Notebook height (double-click to reset auto-height)");
+  grip.title = "Drag to resize · Double-click to reset auto-height";
+  grip.setAttribute("aria-valuemin", "240");
+  grip.setAttribute("aria-valuemax", "1400");
+  let height = initial;
+  let lastAuto = initial;
+  let manual = false;
+  const resize = (px: number, user = false) => {
+    if (user) manual = true;
+    height = Math.max(240, Math.min(user ? 1400 : 1200, Math.round(px)));
+    const cssHeight = `${height}px`;
+    if (root.style.height !== cssHeight) root.style.height = cssHeight;
+    grip.setAttribute("aria-valuenow", String(height));
+    grip.setAttribute("aria-valuetext", `${height} pixels, ${manual ? "manual" : "automatic"}`);
+  };
+  resize(initial);
+  let offset = 0;
+  const win = root.ownerDocument.defaultView!;
+  let pending: number | undefined;
+  let target = initial;
+  function cancelDrag() {
+    if (pending !== undefined) win.cancelAnimationFrame(pending);
+    pending = undefined;
+  }
+  function resetHeight() {
+    cancelDrag();
+    manual = false;
+    resize(lastAuto);
+  }
+  signal.addEventListener("abort", cancelDrag, { once: true });
+  grip.addEventListener("dblclick", resetHeight, { signal });
+  grip.addEventListener("pointerdown", event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    offset = height - event.clientY;
+    grip.setPointerCapture(event.pointerId);
+  }, { signal });
+  grip.addEventListener("pointermove", event => {
+    if (!grip.hasPointerCapture(event.pointerId)) return;
+    target = offset + event.clientY;
+    pending ??= win.requestAnimationFrame(() => {
+      pending = undefined;
+      resize(target, true);
+    });
+  }, { signal });
+  grip.addEventListener("keydown", event => {
+    if (event.key === "Home") { event.preventDefault(); resetHeight(); return; }
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    resize(height + (event.key === "ArrowDown" ? 20 : -20), true);
+  }, { signal });
+  return {
+    autoResize(px: number) {
+      lastAuto = px + grip.offsetHeight;
+      if (!manual) resize(lastAuto, false);
+    },
+  };
+}
+
+interface Notebook { routeSlug: string; title: string }
+interface FrameOptions extends Notebook {
+  store: PluginStore;
+  signal: AbortSignal;
+}
+
+export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) {
+  const { store, signal } = options;
+  signal.throwIfAborted();
+  const root = element(container, "div", "frame");
+  const doc = root.ownerDocument;
+  const win = doc.defaultView!;
+  const banner = element(root, "div", "banner");
+  banner.hidden = true;
+  const summary = element(banner, "div", "info");
+  element(summary, "strong", "title", "Notebook couldn't render").setAttribute("role", "alert");
+  element(summary, "div", "muted", "Some output may be unavailable. Retry to reload the notebook.");
+  const details = element(summary, "details", "details");
+  element(details, "summary", "caption", "Technical details");
+  const error = element(details, "pre", "diagnostic");
+  const actions = element(banner, "div", "actions");
+  button(actions, "Retry", signal, reload);
+  button(actions, "Dismiss", signal, () => { banner.hidden = true; });
+  const stage = element(root, "div", "stage");
+  const status = element(stage, "div", "status");
+  status.setAttribute("role", "status");
+  const skeleton = element(status, "div", "skeleton");
+  skeleton.setAttribute("aria-hidden", "true");
+  for (const part of ["headline", "line", "line", "plot"]) element(skeleton, "div", part);
+  const progress = element(status, "span", "progress");
+  const themes = themeSources.get(doc) ?? createThemeSource(doc);
+  themeSources.set(doc, themes);
+  let palette = themes.get(store.state.settings.themeMode);
+  let syncTheme: (() => void) | undefined;
+  const sizer = addResizeGrip(root, 540, signal);
+  let frame: HTMLIFrameElement | undefined;
+  let loadedRoute: string | undefined;
+  let navigation: AbortController | undefined;
+  let starting = false;
+  let timedOut = false;
+  let visible = typeof win.IntersectionObserver !== "function";
+  let io: IntersectionObserver | undefined;
+  if (!visible) {
+    status.hidden = true;
+    let scrollRoot: Element | null = root.parentElement;
+    while (scrollRoot && scrollRoot !== doc.documentElement) {
+      const ov = win.getComputedStyle(scrollRoot).overflowY;
+      if (ov === "auto" || ov === "scroll") break;
+      scrollRoot = scrollRoot.parentElement;
+    }
+    io = new win.IntersectionObserver(entries => {
+      if (!io || !entries.length) return;
+      visible = entries[entries.length - 1]!.isIntersecting;
+      status.hidden = !visible;
+      if (visible) render();
+    }, { root: scrollRoot && scrollRoot !== doc.documentElement ? scrollRoot : null, rootMargin: "420px 0px" });
+    io.observe(root);
+  }
+
+  function applyTheme(node: HTMLElement) {
+    node.style.backgroundColor = palette.bg;
+    node.style.colorScheme = palette.dark ? "dark" : "light";
+  }
+  function updateTheme() {
+    palette = themes.get(store.state.settings.themeMode);
+    applyTheme(stage);
+    stage.style.color = palette.mutedFg;
+    skeleton.style.color = palette.muted;
+  }
+  updateTheme();
+  themes.subscribe(signal, render);
+
+  function clearFrame() {
+    syncTheme = undefined;
+    navigation?.abort();
+    frame?.remove();
+    frame = undefined;
+    loadedRoute = undefined;
+    banner.hidden = true;
+    status.hidden = false;
+  }
+  function fail(text: string) {
+    error.textContent = text;
+    details.open = false;
+    banner.hidden = false;
+    status.hidden = true;
+  }
+  async function start() {
+    if (starting || signal.aborted) return;
+    starting = true;
+    progress.textContent = "Warming Python & marimo runtime…";
+    try { await store.ensureReady(); }
+    catch (reason) {
+      if (!signal.aborted && !frame) fail(message(reason));
+    } finally { starting = false; }
+  }
+  function render() {
+    if (signal.aborted) return;
+    const { runtime, loading, error } = store.state;
+    if (!visible) {
+      if (runtime.phase === "ready" && runtime.baseUrl) primeBrowserAssets(doc, runtime.baseUrl);
+      return;
+    }
+    const paletteChanged = palette !== themes.get(store.state.settings.themeMode);
+    if (paletteChanged) updateTheme();
+    if (runtime.phase !== "ready" || !runtime.baseUrl) {
+      clearFrame();
+      if (error) return fail(error);
+      if (runtime.phase === "error") return fail(runtime.error || "Runtime unavailable");
+      if (runtime.phase === "idle" && !loading) void start();
+      progress.textContent = runtime.progressMessage || "Warming Python & marimo runtime…";
+      return;
+    }
+    const theme = palette.dark ? "dark" : "light";
+    const routeKey = `${runtime.baseUrl}|${options.routeSlug}|${theme}`;
+    if (frame && loadedRoute === routeKey) {
+      if (paletteChanged) { applyTheme(frame); syncTheme?.(); }
+      return;
+    }
+    io?.disconnect();
+    io = undefined;
+    clearFrame();
+    progress.textContent = "Opening notebook…";
+    primeBrowserAssets(doc, runtime.baseUrl);
+    const url = buildNotebookUrl(runtime.baseUrl, options.routeSlug, true, theme, true);
+    const origin = new URL(url).origin;
+    navigation = new AbortController();
+    const nav = navigation.signal;
+    const child = frame = doc.createElement("iframe");
+    loadedRoute = routeKey;
+    timedOut = false;
+    child.title = options.title;
+    child.inert = true;
+    child.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-downloads allow-popups");
+    applyTheme(child);
+    let ready = false;
+    let painted = false;
+    let fallbackElapsed = false;
+    let renderFailed = false;
+    let fallback: number | undefined;
+    let renderWatchdog: number | undefined;
+    let sent: string | undefined;
+    syncTheme = () => {
+      if (!ready || !child.contentWindow) return;
+      const key = JSON.stringify(palette);
+      if (sent === key) return;
+      child.contentWindow.postMessage({ type: "lh-marimo-theme", ...palette }, origin);
+      sent = key;
+    };
+    function reveal() {
+      if (!ready || (!painted && (renderFailed || !fallbackElapsed))) return;
+      win.clearTimeout(fallback);
+      win.clearTimeout(renderWatchdog);
+      status.hidden = true;
+      child.inert = false;
+      child.classList.add("lh-marimo-loaded");
+    }
+    function timeoutFailure(text: string) {
+      if (renderFailed) return;
+      timedOut = true;
+      navigation?.abort();
+      fail(text);
+    }
+    const timeout = win.setTimeout(() => {
+      timeoutFailure("The notebook did not connect within 10 seconds. Check the Python runtime in Settings.");
+    }, 10_000);
+    nav.addEventListener("abort", () => {
+      win.clearTimeout(timeout);
+      win.clearTimeout(fallback);
+      win.clearTimeout(renderWatchdog);
+    }, { once: true });
+    child.addEventListener("load", () => {
+      if (!painted) fallback = win.setTimeout(() => { fallbackElapsed = true; reveal(); }, 1800);
+    }, { signal: nav, once: true });
+    win.addEventListener("message", event => {
+      if (event.source !== child.contentWindow || event.origin !== origin) return;
+      const data = event.data;
+      switch (data?.type) {
+        case "lh-marimo-ready":
+          win.clearTimeout(timeout);
+          if (!ready) observeStage(stage, child, origin, nav);
+          ready = true;
+          if (!painted && !renderFailed && renderWatchdog === undefined) {
+            renderWatchdog = win.setTimeout(() => {
+              if (fallback === undefined) return timeoutFailure("The notebook connected but did not finish loading. Retry to reconnect.");
+              fallbackElapsed = true;
+              reveal();
+            }, 4500);
+          }
+          syncTheme?.();
+          reveal();
+          break;
+        case "lh-marimo-painted":
+          painted = true;
+          reveal();
+          break;
+        case "lh-marimo-resize":
+          if (Number.isFinite(data.height)) sizer.autoResize(data.height);
+          break;
+        case "lh-marimo-error":
+          if (typeof data.message === "string") {
+            renderFailed = true;
+            fail(data.message);
+          }
+          break;
+      }
+    }, { signal: nav });
+    child.src = url;
+    stage.append(child);
+  }
+  function reload() {
+    if (signal.aborted) return;
+    clearFrame();
+    const refreshRuntime = timedOut || store.state.runtime.phase !== "ready";
+    if (refreshRuntime) void start();
+    if (store.state.error) void store.resync();
+    else if (!refreshRuntime) render();
+  }
+  signal.addEventListener("abort", () => {
+    io?.disconnect(); clearFrame(); root.remove();
+  }, { once: true });
+  store.subscribe(signal, render);
+  return { reload };
+}

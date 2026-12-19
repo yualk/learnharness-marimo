@@ -1,0 +1,172 @@
+import type { PluginToolRenderer, PluginToolRenderProps } from "learnharness-plugin-api";
+import { isMarimoToolDetails, type VisualizerRecord } from "./contract.ts";
+import { button, element, mountMarimoFrame, primeBrowserAssets } from "./ui-frame.ts";
+import { message, type PluginStore } from "./ui-state.ts";
+
+type ToolOutput = Pick<PluginToolRenderProps, "state" | "result" | "output" | "errorText">;
+
+export function extractToolDiagnostic(tool: ToolOutput): string | null {
+  let stage = "";
+  let error = "";
+  for (const value of [tool.result?.details, tool.output]) {
+    if (!value || typeof value !== "object") continue;
+    if ("stage" in value && typeof value.stage === "string") stage ||= value.stage.trim().slice(0, 32);
+    if ("error" in value && typeof value.error === "string") error ||= value.error.trim();
+  }
+  if (!error && tool.state !== "output-error" && !tool.result?.isError) return null;
+  error ||= tool.errorText?.trim() || tool.result?.content.find(part => part.type === "text")?.text.trim() ||
+    "No diagnostic provided.";
+  const summary = error.length > 300 ? `${error.slice(0, 299)}…` : error;
+  return `${stage || "Visualizer error"}: ${summary}`;
+}
+
+export function extractToolDetails(tool: ToolOutput, diagnostic = extractToolDiagnostic(tool)) {
+  if (tool.state !== "output-available" || diagnostic) return null;
+  const details = tool.result?.details ?? tool.output;
+  return isMarimoToolDetails(details) ? details : null;
+}
+
+const paths = {
+  code: '<path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/>',
+  download: '<path d="M12 3v12m-5-5 5 5 5-5M3 16v3a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"/>',
+  reload: '<path d="M3 12a9 9 0 1 1 3 6.7M3 4v8h8"/>',
+};
+
+function iconButton(parent: HTMLElement, icon: keyof typeof paths, label: string, signal: AbortSignal, click: () => void) {
+  const node = button(parent, "", signal, click);
+  node.className = "lh-marimo-icon";
+  node.title = label;
+  node.setAttribute("aria-label", label);
+  node.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[icon]}</svg>`;
+  return node;
+}
+
+type Notebook = Pick<VisualizerRecord, "id" | "revision" | "title" | "routeSlug">;
+
+let drawerId = 0;
+
+function mountNotebook(body: HTMLElement, bar: HTMLElement, store: PluginStore, signal: AbortSignal, record: Notebook) {
+  const controls = element(bar, "div", "controls");
+  const feedback = element(body, "div", "error");
+  feedback.setAttribute("role", "status");
+  const drawer = element(body, "section", "drawer");
+  drawer.id = `lh-marimo-source-${++drawerId}`;
+  drawer.hidden = true;
+  const header = element(drawer, "header", "source-bar");
+  element(header, "strong", "caption", "Python source");
+  const code = element(drawer, "pre", "source");
+  let read: AbortController | undefined;
+  let reset: ReturnType<typeof setTimeout> | undefined;
+  const copy = button(header, "Copy", signal, async () => {
+    const current = read;
+    let label = "Copied";
+    try { await body.ownerDocument.defaultView!.navigator.clipboard.writeText(code.textContent ?? ""); }
+    catch { label = "Copy failed"; }
+    if (signal.aborted || current !== read) return;
+    copy.textContent = label;
+    clearTimeout(reset);
+    reset = setTimeout(() => { copy.textContent = "Copy"; }, 1500);
+  });
+  button(header, "Close", signal, () => { closeSource(); source.focus(); });
+  function closeSource() {
+    read?.abort();
+    read = undefined;
+    clearTimeout(reset);
+    copy.textContent = "Copy";
+    drawer.hidden = true;
+    code.textContent = "";
+    source.setAttribute("aria-expanded", "false");
+  }
+  const frame = mountMarimoFrame(body, { ...record, store, signal });
+  const source = iconButton(controls, "code", "View Python Source", signal, async () => {
+    if (!drawer.hidden || source.hidden) return closeSource();
+    drawer.hidden = false;
+    source.setAttribute("aria-expanded", "true");
+    copy.disabled = true;
+    code.textContent = "Loading Python source…";
+    read = new AbortController();
+    const request = AbortSignal.any([signal, read.signal]);
+    try {
+      const result = await store.getSource(record.id, request);
+      if (request.aborted) return;
+      code.textContent = result.code;
+      copy.disabled = false;
+    } catch (error) {
+      if (!request.aborted) code.textContent = message(error);
+    }
+  });
+  source.setAttribute("aria-controls", drawer.id);
+  source.setAttribute("aria-expanded", "false");
+  element(source, "span", "source-label", "Source");
+  store.subscribe(signal, ({ settings }) => {
+    source.hidden = !settings.includeCode;
+    if (source.hidden && !drawer.hidden) closeSource();
+  });
+  iconButton(controls, "reload", "Reload", signal, frame.reload);
+  const download = iconButton(controls, "download", "Download .py", signal, async () => {
+    download.disabled = true;
+    feedback.textContent = "";
+    try {
+      const result = await store.getSource(record.id, signal);
+      if (signal.aborted) return;
+      const link = body.ownerDocument.createElement("a");
+      link.href = URL.createObjectURL(new Blob([result.code], { type: "text/x-python;charset=utf-8" }));
+      link.download = result.file;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 0);
+    } catch (error) {
+      if (!signal.aborted) feedback.textContent = message(error);
+    } finally { if (!signal.aborted) download.disabled = false; }
+  });
+  signal.addEventListener("abort", () => { closeSource(); controls.remove(); feedback.remove(); drawer.remove(); }, { once: true });
+}
+
+export function toolRenderer(toolName: string, store: PluginStore): PluginToolRenderer {
+  return { toolName, mount(container, tool) {
+    if (tool.signal.aborted) return;
+    const root = element(container, "section", "card");
+    const bar = element(root, "header", "bar");
+    const dot = element(bar, "span", "dot");
+    const title = element(bar, "strong", "title");
+    const diagnostic = extractToolDiagnostic(tool);
+    const details = extractToolDetails(tool, diagnostic);
+    if (!details) {
+      const input = tool.input;
+      if (input && typeof input === "object" && "title" in input && typeof input.title === "string") title.textContent = input.title;
+      const busy = !diagnostic && (tool.state === "input-streaming" || tool.state === "input-available");
+      const status = element(root, "div", "notice", diagnostic ?? (busy ?
+        "Validating Python & building interactive visualizer…" : "No notebook details were returned."));
+      status.setAttribute("role", "status");
+      if (busy) element(status, "div", "shimmer");
+      if (tool.state === "input-streaming") {
+        store.subscribe(tool.signal, ({ runtime }) => {
+          dot.dataset.phase = runtime.phase;
+          if (runtime.phase === "ready" && runtime.baseUrl) primeBrowserAssets(root.ownerDocument, runtime.baseUrl);
+        });
+      }
+    } else {
+      let active: AbortController | undefined;
+      let revision: number | undefined;
+      let confirmedDeleted = false;
+      const missing = element(root, "div", "notice", "This visualizer was deleted.");
+      store.subscribe(tool.signal, state => {
+        const saved = state.visualizers.find(item => item.id === details.visualizerId);
+        if (confirmedDeleted && !saved) return;
+        const record = saved && saved.revision >= details.revision ? saved : { ...details, id: details.visualizerId };
+        title.textContent = title.title = record.title;
+        dot.dataset.phase = state.runtime.phase;
+        confirmedDeleted = !saved && state.loaded && !state.loading && !state.error;
+        missing.hidden = !confirmedDeleted;
+        if (confirmedDeleted) {
+          active?.abort();
+          active = undefined;
+          revision = undefined;
+        } else if (revision !== record.revision) {
+          active?.abort(); active = new AbortController(); revision = record.revision;
+          mountNotebook(root, bar, store, AbortSignal.any([tool.signal, active.signal]), record);
+        }
+      });
+    }
+    tool.signal.addEventListener("abort", () => root.remove(), { once: true });
+  } };
+}
