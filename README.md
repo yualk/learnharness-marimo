@@ -75,12 +75,18 @@ The plugin creates an isolated Python virtual environment under its LearnHarness
 
 ## Install
 
-### Install from a release ZIP
+### Install from Community plugins (once listed)
 
-1. Download `marimo-visualizer-0.1.0.zip` from the GitHub Release page.
-2. Open LearnHarness and go to **Settings** > **Plugins**.
-3. Install the archive and enable **Marimo Visualizer**.
-4. Ask your tutor for any interactive diagram or simulation. The first run prepares the Python virtual environment using `uv` or `pip`, and later sessions start from the cached environment.
+1. Open LearnHarness and go to **Settings** > **Community plugins** > **Browse** (with **Restricted mode** turned off).
+2. Find **Marimo Visualizer**, install it, and enable it under **Installed plugins**.
+
+### Install manually from a release ZIP
+
+1. Download `marimo-visualizer-0.1.0.zip` from the [GitHub Release page](https://github.com/yualk/learnharness-marimo/releases/tag/v0.1.0).
+2. In LearnHarness, open **Settings** > **Community plugins** and click the folder button next to **Installed plugins** (or open `plugins/` inside your LearnHarness data folder).
+3. Extract the archive into `marimo-visualizer/dist/` so that `plugins/marimo-visualizer/dist/manifest.json` exists. When updating later, replace only `dist/` and preserve sibling `data/`.
+4. Click **Refresh** in **Installed plugins**, enable **Marimo Visualizer**, and restart LearnHarness if you replaced already-loaded code.
+5. Ask your tutor for any interactive diagram or simulation. The first run prepares the Python virtual environment using `uv` or `pip`, and later sessions start from the cached environment.
 
 ### Install from source
 
