@@ -12,6 +12,7 @@ test("both standing prompts guide linked exploration within 2600 chars without w
     for (const instruction of [
       "one control", "linked live visuals", 'widths="equal"', "value and units", "not color alone",
       "320px", "marimo_widget_help", "lh_table", "lh_altair", "lh_line", "mo.stat/mo.callout sparingly",
+      "2–4 live readings with units", "lh_metrics", "unboxed",
     ]) {
       assert.ok(text.includes(instruction), instruction);
     }
@@ -32,6 +33,32 @@ test("on-demand visual recipes stay distinct, retrievable by aliases, and color 
   assert.match(alt,/mo\.ui\.altair_chart\(lh_altair\(alt\.Chart\(/);
   assert.match(alt,/shape="group:N",color="group:N"/);
   for (const h of [ref, layout, alt]) assert.doesNotMatch(h,/Import the class from wigglystuff|Available widgets:/);
+});
+
+test("metrics aliases teach an unboxed strip with units and consistent precision", () => {
+  const metrics = getWidgetHelp(["metrics"]);
+  for (const alias of ["readout", "readouts", "lhmetrics", "lh_metrics"]) {
+    assert.equal(getWidgetHelp([alias]), metrics);
+  }
+  assert.ok(metrics.includes('lh_metrics(("Rise (90%)", f"{rise:.2f}", "s"), ("Peak", f"{peak:.3f}", "m", f"{overshoot:.1f}% overshoot"))'));
+  assert.match(metrics, /2–4.*unboxed.*fixed decimal precision/);
+  assert.match(getWidgetHelp(["layout"]), /lh_metrics\(\.\.\.\)/);
+});
+
+test("table and Altair recipes keep aligned, signed comparisons visible by the brush", () => {
+  for (const name of ["table", "altair"]) {
+    const help = getWidgetHelp([name]);
+    assert.match(help, /4–8 summary rows beside or below the brush/);
+    assert.ok(help.includes('text_justify_columns={"n": "right", "Slope": "right"}'));
+    assert.match(help, /format_mapping=.*↗ \+0\.68.*↘ −0\.50/);
+    assert.match(help, /only raw observations.*mo\.accordion/);
+  }
+});
+
+test("heatmap recipe updates one persistent canvas while scrubbing", () => {
+  const heatmap = getWidgetHelp(["heatmapselect"]);
+  assert.match(heatmap, /HeatmapSelect\(.*cell_width=6, cell_height=6, throttle=50\) once in a parameter-independent cell/);
+  assert.match(heatmap, /downstream cell.*heatmap\.set_image\(grid\).*never recreate the canvas/);
 });
 
 test("heatmap lookup offers a native equivalent independent of canvas tick contrast", () => {

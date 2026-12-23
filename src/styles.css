@@ -30,15 +30,23 @@
   overflow: hidden;
   margin-block: .5rem;
 }
+.lh-marimo-card[data-expanded="true"], .lh-marimo-bar, .lh-marimo-card button {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
 .lh-marimo-card[data-expanded="true"] {
   position: fixed;
-  inset: clamp(.75rem, 2.5vw, 1.5rem);
-  z-index: 60;
+  inset: max(3rem, 3.5vh) clamp(.75rem, 2vw, 1.5rem) clamp(.75rem, 2vw, 1.5rem);
+  z-index: 9999;
   margin: 0;
+  padding: 0;
   width: auto;
+  height: auto;
   max-height: none;
-  box-shadow: 0 24px 64px rgba(0,0,0,.45), 0 0 0 100vmax rgba(0,0,0,.32);
 }
+.lh-marimo-card[data-expanded="true"]:not([popover]) { box-shadow: 0 0 0 100vmax rgba(0, 0, 0, .55); }
+.lh-marimo-card:popover-open::backdrop { background: rgba(0, 0, 0, .55); pointer-events: auto; }
+.lh-marimo-exit-label { font-weight: 600; padding-inline-end: .25rem; }
 .lh-marimo-card[data-expanded="true"] .lh-marimo-frame { flex: 1 1 auto; height: auto !important; }
 .lh-marimo-card[data-expanded="true"] .lh-marimo-size { display: none; }
 .lh-marimo-bar, .lh-marimo-controls, .lh-marimo-health, .lh-marimo-actions,

@@ -155,7 +155,7 @@ html.lh-embed, .lh-embed body, .lh-embed #root, .lh-embed #App {
 .lh-embed marimo-button[data-kind*="neutral"] button:hover,
 .lh-embed button[data-kind*="neutral"]:hover { background: color-mix(in srgb, var(--lh-muted), var(--lh-fg) 8%) !important; }
 .lh-embed .output-area { overflow-x: auto; }
-html.lh-inline { min-height: 0 !important; height: auto !important; overflow-y: auto !important; }
+html.lh-inline { min-height: 0 !important; height: auto !important; overflow-y: auto !important; scrollbar-gutter: stable; }
 .lh-inline body, .lh-inline #root, .lh-inline #App { min-height: 0 !important; height: auto !important; overflow: visible !important; }
 </style><style id="lh-widget-styles">
 /* Marimo redeclares its palette inside .marimo, including in open shadow roots. */
@@ -189,6 +189,7 @@ html.lh-embed, .lh-embed body, .lh-embed .marimo, :host, :host .marimo {
   [style*="flex-direction: row"]:has(> div > marimo-ui-element > marimo-plotly, > marimo-ui-element > marimo-plotly) { flex-wrap: wrap !important; }
 }
 marimo-plotly { display: block !important; width: 100%; min-width: 0; container-type: inline-size; }
+marimo-plotly.lh-single-plot { max-width: 68rem; margin-inline: auto; }
 /* Keep hover and box selection in the plot, not invisible axis drags on toolbar-free charts. */
 .js-plotly-plot:not(:has(.modebar)) .draglayer .drag:not(.nsewdrag) { pointer-events: none !important; }
 @container (max-width: 480px) {
@@ -212,7 +213,21 @@ marimo-stat, marimo-stat .text-card-foreground, :host(marimo-stat) .text-card-fo
 .admonition:is(.info,.success,.warning,.danger) { border-inline-start-color: var(--admonition-heading-color) !important; }
 marimo-matrix, marimo-table { display: block; overflow-x: auto; }
 marimo-table { inline-size: 100%; }
-:host(marimo-table) table { min-inline-size: 100%; }
+:host(marimo-slider) .text-xs.text-muted-foreground,
+:host(marimo-range-slider) .text-xs.text-muted-foreground {
+  min-width: 6.5ch; text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; flex: 0 0 auto;
+}
+:host(marimo-range-slider) .text-xs.text-muted-foreground { min-width: 12ch; }
+:host(marimo-table) table { min-inline-size: 100%; font-size: 0.875rem; font-variant-numeric: tabular-nums; }
+:host(marimo-table) th {
+  font-size: 0.8125rem; font-weight: 600; color: var(--lh-fg);
+  border-bottom: 1px solid var(--lh-border); padding: 0.5rem 0.75rem;
+}
+:host(marimo-table) td {
+  padding: 0.5rem 0.75rem; line-height: 1.45;
+  border-bottom: 1px solid color-mix(in srgb, var(--lh-fg) 10%, transparent);
+}
+:host(marimo-table) tbody tr:hover { background: color-mix(in srgb, var(--lh-fg) 4%, transparent); }
 :host(marimo-anywidget) { display: block; }
 marimo-callout-output, marimo-image-comparison { display: block; }
 marimo-anywidget { max-width: 100%; }
@@ -256,12 +271,17 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
  if (params.get('inline') === '1') root.classList.add('lh-inline');
  const styled = new WeakSet();
  let widgetSheet;
- const widgets = 'marimo-anywidget, marimo-stat, marimo-callout-output, marimo-matrix, marimo-table, marimo-image-comparison, marimo-vega, marimo-plotly, marimo-button[data-kind*="neutral"], marimo-button:not([data-kind])';
+ const widgets = 'marimo-anywidget, marimo-stat, marimo-callout-output, marimo-matrix, marimo-table, marimo-slider, marimo-range-slider, marimo-image-comparison, marimo-vega, marimo-plotly, marimo-button[data-kind*="neutral"], marimo-button:not([data-kind])';
  let plots;
+ let layoutState = {expanded:false, availableHeight:0};
  const compactPlots = new WeakMap();
- const fitPlots = entries => {
-   for (const {target, contentRect: {width}} of entries) {
-     if (!width) continue;
+ const pendingPlots = new Map();
+ const fitPlots = () => {
+   const {expanded, availableHeight} = layoutState;
+   const expandedBudget = expanded && availableHeight > 450
+     ? Math.round(Math.max(380, Math.min(680, availableHeight * 0.62))) : 0;
+   for (const [target, width] of pendingPlots) {
+     if (!target.isConnected || !width) continue;
      const plot = target.shadowRoot?.querySelector('.js-plotly-plot');
      const layout = plot?._fullLayout;
      if (!layout?.autosize) continue;
@@ -285,9 +305,30 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
        compactPlots.delete(plot.layout);
        changes = original;
      }
+     const auto = layout.meta?.lhAutoHeight;
+     target.classList.toggle('lh-single-plot', !!auto && !expanded &&
+       !target.closest(':is([style*="flex-flow: wrap"], [style*="flex-direction: row"], [style*="flex-direction:row"]):has(> :nth-child(2))'));
+     if (auto) {
+       const base = Number(layout.meta?.lhBaseHeight) || 360;
+       const minInline = Math.min(320, base);
+       const inlineTarget = Math.max(minInline, Math.min(Math.max(480, base), Math.round(width * 0.56)));
+       const height = expandedBudget
+         ? Math.max(inlineTarget, Math.min(expandedBudget, Math.round(Math.max(360, width * 0.66))))
+         : inlineTarget;
+       if (Math.abs((layout.height || 0) - height) >= 3) (changes ??= {}).height = height;
+       // Plotly clears explicit height on an autosize-only update. Supply the measured width instead.
+       if (Math.abs(layout.width - width) >= 2) (changes ??= {}).width = Math.round(width);
+     }
      // A sibling or scrollbar can change the available space without a window resize.
-     if ((changes || Math.abs(layout.width - width) > 1) && window.Plotly?.relayout) Promise.resolve(window.Plotly.relayout(plot, {autosize:true, ...changes})).catch(report);
+     if ((changes || Math.abs(layout.width - width) >= 2) && window.Plotly?.relayout) {
+       Promise.resolve(window.Plotly.relayout(plot, {autosize:true, ...changes})).catch(report);
+     }
    }
+   pendingPlots.clear();
+ };
+ const queuePlot = (target, width) => {
+   if (!pendingPlots.size) requestAnimationFrame(fitPlots);
+   pendingPlots.set(target, width);
  };
  const styleWidget = widget => {
    const shadow = widget.shadowRoot;
@@ -299,7 +340,9 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
    }
    shadow.adoptedStyleSheets.push(widgetSheet);
    if (widget.localName === 'marimo-plotly') {
-     plots ??= new ResizeObserver(fitPlots);
+     plots ??= new ResizeObserver(entries => {
+       for (const {target, contentRect} of entries) queuePlot(target, contentRect.width);
+     });
      plots.observe(widget);
    }
    if (widget.localName === 'marimo-vega' || widget.localName === 'marimo-button') {
@@ -347,9 +390,17 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
  let theme = {dark: params.get('theme') === 'dark'};
  applyTheme(theme);
  const embedded = window !== parent;
+ // The host normally uses no-referrer. Pin a non-opaque referrer when available.
+ const parentOrigin = document.referrer && new URL(document.referrer).origin;
+ const fromParent = e => {
+   if (!embedded || e.source !== parent) return false;
+   if (parentOrigin && parentOrigin !== 'null' && e.origin !== parentOrigin) return false;
+   return !e.origin || e.origin === 'null' || /^(?:app|file):\/\//.test(e.origin) ||
+     /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(e.origin);
+ };
  addEventListener('message', e => {
    const msg = e.data;
-   if (!embedded || e.source !== parent || msg?.type !== 'lh-marimo-theme' || typeof msg.dark !== 'boolean') return;
+   if (!fromParent(e) || msg?.type !== 'lh-marimo-theme' || typeof msg.dark !== 'boolean') return;
    theme = msg;
    applyTheme(theme);
  });
@@ -583,6 +634,12 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
    checkConnection();
    inspect(document.body);
    if (!embedded) return;
+   addEventListener('keydown', event => {
+     if (event.key !== 'Escape' || event.defaultPrevented) return;
+     const popup = 'dialog[open], [role="dialog"], [role="listbox"], select, [aria-expanded="true"], input[list], input[aria-haspopup], [contenteditable][aria-haspopup]';
+     if (event.composedPath().some(node => node.matches?.(popup))) return;
+     parent.postMessage({type:'lh-marimo-escape'}, '*');
+   });
    let relayouting = false, timers = [];
    const remeasure = () => {
      if (relayouting || (!inline && painted)) return;
@@ -600,7 +657,21 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
      remeasure();
    });
    addEventListener('message', e => {
-     if (e.source !== parent || e.data?.type !== 'lh-marimo-relayout' || relayouting) return;
+     if (!fromParent(e) || relayouting) return;
+     const data = e.data;
+     if (data?.type === 'lh-marimo-layout') {
+       const collapsing = layoutState.expanded && !data.expanded;
+       layoutState = {expanded:!!data.expanded, availableHeight:Number(data.availableHeight) || 0};
+       for (const target of document.querySelectorAll('marimo-plotly')) {
+         if (styled.has(target.shadowRoot)) queuePlot(target, target.getBoundingClientRect().width);
+       }
+       if (collapsing) {
+         last = 0;
+         requestAnimationFrame(remeasure);
+       }
+       return;
+     }
+     if (data?.type !== 'lh-marimo-relayout') return;
      // Plotly's responsive handler listens on window even inside its shadow root.
      relayouting = true;
      try { window.dispatchEvent(new Event('resize')); }

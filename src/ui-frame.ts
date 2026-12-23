@@ -153,7 +153,7 @@ export function primeBrowserAssets(doc: Document, baseUrl: string) {
   doc.body.append(primer);
 }
 
-function observeStage(stage: HTMLElement, child: HTMLIFrameElement, origin: string, signal: AbortSignal) {
+function observeStage(stage: HTMLElement, child: HTMLIFrameElement, origin: string, signal: AbortSignal, onResize: () => void) {
   const win = stage.ownerDocument.defaultView!;
   let lastStageWidth = Math.round(stage.getBoundingClientRect().width);
   let debounce: number | undefined;
@@ -168,6 +168,7 @@ function observeStage(stage: HTMLElement, child: HTMLIFrameElement, origin: stri
   if (typeof win.ResizeObserver !== "function") return;
   const observer = new win.ResizeObserver(([entry]) => {
     if (!entry) return;
+    onResize();
     const width = Math.round(entry.contentRect.width);
     if (Math.abs(width - lastStageWidth) < 2) return;
     lastStageWidth = width;
@@ -266,6 +267,7 @@ interface FrameOptions extends Notebook {
   store: PluginStore;
   signal: AbortSignal;
   openSettings?: () => void;
+  onEscape: () => void;
   onState: (state: "loading" | "ready" | "error" | "idle") => void;
 }
 
@@ -297,6 +299,13 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
   const themes = themeSourceFor(doc);
   let palette = themes.get(store.state.settings.themeMode);
   let syncTheme: (() => void) | undefined;
+  let expanded = false;
+  let postLayout: (() => void) | undefined;
+  function syncLayout(next: boolean) {
+    if (expanded === next) return;
+    expanded = next;
+    postLayout?.();
+  }
   const sizer = addResizeGrip(root, 540, signal);
   let frame: HTMLIFrameElement | undefined;
   let loadedRoute: string | undefined;
@@ -365,6 +374,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
   function clearFrame() {
     if (!signal.aborted) onState("loading");
     syncTheme = undefined;
+    postLayout = undefined;
     navigation?.abort();
     frame?.remove();
     frame = undefined;
@@ -489,6 +499,17 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     let fallback: number | undefined;
     let renderWatchdog: number | undefined;
     let sent: string | undefined;
+    let lastHeight = 0;
+    function sendLayout(resized = false) {
+      const availableHeight = expanded ? Math.round(stage.getBoundingClientRect().height || stage.clientHeight) : 0;
+      if (resized && availableHeight === lastHeight) return;
+      lastHeight = availableHeight;
+      child.contentWindow?.postMessage({ type: "lh-marimo-layout", expanded, availableHeight }, origin);
+    }
+    postLayout = () => {
+      sendLayout();
+      if (!expanded) child.contentWindow?.postMessage({ type: "lh-marimo-relayout" }, origin);
+    };
     syncTheme = () => {
       if (!ready || !child.contentWindow) return;
       const key = JSON.stringify(palette);
@@ -537,7 +558,9 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
           if (ready) return;
           note("bridge-ready");
           win.clearTimeout(timeout);
-          observeStage(stage, child, origin, nav);
+          observeStage(stage, child, origin, nav, () => {
+            if (expanded) sendLayout(true);
+          });
           ready = true;
           progress.textContent = "Waiting for notebook output…";
           if (!painted && !renderFailed && renderWatchdog === undefined) {
@@ -549,6 +572,10 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
           }
           syncTheme?.();
           reveal();
+          sendLayout();
+          break;
+        case "lh-marimo-escape":
+          options.onEscape();
           break;
         case "lh-marimo-paint":
         case "lh-marimo-painted":
@@ -583,7 +610,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
           break;
         case "lh-marimo-height":
         case "lh-marimo-resize":
-          if (!container.dataset.expanded && Number.isFinite(data.height) && data.height > 0) sizer.autoResize(data.height);
+          if (!expanded && Number.isFinite(data.height) && data.height > 0) sizer.autoResize(data.height);
           break;
         case "lh-marimo-error":
           if (!renderFailed) {
@@ -618,5 +645,5 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     clearSettingsWait(); endStartupWait(); io?.disconnect(); clearFrame(); root.remove();
   }, { once: true });
   store.subscribe(signal, render);
-  return { reload };
+  return { reload, syncLayout };
 }

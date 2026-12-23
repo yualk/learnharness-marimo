@@ -34,7 +34,11 @@ const helpers = {
             fill(layout.hoverlabel, bgcolor=p["deck"], bordercolor=p["outline"])
             fill(layout.hoverlabel.font, color=p["fg"])
             fill(layout, autosize=True, height=height)
-            fill(layout.margin, l=10, r=10, t=62 if layout.title.text else (38 if layout.annotations or layout.showlegend is not False else 12), b=10)
+            meta = dict(layout.meta) if isinstance(layout.meta, dict) else {}
+            meta.setdefault("lhAutoHeight", True)
+            meta.setdefault("lhBaseHeight", height)
+            layout.meta = meta
+            fill(layout.margin, l=56, r=18, t=62 if layout.title.text else (38 if layout.annotations or layout.showlegend is not False else 12), b=48)
             for axis in (*fig.select_xaxes(), *fig.select_yaxes()):
                 fill(axis, automargin=True, fixedrange=not selectable, gridcolor=p["grid"], zerolinecolor=p["grid"])
         if selectable:
@@ -73,10 +77,40 @@ const helpers = {
         for k,v in (chart.config.to_dict() if chart.config is not Undefined else {}).items():
             defaults[k] = {**defaults[k], **v} if isinstance(defaults.get(k),dict) and isinstance(v,dict) else v
         return chart.configure(**defaults)`,
+  lh_metrics: `    def lh_metrics(*items):
+        from html import escape
+        import marimo as mo
+        if len(items) == 1 and (not isinstance(items[0], tuple) or not items[0] or isinstance(items[0][0], tuple)):
+            items = items[0]
+        rows = []
+        for item in items:
+            label, value, *details = (escape(str(field)) for field in item)
+            unit = f' <span style="font-size:0.85rem;font-weight:400;opacity:0.72">{details[0]}</span>' if details else ""
+            note = f'<span style="display:block;font-size:0.78rem;font-weight:400;opacity:0.70">{details[1]}</span>' if len(details) > 1 else ""
+            rows.append(
+                '<div style="min-width:0;overflow-wrap:anywhere">'
+                f'<dt style="font-size:0.78rem;opacity:0.72;font-weight:500">{label}</dt>'
+                '<dd style="margin:0;font-size:1.25rem;font-weight:600;font-variant-numeric:tabular-nums">'
+                f'{value}{unit}{note}</dd></div>')
+        return mo.Html(
+            '<dl style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%, 9.5rem), 1fr));'
+            'gap:0.75rem 1.25rem;margin:0;padding-top:0.75rem;'
+            'border-top:1px solid color-mix(in srgb, currentColor 16%, transparent)">'
+            + "".join(rows) + "</dl>")`,
   lh_table: `    def lh_table(data, **options):
         import marimo as mo
         defaults = dict(show_data_types=False, show_download=False, show_search=False,
                         show_column_summaries=False, selection=None)
+        if "pagination" not in options:
+            try:
+                if isinstance(data, dict):
+                    rows = next((len(v) for v in data.values() if not isinstance(v, (str, bytes))), 0)
+                else:
+                    rows = len(data)
+                if rows <= 12:
+                    defaults["pagination"] = False
+            except TypeError:
+                pass
         return mo.ui.table(data, **(defaults | options))`,
   lh_scatter_xy: `    def lh_scatter_xy(w):
         import numpy as np

@@ -47,8 +47,11 @@ function setIcon(node: HTMLButtonElement, icon: keyof typeof paths) {
   node.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[icon]}</svg>`;
 }
 
-function addExpandToggle(card: HTMLElement, controls: HTMLElement, signal: AbortSignal) {
-  const win = card.ownerDocument.defaultView!;
+function addExpandToggle(card: HTMLElement, controls: HTMLElement, signal: AbortSignal, syncLayout: (expanded: boolean) => void) {
+  const doc = card.ownerDocument;
+  const win = doc.defaultView!;
+  let promoted = false;
+  let returnFocus: HTMLElement | undefined;
   const toggle = iconButton(controls, "maximize", "Expand visualizer", signal, () => {
     setExpanded(card.dataset.expanded !== "true");
   });
@@ -59,21 +62,57 @@ function addExpandToggle(card: HTMLElement, controls: HTMLElement, signal: Abort
     event.preventDefault();
     setExpanded(false);
   }
+  function onBackdrop(event: MouseEvent) {
+    // Keyboard activations on controls can have synthetic (0, 0) coordinates.
+    const path = event.composedPath();
+    if (path[0] !== card && path.includes(card)) return;
+    const { left, right, top, bottom } = card.getBoundingClientRect();
+    if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) {
+      event.preventDefault();
+      event.stopPropagation();
+      setExpanded(false);
+    }
+  }
   function setExpanded(expanded: boolean) {
+    if (expanded === (card.dataset.expanded === "true")) return;
     if (expanded) {
+      const active = (card.getRootNode?.() as Document | ShadowRoot | undefined)?.activeElement ?? doc.activeElement;
+      returnFocus = active && active !== doc.body && "focus" in active ? active as HTMLElement : toggle;
       card.dataset.expanded = "true";
+      if (typeof card.showPopover === "function") {
+        card.setAttribute("popover", "manual");
+        try {
+          card.showPopover();
+          promoted = true;
+        } catch {
+          card.removeAttribute("popover");
+        }
+      }
       win.addEventListener("keydown", onKey, { signal });
+      win.addEventListener("click", onBackdrop, { capture: true, signal });
     } else {
-      delete card.dataset.expanded;
       win.removeEventListener("keydown", onKey);
+      win.removeEventListener("click", onBackdrop, true);
+      if (promoted) {
+        try { card.hidePopover(); } catch { /* The host may already have detached the card. */ }
+        card.removeAttribute("popover");
+        promoted = false;
+      }
+      delete card.dataset.expanded;
     }
     setIcon(toggle, expanded ? "minimize" : "maximize");
+    if (expanded) element(toggle, "span", "exit-label", "Exit");
     toggle.title = expanded ? "Exit expanded view (Esc)" : "Expand view (Esc to exit)";
     toggle.setAttribute("aria-label", expanded ? "Exit expanded view" : "Expand visualizer");
     toggle.setAttribute("aria-pressed", String(expanded));
-    toggle.focus({ preventScroll: true });
+    syncLayout(expanded);
+    if (expanded) toggle.focus({ preventScroll: true });
+    else {
+      if (!signal.aborted) (returnFocus?.isConnected === false ? toggle : returnFocus)?.focus({ preventScroll: true });
+      returnFocus = undefined;
+    }
   }
-  signal.addEventListener("abort", () => { delete card.dataset.expanded; }, { once: true });
+  return () => setExpanded(false);
 }
 
 type Notebook = Pick<VisualizerRecord, "id" | "revision" | "title" | "routeSlug" | "file">;
@@ -154,7 +193,9 @@ function mountNotebook(body: HTMLElement, bar: HTMLElement, dot: HTMLElement, st
     code.textContent = "";
     source.setAttribute("aria-expanded", "false");
   }
-  const frame = mountMarimoFrame(body, { ...record, store, signal, openSettings, onState(state) {
+  // Unwind the top layer before the frame's abort handler removes the notebook.
+  signal.addEventListener("abort", () => exitExpanded(), { once: true });
+  const frame = mountMarimoFrame(body, { ...record, store, signal, openSettings, onEscape: () => exitExpanded(), onState(state) {
     dot.dataset.state = state;
     dot.title = `Notebook: ${state}`;
   } });
@@ -205,7 +246,7 @@ function mountNotebook(body: HTMLElement, bar: HTMLElement, dot: HTMLElement, st
       if (!signal.aborted) feedback.textContent = message(error);
     } finally { if (!signal.aborted) download.disabled = false; }
   });
-  addExpandToggle(body, controls, signal);
+  const exitExpanded = addExpandToggle(body, controls, signal, frame.syncLayout);
   signal.addEventListener("abort", () => { closeSource(); controls.remove(); feedback.remove(); drawer.remove(); }, { once: true });
 }
 

@@ -129,6 +129,8 @@ function inlineNotebook() {
   let observe!: () => void;
   class Widget {
     localName = "marimo-plotly";
+    isConnected = true;
+    classList = { toggle() {} };
     constructor(readonly shadowRoot: { querySelector: () => object; adoptedStyleSheets: unknown[] }) {}
     matches(selector: string) { return selector.includes(this.localName); }
   }
@@ -170,7 +172,7 @@ function inlineNotebook() {
 }
 
 test("shadow plots follow their container without resetting ranges or overriding explicit sizing", () => {
-  const { win, mountPlot } = inlineNotebook();
+  const { win, mountPlot, tick } = inlineNotebook();
   const layout = { width: 956, autosize: true, xaxis: { domain: [0, .6] }, xaxis2: { domain: [.7, 1] }, showlegend: true };
   const plot = { _fullLayout: layout, layout: { yaxis2: { title: { text: "Magnitude" } } } };
   const updates: object[] = [];
@@ -180,13 +182,21 @@ test("shadow plots follow their container without resetting ranges or overriding
   } } });
   const resize = mountPlot(plot);
   resize(956.25);
+  tick(0);
   resize(0);
+  tick(0);
+  resize(360);
   resize(296);
+  assert.deepEqual(updates, []);
+  tick(0);
   layout.width = 296;
   resize(296);
+  tick(0);
   resize(956);
+  tick(0);
   layout.autosize = false;
   resize(420);
+  tick(0);
   assert.deepEqual(updates, [
     { autosize: true, legend: { orientation: "h", y: -.4 }, "yaxis2.side": "right" },
     { autosize: true, legend: null, "yaxis2.side": null },
@@ -327,8 +337,9 @@ test("same-theme changes update live tokens once; only an effective theme flip r
   card.changed();
   card.emit({ topic: TOPICS.runtimeStatus, data: card.runtime });
   assert.equal(card.frames.length, 1);
-  assert.equal(card.messages.length, 2);
-  assert.equal(card.messages[1]!.bg, "#eee");
+  const themes = card.messages.filter(message => message.type === "lh-marimo-theme");
+  assert.equal(themes.length, 2);
+  assert.equal(themes[1]!.bg, "#eee");
   card.host.dark = true;
   card.changed();
   assert.equal(frame.removed, true);
@@ -505,6 +516,77 @@ test("expanded view preserves the live notebook and inline height through Escape
   card.activation.abort();
   assert.equal(root.dataset.expanded, undefined);
   assert.equal(escape(), true);
+});
+
+test("top-layer Exit, trusted notebook Escape and backdrop restore focus and manual height without navigation", async t => {
+  const c = await mountedCard();
+  t.after(() => c.activation.abort());
+  const card = c.nodes.find(node => node.className === "lh-marimo-card")!;
+  const stage = c.nodes.find(node => node.className === "lh-marimo-stage")!;
+  const toggle = c.nodes.find(node => node.attributes.get("aria-label") === "Expand visualizer")!;
+  const field = c.nodes.find(node => node.className === "lh-marimo-number")!;
+  const frame = c.frames[0]!;
+  const win = c.doc.defaultView!;
+  const origin = new URL(frame.src).origin;
+  let height = 763.7;
+  let shown = 0;
+  let hidden = 0;
+  Object.assign(stage, { getBoundingClientRect: () => ({ width: 900, height }) });
+  Object.assign(card, {
+    showPopover() { assert.equal(card.attributes.get("popover"), "manual"); shown++; },
+    hidePopover() { hidden++; },
+    removeAttribute(name: string) { card.attributes.delete(name); },
+    getBoundingClientRect: () => ({ left: 24, top: 48, right: 924, bottom: 850 }),
+  });
+  Object.assign(c.doc, { activeElement: field });
+  field.value = "416";
+  field.dispatchEvent(new Event("change"));
+  const click = () => toggle.dispatchEvent(new Event("click"));
+  const backdrop = (clientY: number) => win.dispatchEvent(Object.assign(new Event("click"), { clientX: 100, clientY }));
+  const layout = (availableHeight: number) => ({ type: "lh-marimo-layout", expanded: true, availableHeight, origin });
+  click();
+  assert.deepEqual(c.messages.at(-1), layout(764));
+  c.messages.length = 0;
+  frame.send("lh-marimo-ready");
+  assert.deepEqual(c.messages.find(message => message.type === "lh-marimo-layout"), layout(764));
+  height = 680;
+  c.resize();
+  assert.deepEqual(c.messages.at(-1), layout(680));
+  for (const exit of [click, () => frame.send("lh-marimo-escape"), () => backdrop(30)]) {
+    if (!card.dataset.expanded) click();
+    assert.equal(shown, hidden + 1);
+    assert.equal(card.dataset.expanded, "true");
+    assert.equal(toggle.title, "Exit expanded view (Esc)");
+    assert.equal(toggle.children.at(-1)?.textContent, "Exit");
+    assert.equal(toggle.children.at(-1)?.hidden, false);
+    backdrop(100);
+    for (const sender of [{ source: {}, origin }, { source: frame.contentWindow, origin: "https://other.invalid" }]) {
+      win.dispatchEvent(Object.assign(new Event("message"), sender, { data: { type: "lh-marimo-escape" } }));
+    }
+    assert.equal(card.dataset.expanded, "true");
+    frame.send("lh-marimo-height", 920);
+    field.focused = false;
+    exit();
+    assert.equal(shown, hidden);
+    assert.equal(card.attributes.has("popover"), false);
+    assert.equal(card.dataset.expanded, undefined);
+    assert.equal(field.focused, true);
+    assert.deepEqual(c.messages.slice(-2), [
+      { type: "lh-marimo-layout", expanded: false, availableHeight: 0, origin },
+      { type: "lh-marimo-relayout", origin },
+    ]);
+    frame.send("lh-marimo-height", 510);
+    assert.equal(field.value, "416");
+    assert.equal(c.frames.length, 1);
+    assert.equal(c.frames[0], frame);
+    assert.equal(frame.removed, false);
+  }
+  click();
+  c.activation.abort();
+  assert.equal(hidden, 4);
+  assert.equal(card.attributes.has("popover"), false);
+  assert.equal(card.dataset.expanded, undefined);
+  assert.equal(frame.removed, true);
 });
 
 test("auto height includes the grip, drag is coalesced, and reset restores the latest automatic height", async t => {

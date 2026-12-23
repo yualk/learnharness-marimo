@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { NORMALIZER_PY } from "../src/source/normalizer.ts";
 import { normalizeNotebookSource } from "../src/helpers.ts";
@@ -140,16 +143,53 @@ for dark in (True,False):
   assert.equal(proc.status,0,proc.stderr);
 });
 
+function runStandalone(code: string) {
+  const dir = mkdtempSync(join(tmpdir(), "marimo-portable-"));
+  try {
+    const file = join(dir, "notebook.py");
+    writeFileSync(file, code);
+    const result = spawnSync(process.env.LH_CHART_PYTHON!, ["-I", file], {
+      encoding: "utf8", timeout: 90_000, windowsHide: true, env: { ...process.env, MPLBACKEND: "Agg", MPLCONFIGDIR: dir },
+    });
+    assert.equal(result.status, 0, result.stderr || result.error?.message);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+test("standalone metrics escape every field and accept tuples or an iterable without chart helpers", {
+  skip: process.env.LH_CHART_PYTHON ? false : "set LH_CHART_PYTHON to the plugin's Python interpreter",
+}, () => {
+  const code = validAfterTwice(`@app.cell
+def _():
+    _items = [("<script>", "A&B"), ("Rate", 3, "<unit>"), ("Total", 4, "kg", "<note>")]
+    _html = lh_metrics(*_items).text
+    assert _html == lh_metrics(_items).text == lh_metrics(iter(_items)).text
+    assert _html.count("<dt") == _html.count("<dd") == 3
+    assert "<script>" not in _html
+    assert all(_s in _html for _s in ("&lt;script&gt;", "A&amp;B", "&lt;unit&gt;", "&lt;note&gt;", "kg"))
+    assert "Rate" in lh_metrics(("Rate", 3)).text
+    return`);
+  assert.doesNotMatch(code, /lh_dark|lh_chart_colors/);
+  runStandalone(code);
+});
+
 test("exported charts execute in standalone marimo with real Plotly, Matplotlib and Altair", {
   skip: process.env.LH_CHART_PYTHON ? false : "set LH_CHART_PYTHON to the Python interpreter with the plugin's public packages",
-}, async () => {
-  const { readFileSync, writeFileSync, mkdtempSync, rmSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
+}, () => {
   const fixture = readFileSync(new URL("./fixtures/visual-charts/semantics.py",import.meta.url),"utf8")
     .replace("    assert _fig.layout.legend.orientation == \"h\" and _fig.layout.legend.y < 0", `    _legend = _fig.layout.legend
     assert (_legend.orientation, _legend.x, _legend.xanchor, _legend.y, _legend.yanchor) == ("h", 0, "left", 1.02, "bottom")
     assert _fig.layout.transition.duration == 0
+    assert _fig.layout.meta == {"lhAutoHeight": True, "lhBaseHeight": 360}
+    assert _fig.layout.margin.to_plotly_json() == dict(l=41, r=18, t=38, b=48)
+    _plain = go.Figure(layout=dict(showlegend=False, meta=dict(source="raw")))
+    lh_plotly(_plain, height=395)
+    assert _plain.layout.meta == dict(source="raw", lhAutoHeight=True, lhBaseHeight=395)
+    assert _plain.layout.margin.to_plotly_json() == dict(l=56, r=18, t=12, b=48)
+    assert _plain.layout.xaxis.automargin and _plain.layout.yaxis.automargin
+    _fixed = go.Figure(layout=dict(title="Title", margin=dict(r=31, b=16), meta=dict(lhAutoHeight=False)))
+    lh_plotly(_fixed)
+    assert _fixed.layout.meta["lhAutoHeight"] is False
+    assert _fixed.layout.margin.to_plotly_json() == dict(l=56, r=31, t=62, b=16)
     _hover = _fig.layout.hoverlabel
     assert (_hover.bgcolor, _hover.bordercolor, _hover.font.color) == (_p["deck"], _p["outline"], _p["fg"])
     for _axis in (_fig.layout.xaxis, _fig.layout.yaxis):
@@ -162,17 +202,19 @@ test("exported charts execute in standalone marimo with real Plotly, Matplotlib 
     assert _styled.layout.transition.duration == 175 and _styled.layout.dragmode == "pan"
     _hover = _styled.layout.hoverlabel
     assert (_hover.bgcolor, _hover.bordercolor, _hover.font.color) == ("navy", "cyan", "white")
-    assert (_styled.layout.xaxis.gridcolor, _styled.layout.xaxis.zerolinecolor) == ("red", "blue")`);
-  const dir = mkdtempSync(join(tmpdir(),"marimo-chart-semantics-"));
-  try {
-    for (const dark of [true,false]) {
-      const code=validAfterTwice(dark?fixture:fixture.replace("return True  # replaced","return False  # replaced"));
-      const file=join(dir,dark?"dark.py":"light.py");
-      writeFileSync(file,code);
-      const r = spawnSync(process.env.LH_CHART_PYTHON!, ["-I",file], {
-        encoding:"utf8",timeout:90_000,windowsHide:true,env:{...process.env,MPLBACKEND:"Agg",MPLCONFIGDIR:dir},
-      });
-      assert.equal(r.status,0,r.stderr||r.error?.message);
-    }
-  } finally { rmSync(dir,{recursive:true,force:true}); }
+    assert (_styled.layout.xaxis.gridcolor, _styled.layout.xaxis.zerolinecolor) == ("red", "blue")`)
+    .replace('    _parser.feed(_rows.text)', `    _twelve = pd.DataFrame({"x":range(12)})
+    _parser.feed(lh_table(_twelve, page_size=5).text)
+    assert _parser.table["data-pagination"] == "false"
+    _parser.feed(lh_table(_twelve, pagination=True).text)
+    assert _parser.table["data-pagination"] == "true"
+    _parser.feed(lh_table(pd.DataFrame({"x":range(13)}), page_size=5).text)
+    assert _parser.table["data-pagination"] == "true"
+    _columns = {"x": list(range(25)), "y": list(range(25))}
+    _parser.feed(lh_table(_columns, page_size=10).text)
+    assert _parser.table["data-pagination"] == "true"
+    _parser.feed(_rows.text)
+    assert _parser.table["data-pagination"] == "false"`);
+  runStandalone(validAfterTwice(fixture));
+  runStandalone(validAfterTwice(fixture.replace("return True  # replaced", "return False  # replaced")));
 });

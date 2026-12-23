@@ -4,6 +4,39 @@ import { setImmediate as flush } from "node:timers/promises";
 import { DEFAULT_SETTINGS, RPC_OPS, TOPICS } from "../src/contract.ts";
 import { mountedCard, first } from "./loading-ui-fixture.ts";
 
+test("failed popover promotion falls back in place and revision changes unwind expanded mode", async t => {
+  const c = await mountedCard();
+  t.after(() => c.activation.abort());
+  const card = c.nodes.find(node => node.className === "lh-marimo-card")!;
+  const toggle = c.nodes.find(node => node.attributes.get("aria-label") === "Expand visualizer")!;
+  let fail = true;
+  let hides = 0;
+  Object.assign(card, {
+    showPopover() { if (fail) throw new Error("unavailable"); },
+    hidePopover() { hides++; throw new Error("already hidden"); },
+    removeAttribute(name: string) { card.attributes.delete(name); },
+  });
+  const frame = c.frames[0]!;
+  frame.send("lh-marimo-ready");
+  assert.deepEqual(c.messages.find(message => message.type === "lh-marimo-layout"),
+    { type: "lh-marimo-layout", expanded: false, availableHeight: 0, origin: c.runtime.baseUrl });
+  toggle.dispatchEvent(new Event("click"));
+  assert.equal(card.attributes.has("popover"), false);
+  assert.equal(card.dataset.expanded, "true");
+  toggle.dispatchEvent(new Event("click"));
+  assert.equal(card.dataset.expanded, undefined);
+  assert.equal(frame.removed, false);
+  fail = false;
+  toggle.dispatchEvent(new Event("click"));
+  assert.equal(card.attributes.get("popover"), "manual");
+  c.emit({ topic: TOPICS.visualizerUpdated, data: { ...first, revision: 2, routeSlug: "slope-123-v2" } });
+  assert.equal(hides, 1);
+  assert.equal(card.attributes.has("popover"), false);
+  assert.equal(card.dataset.expanded, undefined);
+  assert.equal(frame.removed, true);
+  assert.equal(c.frames.length, 2);
+});
+
 test("the header tracks notebook output, not just a ready runtime or a painted preview", async t => {
   const c = await mountedCard();
   t.after(() => c.activation.abort());
