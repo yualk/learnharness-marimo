@@ -207,7 +207,8 @@ test("exported charts execute in standalone marimo with real Plotly, Matplotlib 
     _fixed = go.Figure(layout=dict(title="Title", margin=dict(r=31, b=16), meta=dict(lhAutoHeight=False)))
     lh_plotly(_fixed)
     assert _fixed.layout.meta["lhAutoHeight"] is False
-    assert _fixed.layout.margin.to_plotly_json() == dict(l=56, r=31, t=62, b=16)
+    assert _fixed.layout.uirevision == "lh-lock"
+    assert _fixed.layout.margin.to_plotly_json() == dict(l=56, r=31, t=72, b=16)
     _hover = _fig.layout.hoverlabel
     assert (_hover.bgcolor, _hover.bordercolor, _hover.font.color) == (_p["deck"], _p["outline"], _p["fg"])
     for _axis in (_fig.layout.xaxis, _fig.layout.yaxis):

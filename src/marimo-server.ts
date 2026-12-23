@@ -186,6 +186,15 @@ html.lh-embed, .lh-embed body, .lh-embed #root, .lh-embed #App {
 .lh-embed #App :is(code, pre) { font-family: var(--lh-mono, ui-monospace, Consolas, monospace); }
 .lh-embed #App :not(pre) > code { background: var(--lh-muted); color: var(--lh-fg); padding: 0.1em 0.3em; border-radius: 0.25em; font-size: 0.9em; }
 .lh-embed .katex { color: inherit; }
+.lh-embed .katex-display {
+  margin: 0.55rem 0 !important;
+  padding: 0.55rem 1rem;
+  font-size: 1.18em;
+  background: color-mix(in srgb, var(--lh-muted) 68%, transparent);
+  border: 1px solid color-mix(in srgb, var(--lh-border) 68%, transparent);
+  border-radius: 0.5rem;
+  overflow-x: auto;
+}
 .lh-embed #vg-tooltip-element { background: var(--lh-bg); color: var(--lh-fg); border-color: var(--lh-border); font-family: var(--lh-body); }
 .lh-embed #vg-tooltip-element td.key { color: var(--lh-muted-fg); }
 .lh-embed marimo-button[data-kind*="neutral"] button,
@@ -255,8 +264,14 @@ marimo-stat, marimo-stat .text-card-foreground, :host(marimo-stat) .text-card-fo
 }
 .admonition.neutral { --admonition-heading-color: var(--lh-muted-fg) !important; }
 .admonition:is(.info,.success,.warning,.danger) { border-inline-start-color: var(--admonition-heading-color) !important; }
-marimo-matrix, marimo-table { display: block; overflow-x: auto; }
-marimo-table { inline-size: 100%; }
+marimo-table { display: block; overflow-x: auto; inline-size: 100%; }
+marimo-matrix { display: inline-block; max-width: 100%; overflow: visible !important; }
+:host(marimo-matrix) > *, :host(marimo-matrix) [class*="overflow"] { overflow: visible !important; max-height: none !important; }
+.matrix-container.edgedraw .label {
+  paint-order: stroke; stroke: var(--lh-bg); stroke-width: 4.5px; stroke-linejoin: round; font-weight: 600;
+}
+.matrix-container.edgedraw .link { stroke-opacity: 0.55; }
+.griddraw button[title="Toggle theme"], .griddraw button[aria-label="Toggle theme"] { display: none !important; }
 :host(marimo-slider) .text-xs.text-muted-foreground,
 :host(marimo-range-slider) .text-xs.text-muted-foreground {
   min-width: 4.5ch; text-align: start; font-variant-numeric: tabular-nums; white-space: nowrap; flex: 0 0 auto;
