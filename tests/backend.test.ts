@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { once } from "node:events";
 import * as fs from "node:fs";
 import { createServer } from "node:net";
@@ -590,7 +591,9 @@ def _(
       assert.deepEqual(checked.warnings, []);
       const file = join(dir, "portable.py");
       fs.writeFileSync(file, code);
-      execFileSync(runtime["python"], ["-I", file], { timeout: 20_000, windowsHide: true });
+      // Keep the loop responsive to pooled HTTP socket events while the same
+      // standalone Python test runs. A failing process still fails this check.
+      await promisify(execFile)(runtime["python"], ["-I", file], { timeout: 20_000, windowsHide: true });
     });
     const validation = await runtime.validateCode(`\ufeff${draft.code}`);
     t.diagnostic(`sample: ${validation.durationMs} ms · warnings: ${validation.warnings.join("; ")}`);

@@ -39,7 +39,7 @@ The result stays short during model generation and runs directly in standalone `
 
 ## Fast validation without stale state
 
-Every call to `marimo_visualize` or `marimo_update_visualizer` validates the notebook before LearnHarness shows the card. Validation checks Python syntax, marimo graph rules, and real cell execution.
+Every call to `marimo_visualize` or `marimo_update_visualizer` validates the notebook before LearnHarness shows the card. Validation checks Python syntax, marimo graph rules, and real cell execution. The plugin does not automatically retry validation after a transport failure: the notebook may already have executed and produced side effects. Review the error and source before retrying.
 
 The original Windows measurement of cold Python validation was `1.3` to `1.4` seconds on Plotly notebooks because package imports dominate startup. To cut that wait without sharing state across runs, the host keeps one warm disposable worker pre-imported for the detected library profile. Each validation consumes that worker and spawns a fresh replacement in the background. That baseline measured warm Plotly validation at `132` to `158 ms`, and every check still runs in an isolated process.
 
