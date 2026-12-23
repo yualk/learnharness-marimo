@@ -174,6 +174,7 @@ html.lh-embed, .lh-embed body, .lh-embed #root, .lh-embed #App {
 .lh-embed, .lh-embed * { scrollbar-width: thin; scrollbar-color: var(--lh-border) transparent; }
 .lh-embed #App { padding: 0.8rem 1rem 1rem !important; max-width: 100% !important; }
 .lh-embed #App > div { padding: 0 !important; min-width: 0; }
+.lh-embed.lh-inline #App > div { width: 100% !important; max-width: 78rem !important; margin-inline: auto !important; }
 .lh-embed #App > div > .pb-24 { padding-bottom: 0 !important; }
 .lh-embed #App .marimo-cell { background: transparent !important; }
 .lh-embed #App :is(.markdown, p, li, h1, h2, h3) { font-family: var(--lh-body); color: inherit; }
@@ -287,8 +288,9 @@ marimo-stat, marimo-stat .text-card-foreground, :host(marimo-stat) .text-card-fo
 .admonition.neutral { --admonition-heading-color: var(--lh-muted-fg) !important; }
 .admonition:is(.info,.success,.warning,.danger) { border-inline-start-color: var(--admonition-heading-color) !important; }
 marimo-table { display: block; overflow-x: auto; inline-size: 100%; }
-marimo-matrix { display: inline-block; max-width: 100%; overflow: visible !important; }
+marimo-matrix { display: inline-block; max-width: 100%; overflow: visible !important; font-size: 1.05rem; }
 :host(marimo-matrix) > *, :host(marimo-matrix) [class*="overflow"] { overflow: visible !important; max-height: none !important; }
+:host(marimo-matrix) input { font-size: 1rem !important; }
 .matrix-container.edgedraw .label {
   paint-order: stroke; stroke: var(--lh-bg); stroke-width: 4.5px; stroke-linejoin: round; font-weight: 600;
 }
@@ -390,20 +392,32 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    }
    return best;
  };
- const computeManagedHeight = (target, layout, width) => {
+ const computeManagedSize = (target, layout, width) => {
    const {expanded, availableHeight} = layoutState;
    const expandedBudget = expanded && availableHeight > 450
      ? Math.round(Math.max(420, Math.min(680, availableHeight * 0.64))) : 0;
    const base = Number(layout?.meta?.lhBaseHeight) || Number(layout?.height) || 360;
    const paired = pairedVisualHeight(target, expandedBudget ? Math.max(expandedBudget, 580) : 480);
-   if (paired >= 220) return paired;
+   if (paired >= 220) {
+     const w = layout?.meta?.lhSquare ? Math.min(width, paired + 76) : width;
+     return {width: Math.round(w), height: paired};
+   }
+   if (layout?.meta?.lhSquare) {
+     const sqCap = expandedBudget ? Math.min(expandedBudget, 600) : Math.min(460, Math.max(base, 420));
+     const height = width < 400
+       ? Math.max(240, Math.min(base, Math.round(width * 0.92)))
+       : Math.max(base, Math.min(sqCap, Math.round(width * 0.86)));
+     const cappedW = Math.min(width, height + 76);
+     return {width: Math.round(cappedW), height};
+   }
    const inlineCap = Math.min(440, Math.round(base * 1.18));
    const inlineTarget = width < 440
      ? Math.max(240, Math.min(base, Math.round(width * 0.85)))
      : Math.max(base, Math.min(inlineCap, Math.round(width * (width < 760 ? 0.52 : 0.42))));
-   return expandedBudget
+   const height = expandedBudget
      ? Math.max(inlineTarget, Math.min(expandedBudget, Math.round(Math.max(400, width * 0.65))))
      : inlineTarget;
+   return {width: Math.round(width), height};
  };
  const isSinglePlot = target => !layoutState.expanded && !target.closest?.(rowSelector);
  const wrapPlotlyReact = () => {
@@ -422,9 +436,9 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
          } else if (layout.meta?.lhAutoHeight) {
            const single = isSinglePlot(host);
            if (host.classList.contains('lh-single-plot') !== single) host.classList.toggle('lh-single-plot', single);
-           const width = Math.round(host.getBoundingClientRect().width);
-           if (width > 0) {
-             const height = computeManagedHeight(host, layout, width);
+           const measuredW = Math.round(host.getBoundingClientRect().width);
+           if (measuredW > 0) {
+             const {width, height} = computeManagedSize(host, layout, measuredW);
              host.classList.add('lh-managed');
              host.style.setProperty('--lh-plot-height', height + 'px');
              expectedSizes.set(gd, {width, height});
@@ -433,7 +447,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
              Promise.resolve(result).finally(() => {
                relayoutingPlots.delete(gd);
                const nowW = Math.round(host.getBoundingClientRect().width);
-               if (host.isConnected && nowW > 0 && Math.abs(nowW - width) >= 2) queuePlot(host, nowW);
+               if (host.isConnected && nowW > 0 && Math.abs(nowW - measuredW) >= 2) queuePlot(host, nowW);
              });
              return result;
            }
@@ -506,10 +520,9 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
        changes = original;
      }
      if (managed) {
-       const height = computeManagedHeight(target, layout, width);
+       const expected = computeManagedSize(target, layout, width);
        target.classList.add('lh-managed');
-       target.style.setProperty('--lh-plot-height', height + 'px');
-       const expected = {width:Math.round(width), height};
+       target.style.setProperty('--lh-plot-height', expected.height + 'px');
        expectedSizes.set(plot, expected);
        if (changes || sizeChanged(plot, expected)) changes = {...changes, autosize:false, ...expected};
      } else if (changes || Math.abs(layout.width - width) >= 2) {

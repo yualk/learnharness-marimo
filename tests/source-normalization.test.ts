@@ -275,6 +275,7 @@ def _():
     lh_plotly(_fig)
     assert _fig.layout.margin.t == 72 and _fig.layout.margin.autoexpand is False
     assert _fig.layout.xaxis.constrain == "domain" and _fig.layout.yaxis.constrain == "domain"
+    assert _fig.layout.xaxis.constraintoward == "left" and _fig.layout.meta["lhSquare"] is True
     return`);
   runStandalone(code);
 });

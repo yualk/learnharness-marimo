@@ -48,10 +48,15 @@ const helpers = {
             if fixed_both:
                 fill(layout.margin, autoexpand=False)
             equal_aspect = any(getattr(ax, "scaleanchor", None) is not None for ax in axes)
+            if equal_aspect and isinstance(layout.meta, dict) and layout.meta.get("lhAutoHeight") is not False:
+                layout.meta["lhSquare"] = True
             for axis in axes:
                 fill(axis, automargin=not fixed_both, fixedrange=not selectable, gridcolor=p["grid"], zerolinecolor=p["grid"])
                 if equal_aspect:
                     fill(axis, constrain="domain")
+            if equal_aspect:
+                for axis in fig.select_xaxes():
+                    fill(axis, constraintoward="left")
         if selectable:
             layout.dragmode = "select"
         else:
