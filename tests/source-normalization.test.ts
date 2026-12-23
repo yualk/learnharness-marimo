@@ -100,9 +100,15 @@ test("portable chart helpers keep author-defined helpers and add only the depend
   const custom = '@app.cell\ndef _():\n    def lh_palette():\n        return {"custom": True}\n    return (lh_palette,)';
   const code = validAfterTwice(custom+'\n\n@app.cell\ndef _():\n    _a = lh_line("baseline", True)\n    _b = lh_palette()\n    return');
   assert.equal(code.match(/def lh_palette\(/g)?.length,1);
-  assert.equal(code.match(/def _lh_colors\(/g)?.length,1);
+  assert.equal(code.match(/def lh_chart_colors\(/g)?.length,1);
   assert.doesNotMatch(code,/def lh_(plotly|mpl|altair)\(/);
-  assert.doesNotMatch(validAfterTwice('@app.cell\ndef _():\n    _f = lh_graph_from\n    return'),/def (?:lh_dark|_lh_colors)\(/);
+  const conflict = validAfterTwice(custom+'\n\n@app.cell\ndef _():\n    lh_chart_colors = 7\n    _v = lh_line("Trial")\n    return (lh_chart_colors,)');
+  assert.equal(conflict.match(/def lh_chart_colors1\(/g)?.length,1);
+  assert.ok(conflict.includes("return lh_dark, lh_line, lh_chart_colors1"));
+  assert.ok(!conflict.includes("_lh_colors("));
+  const equivalent = validAfterTwice('@app.cell\ndef _():\n    ｌｈ_chart_colors = 7\n    _v = lh_line("Trial")\n    return (ｌｈ_chart_colors,)');
+  assert.equal(equivalent.match(/def lh_chart_colors1\(/g)?.length,1);
+  assert.doesNotMatch(validAfterTwice('@app.cell\ndef _():\n    _f = lh_graph_from\n    return'),/def (?:lh_dark|lh_chart_colors)\(/);
 });
 
 test("all essential chart colors contrast against both actual surfaces in both themes", () => {
@@ -113,7 +119,7 @@ code = normalize_source('@app.cell\ndef _():\n    _x = lh_palette()\n    return'
 cell = next(n for n in _lh_ast.parse(code).body if _lh_cell(n) and any(getattr(c,'name',None)=='lh_palette' for c in n.body))
 namespace = {}
 for fn in cell.body:
-    if getattr(fn, 'name', None) in ('_lh_colors','lh_palette'):
+    if getattr(fn, 'name', None) in ('lh_chart_colors','lh_palette'):
         exec(textwrap.dedent(_lh_ast.get_source_segment(code,fn)),namespace)
 def luminance(rgb):
     c=[int(rgb[i:i+2],16)/255 for i in (1,3,5)]

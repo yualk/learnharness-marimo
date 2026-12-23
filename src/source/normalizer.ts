@@ -78,7 +78,7 @@ const helpers = {
         return graph`,
 };
 
-// A cell-private closure shared by generated helpers, not a dependency on an author's lh_palette override.
+// Generated color function must be public: marimo live kernels isolate underscore-prefixed cell globals.
 const colors = `    def _lh_colors(dark):
         row = ("#141414 #222428 #E8EAED #B4BAC4 #929BA5 #56B4E9 #E69F00 #71D7B6 #C5A8F1 #FB7185" if dark else
                "#FCFCFA #F1F2F3 #18181B #52525B #626A73 #03669A #9A4500 #006B58 #69479A #A83155")
@@ -263,10 +263,19 @@ def _lh_expand(code, notices):
         inject = [n for n in _lh_defs if n in used - defined]
         if inject:
             args = "lh_dark" if themed and "lh_dark" in defined else ""
-            exported = "(" + inject[0] + ",)" if len(inject) == 1 else ", ".join(inject)
-            block = "\n\n\n@app.cell\ndef _(" + args + "):\n" + "\n\n".join(_lh_defs[n] for n in inject)
+            defs = [_lh_defs[n] for n in inject]
             if themed:
-                block += "\n\n" + ${JSON.stringify(colors)}
+                # Do not overwrite a notebook symbol; even a nested author function can reference it.
+                from unicodedata import normalize
+                taken = {normalize("NFKC", t.string) for t in (toks or _lh_tok.generate_tokens(_lh_io.StringIO(code).readline)) if t.type == _lh_tok.NAME}
+                key, i = "lh_chart_colors", 0
+                while key in taken:
+                    i += 1
+                    key = "lh_chart_colors" + str(i)
+                defs = [s.replace("_lh_colors", key) for s in [*defs, ${JSON.stringify(colors)}]]
+                inject.append(key)
+            exported = "(" + inject[0] + ",)" if len(inject) == 1 else ", ".join(inject)
+            block = "\n\n\n@app.cell\ndef _(" + args + "):\n" + "\n\n".join(defs)
             block += "\n\n    return " + exported + "\n"
             at = anchor if not apps else offsets[apps[0].end_lineno - 1] + len(lines[apps[0].end_lineno - 1])
             edits.append((at, block))
