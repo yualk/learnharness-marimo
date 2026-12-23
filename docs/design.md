@@ -12,7 +12,7 @@ Browser Python runtimes such as Pyodide avoid a local Python process. However, d
 
 Marimo Visualizer takes the local desktop path instead:
 
-- A single local ASGI server runs from an isolated virtual environment inside the plugin data directory.
+- After explicit local trust, one ASGI server runs from a dedicated virtual environment. It does not isolate local files, networking or subprocesses.
 - Every chat visualizer mounts as a route on that shared server, so multiple cards in one chat do not spawn separate Python servers.
 - Agents write short declarative Python cells backed by `numpy`, `scipy`, `scikit-learn`, `plotly`, `altair`, `matplotlib`, `networkx`, and `wigglystuff`.
 
@@ -29,7 +29,7 @@ Both paths pin `marimo==0.25.2` so the embedded linter matches the installed mar
 
 Most visualizers repeat the same setup: detect dark mode, pick readable colors, style transparent Plotly charts, and isolate Matplotlib figures from global `pyplot` state.
 
-Shipping a private Python module would break any `.py` file you download and open outside LearnHarness. Instead, `src/helpers.ts` normalizes notebooks when saving:
+Shipping a private Python module would break any `.py` file you download and open outside LearnHarness. Instead, the backend sends raw source to a Python normalization endpoint. Its stdlib-only parser, embedded from `src/source/normalizer.ts`, does not execute the submitted source:
 
 1. It strips outer Markdown fences and leading BOM bytes.
 2. It adds missing `import marimo`, `app = marimo.App(...)`, and `app.run()` wrappers automatically.
@@ -41,7 +41,7 @@ The result stays short during model generation and runs directly in standalone `
 
 Every call to `marimo_visualize` or `marimo_update_visualizer` validates the notebook before LearnHarness shows the card. Validation checks Python syntax, marimo graph rules, and real cell execution.
 
-Cold Python validation takes `1.3` to `1.4` seconds on Plotly notebooks because package imports dominate startup. To cut that wait without sharing state across runs, the host keeps one warm disposable worker pre-imported for the detected library profile. Each validation consumes that worker and spawns a fresh replacement in the background. Warm Plotly validation drops to `132` to `158 ms`, and every check still runs in an isolated process.
+The original Windows measurement of cold Python validation was `1.3` to `1.4` seconds on Plotly notebooks because package imports dominate startup. To cut that wait without sharing state across runs, the host keeps one warm disposable worker pre-imported for the detected library profile. Each validation consumes that worker and spawns a fresh replacement in the background. That baseline measured warm Plotly validation at `132` to `158 ms`, and every check still runs in an isolated process.
 
 ## Browser caching, theme sync, and resize recovery
 

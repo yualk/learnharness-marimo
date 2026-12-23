@@ -1,4 +1,4 @@
-import type { PluginToolRenderer, PluginToolRenderProps } from "learnharness-plugin-api";
+import type { PluginToolRenderer, PluginToolRenderProps, PluginUi } from "learnharness-plugin-api";
 import { isMarimoToolDetails, type VisualizerRecord } from "./contract.ts";
 import { button, element, mountMarimoFrame, primeBrowserAssets } from "./ui-frame.ts";
 import { message, type PluginStore } from "./ui-state.ts";
@@ -41,26 +41,65 @@ function iconButton(parent: HTMLElement, icon: keyof typeof paths, label: string
   return node;
 }
 
-type Notebook = Pick<VisualizerRecord, "id" | "revision" | "title" | "routeSlug">;
+type Notebook = Pick<VisualizerRecord, "id" | "revision" | "title" | "routeSlug" | "file">;
+type HighlightUi = Pick<PluginUi, "highlightCode">;
+
+// Decoration is optional. Copy and export always use the original string, not this DOM.
+async function decorateSource(pre: HTMLElement, text: string, ui: HighlightUi, signal: AbortSignal) {
+  if (!text || text.length > 32_768) return;
+  try {
+    const result = await ui.highlightCode({ text, language: "python" }, { signal });
+    if (signal.aborted || result.status !== "highlighted" || !result.ranges.length || result.ranges.length > 2048) return;
+    const doc = pre.ownerDocument;
+    const fragment = doc.createDocumentFragment();
+    let last = 0;
+    for (const { from, to, light, dark } of result.ranges) {
+      if (!Number.isInteger(from) || !Number.isInteger(to) || from < last || from >= to || to > text.length) return;
+      if (last !== from) fragment.append(text.slice(last, from));
+      const span = doc.createElement("span");
+      span.textContent = text.slice(from, to);
+      // The CSS color property accepts colors only. Omit unsupported syntax in older hosts.
+      span.style.color = `light-dark(${light || "currentColor"}, ${dark || "currentColor"})`;
+      fragment.append(span);
+      last = to;
+    }
+    if (last < text.length) fragment.append(text.slice(last));
+    const selection = doc.getSelection?.();
+    if (!selection || selection.isCollapsed || !selection.containsNode(pre, true)) pre.replaceChildren(fragment);
+  } catch { /* Native highlighter unavailable: keep the already visible source. */ }
+}
 
 let drawerId = 0;
 
-function mountNotebook(body: HTMLElement, bar: HTMLElement, store: PluginStore, signal: AbortSignal, record: Notebook) {
+function mountNotebook(body: HTMLElement, bar: HTMLElement, store: PluginStore, signal: AbortSignal, record: Notebook, ui?: HighlightUi) {
   const controls = element(bar, "div", "controls");
   const feedback = element(body, "div", "error");
   feedback.setAttribute("role", "status");
   const drawer = element(body, "section", "drawer");
   drawer.id = `lh-marimo-source-${++drawerId}`;
   drawer.hidden = true;
+  drawer.setAttribute("aria-label", "Python source");
   const header = element(drawer, "header", "source-bar");
   element(header, "strong", "caption", "Python source");
   const code = element(drawer, "pre", "source");
+  code.tabIndex = 0;
+  code.setAttribute("aria-label", "Notebook source code");
+  let raw: string | undefined;
   let read: AbortController | undefined;
+  async function readRevision(request: AbortSignal) {
+    const result = await store.getSource(record.id, request, record.revision);
+    if (result.id !== record.id || result.revision !== record.revision || result.file !== record.file ||
+        result.routeSlug !== record.routeSlug || typeof result.code !== "string") {
+      throw new Error("The returned source does not match this notebook revision.");
+    }
+    return result;
+  }
   let reset: ReturnType<typeof setTimeout> | undefined;
   const copy = button(header, "Copy", signal, async () => {
     const current = read;
+    if (raw === undefined) return;
     let label = "Copied";
-    try { await body.ownerDocument.defaultView!.navigator.clipboard.writeText(code.textContent ?? ""); }
+    try { await body.ownerDocument.defaultView!.navigator.clipboard.writeText(raw); }
     catch { label = "Copy failed"; }
     if (signal.aborted || current !== read) return;
     copy.textContent = label;
@@ -71,9 +110,11 @@ function mountNotebook(body: HTMLElement, bar: HTMLElement, store: PluginStore, 
   function closeSource() {
     read?.abort();
     read = undefined;
+    raw = undefined;
     clearTimeout(reset);
     copy.textContent = "Copy";
     drawer.hidden = true;
+    code.setAttribute("aria-busy", "false");
     code.textContent = "";
     source.setAttribute("aria-expanded", "false");
   }
@@ -83,18 +124,24 @@ function mountNotebook(body: HTMLElement, bar: HTMLElement, store: PluginStore, 
     drawer.hidden = false;
     source.setAttribute("aria-expanded", "true");
     copy.disabled = true;
+    code.setAttribute("aria-busy", "true");
     code.textContent = "Loading Python source…";
+    code.focus();
     read = new AbortController();
     const request = AbortSignal.any([signal, read.signal]);
     try {
-      const result = await store.getSource(record.id, request);
+      const result = await readRevision(request);
       if (request.aborted) return;
-      code.textContent = result.code;
+      code.textContent = raw = result.code;
       copy.disabled = false;
+      if (ui) void decorateSource(code, raw, ui, request);
     } catch (error) {
       if (!request.aborted) code.textContent = message(error);
-    }
+    } finally { if (!request.aborted) code.setAttribute("aria-busy", "false"); }
   });
+  drawer.addEventListener("keydown", event => {
+    if (event.key === "Escape") { event.preventDefault(); closeSource(); source.focus(); }
+  }, { signal });
   source.setAttribute("aria-controls", drawer.id);
   source.setAttribute("aria-expanded", "false");
   element(source, "span", "source-label", "Source");
@@ -107,7 +154,7 @@ function mountNotebook(body: HTMLElement, bar: HTMLElement, store: PluginStore, 
     download.disabled = true;
     feedback.textContent = "";
     try {
-      const result = await store.getSource(record.id, signal);
+      const result = await readRevision(signal);
       if (signal.aborted) return;
       const link = body.ownerDocument.createElement("a");
       link.href = URL.createObjectURL(new Blob([result.code], { type: "text/x-python;charset=utf-8" }));
@@ -121,7 +168,7 @@ function mountNotebook(body: HTMLElement, bar: HTMLElement, store: PluginStore, 
   signal.addEventListener("abort", () => { closeSource(); controls.remove(); feedback.remove(); drawer.remove(); }, { once: true });
 }
 
-export function toolRenderer(toolName: string, store: PluginStore): PluginToolRenderer {
+export function toolRenderer(toolName: string, store: PluginStore, ui?: HighlightUi): PluginToolRenderer {
   return { toolName, mount(container, tool) {
     if (tool.signal.aborted) return;
     const root = element(container, "section", "card");
@@ -139,9 +186,9 @@ export function toolRenderer(toolName: string, store: PluginStore): PluginToolRe
       status.setAttribute("role", "status");
       if (busy) element(status, "div", "shimmer");
       if (tool.state === "input-streaming") {
-        store.subscribe(tool.signal, ({ runtime }) => {
+        store.subscribe(tool.signal, ({ runtime, settings, loaded }) => {
           dot.dataset.phase = runtime.phase;
-          if (runtime.phase === "ready" && runtime.baseUrl) primeBrowserAssets(root.ownerDocument, runtime.baseUrl);
+          if (loaded && settings.trustLocalPython && runtime.phase === "ready" && runtime.baseUrl) primeBrowserAssets(root.ownerDocument, runtime.baseUrl);
         });
       }
     } else {
@@ -163,7 +210,7 @@ export function toolRenderer(toolName: string, store: PluginStore): PluginToolRe
           revision = undefined;
         } else if (revision !== record.revision) {
           active?.abort(); active = new AbortController(); revision = record.revision;
-          mountNotebook(root, bar, store, AbortSignal.any([tool.signal, active.signal]), record);
+          mountNotebook(root, bar, store, AbortSignal.any([tool.signal, active.signal]), record, ui);
         }
       });
     }

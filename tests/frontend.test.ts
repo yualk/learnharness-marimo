@@ -260,12 +260,12 @@ test("parent theme changes update the iframe's neutral surface, ink and border v
 
 function bridge() {
   const activation = new AbortController();
-  const requests: { op: string; resolve(value: unknown): void; reject(error: Error): void }[] = [];
+  const requests: { op: string; input: unknown; resolve(value: unknown): void; reject(error: Error): void }[] = [];
   let notify: ((event: PluginNotification) => void) | undefined;
   let resync: (() => void) | undefined;
   const ctx: Pick<PluginFrontendContext, "call" | "signal" | "onNotification" | "onResync"> = {
     signal: activation.signal,
-    call<T>(op: string) { return new Promise<T>((resolve, reject) => requests.push({ op, resolve: value => resolve(value as T), reject })); },
+    call<T>(op: string, input?: unknown) { return new Promise<T>((resolve, reject) => requests.push({ op, input, resolve: value => resolve(value as T), reject })); },
     onNotification(listener) { notify = listener; return () => { notify = undefined; }; },
     onResync(listener) { resync = listener; return () => { resync = undefined; }; },
   };
@@ -276,7 +276,8 @@ function bridge() {
 }
 
 // Drive the real card subscription and bridge without running a browser or a Python process.
-async function mountedCard(lazy = false, visualizers: VisualizerRecord[] = [first], state = "output-available") {
+async function mountedCard(lazy = false, visualizers: VisualizerRecord[] = [first], state = "output-available",
+  trustLocalPython = true, ui?: Parameters<typeof toolRenderer>[2]) {
   const api = bridge();
   const host = { dark: false, color: "#fff", width: 720 };
   let resize: (() => void) | undefined;
@@ -285,7 +286,12 @@ async function mountedCard(lazy = false, visualizers: VisualizerRecord[] = [firs
   let intersect!: (entries: { isIntersecting: boolean }[]) => void;
   let disconnected = false;
   let animation: (() => void) | undefined;
+  const traces = new Map<string, { start: number; end: number; detail: { id: number } }>();
+  let copied = "";
   const win = Object.assign(new EventTarget(), {
+    performance: { now: () => 42, clearMeasures: (name: string) => traces.delete(name),
+      measure: (name: string, detail: { start: number; end: number; detail: { id: number } }) => traces.set(name, detail) },
+    navigator: { clipboard: { async writeText(text: string) { copied = text; } } },
     requestAnimationFrame(callback: () => void) { animation = callback; return 1; },
     cancelAnimationFrame() { animation = undefined; },
     IntersectionObserver: lazy ? class {
@@ -315,7 +321,7 @@ async function mountedCard(lazy = false, visualizers: VisualizerRecord[] = [firs
   const messages: { type: string; bg?: string; origin: string }[] = [];
   class NodeElement extends EventTarget {
     ownerDocument = doc;
-    dataset = {};
+    dataset: Record<string, string> = {};
     style = {};
     classList = new Set<string>();
     className = "";
@@ -329,8 +335,21 @@ async function mountedCard(lazy = false, visualizers: VisualizerRecord[] = [firs
     offsetHeight = 20;
     attributes = new Map<string, string>();
     value = "";
+    focused = false;
+    clicked = false;
+    download = "";
+    disabled = false;
+    referrerPolicy = "";
+    focus() { this.focused = true; }
+    click() { this.clicked = true; }
     children: NodeElement[] = [];
-    append(node: NodeElement) {
+    replaceChildren(node: NodeElement) {
+      this.children = [node];
+      this.textContent = node.textContent;
+    }
+    append(node: NodeElement | string) {
+      if (typeof node === "string") { this.textContent += node; return; }
+      this.textContent += node.textContent;
       this.children.push(node);
       if (node.src) frames.push(node);
     }
@@ -348,6 +367,7 @@ async function mountedCard(lazy = false, visualizers: VisualizerRecord[] = [firs
     body: { append(node: NodeElement) { warmups.push(node); } },
     defaultView: win,
     documentElement: { classList: { contains: () => host.dark } },
+    createDocumentFragment(): NodeElement { return new NodeElement(); },
     createElement(): NodeElement {
       const node = new NodeElement();
       nodes.push(node);
@@ -355,13 +375,13 @@ async function mountedCard(lazy = false, visualizers: VisualizerRecord[] = [firs
     },
   };
   const runtime = { ...initialState().runtime, phase: "ready", port: 9000, baseUrl: "http://127.0.0.1:9000" };
-  api.requests[0]!.resolve({ ...initialState(), runtime: lazy ? initialState().runtime : runtime, visualizers });
+  api.requests[0]!.resolve({ ...initialState(), settings: { ...DEFAULT_SETTINGS, trustLocalPython }, runtime: lazy ? initialState().runtime : runtime, visualizers });
   await Promise.resolve();
-  const renderer = toolRenderer("visualize", api.store);
+  const renderer = toolRenderer("visualize", api.store, ui);
   renderer.mount(new NodeElement() as unknown as HTMLElement, {
     signal: api.activation.signal, state, output: { ...first, visualizerId: first.id },
   } as Parameters<typeof renderer.mount>[1]);
-  return { ...api, host, changed, frames, timers, messages, nodes, runtime, doc: doc as unknown as Document, warmups,
+  return { ...api, traces, copied: () => copied, host, changed, frames, timers, messages, nodes, runtime, doc: doc as unknown as Document, warmups,
     resize: () => resize?.(),
     visible: (isIntersecting: boolean) => { if (!disconnected) intersect([{ isIntersecting }]); },
     paint: () => animation?.(),
@@ -443,7 +463,7 @@ test("same-theme changes update live tokens once; only an effective theme flip r
   assert.equal(frame.removed, true);
   assert.equal(new URL(card.frames[1]!.src).searchParams.get("theme"), "dark");
   const setMode = (themeMode: string, revision: number) => card.emit({
-    topic: TOPICS.settingsChanged, data: { ...DEFAULT_SETTINGS, themeMode, revision },
+    topic: TOPICS.settingsChanged, data: { ...DEFAULT_SETTINGS, trustLocalPython: true, themeMode, revision },
   });
   setMode("dark", 10);
   card.host.dark = false;
@@ -674,4 +694,159 @@ test("simultaneously mounted notebooks share one startup; live status wins over 
   requests[1]!.resolve({ ...ready, port: 8000 });
   await firstStart;
   assert.equal(store.state.runtime.port, 9000);
+});
+
+const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+
+test("untrusted cards never prime, navigate or restart Python; source still works offline", async t => {
+  for (const state of ["input-streaming", "output-available"]) {
+    const card = await mountedCard(false, [first], state, false);
+    t.after(() => card.activation.abort());
+    card.nodes.find(node => node.title === "Reload")?.dispatchEvent(new Event("click"));
+    assert.equal(card.requests.length, 1);
+    assert.equal(card.frames.length, 0);
+    assert.equal(card.warmups.length, 0);
+    if (state === "output-available") {
+      card.nodes.find(node => node.title === "View Python Source")!.dispatchEvent(new Event("click"));
+      assert.deepEqual(card.requests[1]!.input, { id: first.id, expectedRevision: 1 });
+      card.requests[1]!.resolve({ ...first, code: "pass" });
+      await flush();
+      assert.equal(card.nodes.find(node => node.className === "lh-marimo-source")!.textContent, "pass");
+    }
+    const change = (value: boolean, revision: number) => card.emit({ topic: TOPICS.settingsChanged,
+      data: { ...DEFAULT_SETTINGS, revision, trustLocalPython: value } });
+    change(true, 2);
+    assert.equal(card.warmups.length, 1);
+    if (state === "output-available") {
+      assert.equal(card.frames.length, 1);
+      change(false, 3);
+      assert.equal(card.frames[0]!.removed, true);
+      assert.equal(card.nodes.find(n => n.className === "lh-marimo-frame")?.dataset.inactive, "true");
+    }
+  }
+});
+
+test("download and source refuse stale or mismatched results without exposing a different revision", async t => {
+  const card = await mountedCard();
+  t.after(() => card.activation.abort());
+  const source = card.nodes.find(node => node.title === "View Python Source")!;
+  const download = card.nodes.find(node => node.title === "Download .py")!;
+  source.dispatchEvent(new Event("click"));
+  download.dispatchEvent(new Event("click"));
+  for (const request of card.requests.slice(1)) {
+    assert.equal(request.op, RPC_OPS.getSource);
+    assert.deepEqual(request.input, { id: first.id, expectedRevision: 1 });
+  }
+  card.requests[1]!.resolve({ ...second, code: "other snapshot" });
+  card.requests[2]!.resolve({ ...first, file: "another-file.py", code: "other snapshot" });
+  await flush();
+  assert.match(card.nodes.find(node => node.className === "lh-marimo-source")!.textContent, /does not match/);
+  assert.match(card.nodes.find(node => node.className === "lh-marimo-error")!.textContent, /does not match/);
+  assert.equal(card.nodes.find(node => node.textContent === "Copy")!.disabled, true);
+  assert.equal(card.nodes.some(node => node.download || node.clicked), false);
+  download.dispatchEvent(new Event("click"));
+  card.requests[3]!.resolve({ ...first, code: "pass" });
+  await flush();
+  assert.ok(card.nodes.some(node => node.download === first.file && node.clicked));
+});
+
+test("native source colors are lazy, cancellable decoration, preserving UTF-16 offsets, raw copy and focus", async t => {
+  const text = "# 🌊\r\nprint('<&>')\n";
+  const calls: { signal: AbortSignal; resolve(result: { status: "highlighted";
+    ranges: { from: number; to: number; light: null; dark: string }[] }): void }[] = [];
+  const ui: NonNullable<Parameters<typeof toolRenderer>[2]> = {
+    highlightCode(props, opts) {
+      assert.deepEqual(props, { text, language: "python" });
+      return new Promise(resolve => calls.push({ signal: opts.signal, resolve }));
+    },
+  };
+  const card = await mountedCard(false, [first], "output-available", true, ui);
+  t.after(() => card.activation.abort());
+  const source = card.nodes.find(node => node.title === "View Python Source")!;
+  const pre = card.nodes.find(node => node.className === "lh-marimo-source")!;
+  const drawer = card.nodes.find(node => node.className === "lh-marimo-drawer")!;
+  const copy = card.nodes.find(node => node.textContent === "Copy")!;
+  const open = async (i: number) => {
+    source.dispatchEvent(new Event("click"));
+    card.requests[i]!.resolve({ ...first, code: text });
+    await flush();
+    assert.equal(pre.textContent, text);
+    assert.equal(pre.focused, true);
+    assert.equal(copy.disabled, false);
+  };
+  const escape = () => drawer.dispatchEvent(Object.assign(new Event("keydown"), { key: "Escape" }));
+  const range = { from: text.indexOf("print"), to: text.indexOf("("), light: null, dark: "#ddd" };
+  assert.equal(calls.length, 0);
+  await open(1);
+  escape();
+  assert.equal(source.focused, true);
+  assert.equal(calls[0]!.signal.aborted, true);
+  calls[0]!.resolve({ status: "highlighted", ranges: [range] });
+  await flush();
+  assert.equal(pre.textContent, "");
+  await open(2);
+  calls[1]!.resolve({ status: "highlighted", ranges: [range] });
+  await flush();
+  assert.equal(pre.textContent, text);
+  assert.ok(pre.children[0]!.children.some(child => child.textContent === "print"));
+  copy.dispatchEvent(new Event("click"));
+  await flush();
+  assert.equal(card.copied(), text);
+  escape();
+});
+
+test("best-effort decoration leaves original text when unavailable or over budget", async t => {
+  let hits = 0;
+  const card = await mountedCard(false, [first], "output-available", true,
+    { async highlightCode() { ++hits; throw new Error("unavailable"); } });
+  t.after(() => card.activation.abort());
+  const source = card.nodes.find(node => node.title === "View Python Source")!;
+  const pre = card.nodes.find(node => node.className === "lh-marimo-source")!;
+  for (const [i, text] of ["pass", "x".repeat(32_769)].entries()) {
+    source.dispatchEvent(new Event("click"));
+    card.requests[i + 1]!.resolve({ ...first, code: text });
+    await flush();
+    assert.equal(pre.textContent, text);
+    assert.equal(card.nodes.find(node => node.textContent === "Copy")!.disabled, false);
+    source.dispatchEvent(new Event("click"));
+  }
+  assert.equal(hits, 1);
+});
+
+test("bridge checks both sender and origin; sizes and diagnostics are bounded, repeated errors do not replace the first", async t => {
+  const card = await mountedCard();
+  t.after(() => card.activation.abort());
+  const child = card.frames[0]!;
+  assert.equal(child.referrerPolicy, "no-referrer");
+  const grip = card.nodes.find(node => node.className === "lh-marimo-grip")!;
+  const error = card.nodes.find(node => node.className === "lh-marimo-diagnostic")!;
+  const send = (data: unknown, source: unknown = child.contentWindow, origin = card.runtime.baseUrl) => {
+    card.doc.defaultView!.dispatchEvent(Object.assign(new Event("message"), { data, source, origin }));
+  };
+  const size = { type: "lh-marimo-resize", height: 900 };
+  send(size, { postMessage: () => {} });
+  send(size, child.contentWindow, "http://127.0.0.1:4321");
+  for (const h of [NaN, -1, Infinity, "300"]) send({ ...size, height: h });
+  assert.equal(grip.attributes.get("aria-valuenow"), "540");
+  send({ ...size, height: 1e100 });
+  assert.equal(grip.attributes.get("aria-valuenow"), "1200");
+  send({ type: "lh-marimo-error", message: "x".repeat(1600) });
+  send({ type: "lh-marimo-error", message: "second error" });
+  assert.equal(error.textContent, "x".repeat(1500));
+});
+
+test("diagnostic timings distinguish bridge/paint hints from a fallback reveal", async t => {
+  const card = await mountedCard();
+  t.after(() => card.activation.abort());
+  const child = card.frames[0]!;
+  child.send("lh-marimo-ready");
+  child.dispatchEvent(new Event("load"));
+  card.timers.get(1800)!();
+  child.send("lh-marimo-painted");
+  assert.deepEqual([...card.traces.keys()], [
+    "lh-marimo:navigation:bridge-ready", "lh-marimo:navigation:reveal-fallback", "lh-marimo:navigation:paint-hint",
+  ]);
+  const entries = [...card.traces.values()];
+  assert.ok(entries.every(entry => entry.detail.id === entries[0]!.detail.id &&
+    Object.keys(entry.detail).length === 1));
 });

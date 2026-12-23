@@ -7,6 +7,8 @@ import {
   type PluginSettings, type VisualizerRecord, type VisualizerWithSource,
 } from "./contract.ts";
 
+import { activation, writer, lease, liveLeases } from "./storage/claims.ts";
+
 type Draft = Pick<VisualizerWithSource, "title" | "summary" | "code" | "packages" | "sessionId">;
 
 function renameWithRetry(tmp: string, file: string) {
@@ -49,7 +51,7 @@ export class Store {
   private readonly indexFile: string;
   readonly notebooks: string;
 
-  constructor(dataDirectory: string) {
+  constructor(private readonly dataDirectory: string) {
     this.settingsFile = join(dataDirectory, "settings.json");
     this.indexFile = join(dataDirectory, "visualizers.json");
     this.notebooks = resolve(dataDirectory, "notebooks");
@@ -81,10 +83,12 @@ export class Store {
   }
 
   saveSettings(patch: unknown): PluginSettings {
-    const previous = this.loadSettings();
-    const next = { ...previous, ...parseSettingsPatch(patch), revision: previous.revision + 1 };
-    writeJson(this.settingsFile, next);
-    return next;
+    return writer(this.dataDirectory, () => {
+      const previous = this.loadSettings();
+      const next = { ...previous, ...parseSettingsPatch(patch), revision: previous.revision + 1 };
+      writeJson(this.settingsFile, next);
+      return next;
+    });
   }
 
   listVisualizers(): VisualizerRecord[] {
@@ -119,14 +123,71 @@ export class Store {
     return { ...item, code: fs.readFileSync(this.notebookPath(item.file), "utf8") };
   }
 
-  createVisualizer(draft: Draft) {
-    return this.persist(this.listVisualizers(), draft);
+  /** Never label old source with the current title, summary, or package metadata. */
+  readRevisionSource(id: string, revision: number) {
+    const item = this.getVisualizer(id);
+    if (!Number.isSafeInteger(revision) || revision < 1 || revision > item.revision)
+      throw new Error("Invalid or uncommitted notebook revision");
+    const routeSlug = `${item.slug}-${id}-v${revision}`, file = `${routeSlug}.py`;
+    try { return { id, revision, routeSlug, file, code: fs.readFileSync(this.notebookPath(file), "utf8") }; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error("Notebook revision is no longer available");
+      throw error;
+    }
   }
 
-  updateVisualizer(id: string, patch: Partial<Omit<Draft, "sessionId">> & { code: string }) {
-    const items = this.listVisualizers();
-    const old = this.getVisualizer(id, items);
-    return this.persist(items, { ...old, ...patch }, old);
+  acquireActivationLease(): () => void {
+    return writer(this.dataDirectory, () => activation(this.dataDirectory));
+  }
+
+  leaseRevision(id: string, revision: number): () => void {
+    return writer(this.dataDirectory, () => {
+      this.readRevisionSource(id, revision);
+      return lease(this.dataDirectory, id, revision);
+    });
+  }
+
+  private checkBase(current: VisualizerRecord, expected?: number) {
+    if (expected !== undefined && expected !== current.revision)
+      throw new Error(`Visualizer changed: expected revision ${expected}, found ${current.revision}. Read the latest revision and retry.`);
+  }
+
+  createVisualizer(draft: Draft) {
+    return writer(this.dataDirectory, () => this.persist(this.listVisualizers(), draft));
+  }
+
+  updateVisualizer(id: string, patch: Partial<Omit<Draft, "sessionId">> & { code: string }, expectedRevision?: number) {
+    return writer(this.dataDirectory, () => {
+      const items = this.listVisualizers(), old = this.getVisualizer(id, items);
+      this.checkBase(old, expectedRevision);
+      return this.persist(items, { ...old, ...patch }, old);
+    });
+  }
+
+  /** Maintenance only. The caller must stop every host and prevent new admissions before pruning. */
+  pruneRevisions(options: { keep: number; quiescent: boolean }) {
+    if (options.quiescent !== true) throw new Error("Stop notebook sessions before pruning revisions");
+    if (!Number.isSafeInteger(options.keep) || options.keep < 1) throw new Error("Keep at least one revision");
+    return writer(this.dataDirectory, () => {
+      const heads = new Map(this.listVisualizers().map(item => [item.id, item]));
+      const pinned = liveLeases(this.dataDirectory);
+      const result = { removed: 0, retained: 0, errors: 0 };
+      this.checkDirectory();
+      for (const file of fs.readdirSync(this.notebooks)) {
+        const m = /^(.+)-([a-f0-9]{16})-v([1-9]\d*)\.py$/.exec(file);
+        const head = m && heads.get(m[2]!);
+        if (!m || !head || head.slug !== m[1]) continue;
+        const rev = Number(m[3]);
+        if (!Number.isSafeInteger(rev)) continue;
+        if ((rev <= head.revision && rev > head.revision - options.keep) || pinned.has(`${head.id}:${rev}`)) {
+          result.retained++;
+          continue;
+        }
+        try { fs.unlinkSync(this.notebookPath(file)); result.removed++; }
+        catch { result.errors++; }
+      }
+      return result;
+    });
   }
 
   private persist(items: VisualizerRecord[], draft: Draft, old?: VisualizerRecord) {
@@ -152,20 +213,32 @@ export class Store {
     return record;
   }
 
-  deleteVisualizer(id: string) {
+  deleteVisualizer(id: string, expectedRevision?: number) {
+    return writer(this.dataDirectory, () => this.deleteUnlocked(id, expectedRevision));
+  }
+
+  private deleteUnlocked(id: string, expectedRevision?: number) {
     const items = this.listVisualizers();
     const item = this.getVisualizer(id, items);
+    this.checkBase(item, expectedRevision);
+    if ([...liveLeases(this.dataDirectory)].some(key => key.startsWith(id + ":")))
+      throw new Error("Notebook has active revision leases; try again after the sessions close");
     this.checkDirectory();
     const prefix = `${item.slug}-${id}-v`;
     const paths = fs.readdirSync(this.notebooks)
       .filter(file => file.startsWith(prefix) && /^[1-9]\d*\.py$/.test(file.slice(prefix.length)))
       .map(file => this.notebookPath(file));
     writeJson(this.indexFile, { version: VISUALIZER_STORE_VERSION, items: items.filter(record => record !== item) });
+    let errors = 0;
     for (const file of paths) {
       try { fs.unlinkSync(file); }
       catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn("Could not remove notebook revision", file, error);
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          errors++;
+          console.warn("Could not remove notebook revision", file, error);
+        }
       }
     }
+    return { errors };
   }
 }

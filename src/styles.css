@@ -105,6 +105,9 @@
 }
 .lh-marimo-stage, .lh-marimo-info { flex: 1; min-width: 0; }
 .lh-marimo-frame { flex: none; }
+.lh-marimo-frame[data-inactive="true"] { height: auto !important; }
+.lh-marimo-frame[data-inactive="true"] :is(.lh-marimo-skeleton, .lh-marimo-grip) { display: none; }
+.lh-marimo-frame[data-inactive="true"] .lh-marimo-status { position: static; padding: .875rem; }
 .lh-marimo-stage { position: relative; min-height: 0; background: var(--card); }
 .lh-marimo-stage iframe {
   display: block; width: 100%; height: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;

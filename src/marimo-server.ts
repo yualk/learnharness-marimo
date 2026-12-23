@@ -9,6 +9,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { DEFAULT_ML_PACKAGES, DEFAULT_SETTINGS, MAX_CODE_BYTES, normalizePackageList,
   type PluginSettings, type RuntimeStatus, type ValidationResult } from "./contract.ts";
 
+import { HOST_POLICY_PY } from "./runtime/host-policy.ts";
+import { NORMALIZER_PY } from "./source/normalizer.ts";
+import { childEnvironment, envPython, readEnvPointer, writeEnvPointer, type EnvPointer } from "./runtime/environment.ts";
+
 const sensitive = /API_KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH|^AWS_|^OPENAI_|^ANTHROPIC_|^GEMINI_|^GH_|^GITHUB_|^AZURE_/i;
 
 function canonicalPackage(name: string) {
@@ -29,6 +33,10 @@ from starlette.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 SECRET = os.environ.pop('LH_MARIMO_SECRET')
+CAP_PATH = '/r/' + os.environ.pop('LH_MARIMO_CAPABILITY')
+MAX_SOURCE_BYTES = ${MAX_CODE_BYTES}
+${HOST_POLICY_PY}
+${NORMALIZER_PY}
 SENSITIVE = re.compile(r'${sensitive.source}', re.I)
 
 # Defer eviction of virtual .js/.css widget bundles briefly so in-flight browser
@@ -552,7 +560,9 @@ def spawn_validator(args, cwd, log, warm=False):
         stdout=subprocess.PIPE if warm else log, stderr=log, start_new_session=os.name != 'nt')
 
 def kill_validator(proc):
-    if proc.poll() is not None:
+    # A completed POSIX group leader can leave ordinary descendants holding
+    # resource pipes. Clean up this owned process group on successful exit too.
+    if os.name == 'nt' and proc.poll() is not None:
         return
     try:
         if os.name == 'nt':
@@ -560,8 +570,11 @@ def kill_validator(proc):
                 timeout=2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else:
             os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
     except (OSError, subprocess.SubprocessError):
-        proc.kill()
+        if proc.poll() is None:
+            proc.kill()
     proc.wait(timeout=2)
 
 class _WarmValidator:
@@ -584,8 +597,10 @@ class _WarmValidator:
             prepared = False
             try:
                 tmp = stack.enter_context(tempfile.TemporaryDirectory())
-                log = stack.enter_context(tempfile.TemporaryFile())
+                log = _LogTail()
+                stack.callback(log.writer.close)
                 proc = stack.enter_context(spawn_validator(['-c', _WORKER, profile], tmp, log, warm=True))
+                log.writer.close()
                 stack.callback(kill_validator, proc)
                 with self.lock:
                     if self.closed:
@@ -626,8 +641,10 @@ class _WarmValidator:
                 proc, log, resources = worker
                 stack.enter_context(resources)
             else:
-                log = stack.enter_context(tempfile.TemporaryFile())
+                log = _LogTail()
+                stack.callback(log.writer.close)
                 proc = stack.enter_context(spawn_validator([str(path)], path.parent, log))
+                log.writer.close()
                 stack.callback(kill_validator, proc)
             self.active.add(proc)
             stack.callback(self.release, proc)
@@ -695,11 +712,12 @@ def validation_profile(tree):
                 return root
     return 'base'
 
-def dry_run(code, timeout, profile):
+def dry_run(code, timeout, profile, lease):
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         path = Path(tmp) / 'visualizer.py'
         path.write_bytes(code.encode('utf-8'))
         proc, log, warm = VALIDATOR.checkout(stack, path)
+        lease.bind(proc)
         VALIDATOR.warm_async(profile)
         if warm:
             proc.stdin.write(json.dumps(dict(path=str(path), cwd=tmp)).encode() + b'\n')
@@ -710,28 +728,42 @@ def dry_run(code, timeout, profile):
             kill_validator(proc)
             return f'Notebook validation timed out after {timeout:g} seconds'
         if proc.returncode:
-            log.seek(max(0, log.seek(0, os.SEEK_END) - 6000))
-            return log.read().decode('utf-8', 'replace')[-1500:] or f'Python exited {proc.returncode}'
+            return log.finish() or f'Python exited {proc.returncode}'
 
-async def validate(request):
+async def source_request(request):
     if not hmac.compare_digest(request.headers.get('x-lh-secret', '').encode(), SECRET.encode()):
-        return JSONResponse({'ok': False}, status_code=403)
+        return JSONResponse({'ok':False},status_code=403)
+    if not ADMISSION.acquire(blocking=False):
+        return JSONResponse({'error':'Validation busy; retry shortly'},status_code=429,headers={'Retry-After':'1'})
+    try:
+        data = await limited_json(request)
+        if request.url.path.endswith('/normalize'):
+            code, notices = normalize_source(data['code'])
+            if len(code.encode()) > MAX_SOURCE_BYTES:
+                raise HTTPException(413, 'Normalized notebook too large')
+            return JSONResponse(dict(code=code, normalized=notices))
+        return await validate(request,data)
+    except HTTPException as exc:
+        return JSONResponse({'error':str(exc.detail)}, status_code=exc.status_code)
+    except (ValueError, TypeError, SyntaxError, RecursionError) as exc:
+        return JSONResponse({'error':str(exc)[:1500]},status_code=400)
+    finally:
+        ADMISSION.release()
+
+async def validate(request,data):
     start = time.perf_counter()
     warnings = []
     def reply(**kwargs):
         return JSONResponse(dict(**kwargs, warnings=warnings, durationMs=round((time.perf_counter()-start)*1000)))
     stage = 'syntax'
     try:
-        data = await request.json()
         code = data['code'].removeprefix('\ufeff')
         if len(code.encode()) > ${MAX_CODE_BYTES}:
             raise ValueError('Notebook too large')
         tree = ast.parse(code)
         stage = 'marimo'
         notebook = parse_notebook(code)
-        if not notebook or not notebook.valid or not notebook.cells or not any(
-            isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == 'app' and
-            isinstance(n.value, ast.Call) and ast.unparse(n.value.func) == 'marimo.App' for n in tree.body):
+        if not notebook or not notebook.valid or not notebook.cells or not _lh_apps(tree):
             raise ValueError('Expected import marimo, app = marimo.App(...) and @app.cell functions')
         engine = Linter()._rule_engine_for_file('visualizer.py')
         diagnostics = await engine.check_notebook(notebook, code)
@@ -742,12 +774,12 @@ async def validate(request):
         if errors:
             raise ValueError('; '.join(errors))
         # A missing run guard would let Python silently skip every cell.
-        if not any(isinstance(n, ast.If) and ast.unparse(n.test) == "__name__ == '__main__'" and
-                   any(ast.unparse(s) == 'app.run()' for s in n.body) for n in tree.body):
+        if not any(_lh_guard(n) or (isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)
+                   and _lh_attr(n.value.func, 'app', 'run')) for n in tree.body):
             code += '\napp.run()\n'
         stage = 'runtime'
         timeout = min(12, max(0.1, float(data.get('timeoutSeconds', 12))))
-        error = await asyncio.to_thread(dry_run, code, timeout, validation_profile(tree))
+        error = await run_connected(request, code, timeout, validation_profile(tree))
         if error:
             return reply(ok=False, stage=stage, error=error)
         return reply(ok=True)
@@ -764,13 +796,17 @@ class SharedStatic(StaticFiles):
 notebooks_dir = str(Path(__file__).parent / 'notebooks')
 notebooks = marimo.create_asgi_app(quiet=True, include_code=sys.argv[2]=='true', session_ttl=int(sys.argv[3]),
     show_tracebacks=True, html_head=BRIDGE_HTML, asset_url=asset_root).with_dynamic_directory(path='/nb', directory=notebooks_dir).build()
-app = Starlette(routes=[
+private = Starlette(routes=[
     Route('/lh-api/health', health),
-    Route('/lh-api/validate', validate, methods=['POST']),
+    Route('/lh-api/validate', source_request, methods=['POST']),
+    Route('/lh-api/normalize', source_request, methods=['POST']),
     Route('/lh-api/warmup', warmup),
     Mount(asset_root, app=SharedStatic(directory=static_dir)),
     Mount('/', app=notebooks),
 ])
+# No bare-origin fallback: browser capability guards every notebook HTTP/WS endpoint.
+app = Starlette(routes=[Mount(CAP_PATH,app=private), Mount(asset_root,app=SharedStatic(directory=static_dir))])
+app.add_middleware(LocalPerimeter, origin='http://127.0.0.1:'+sys.argv[1])
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1'])
 if __name__ == '__main__':
     uvicorn.run(app, host='127.0.0.1', port=int(sys.argv[1]), log_level='warning', access_log=False)
@@ -789,7 +825,7 @@ export interface InstallerProbeOptions {
 }
 
 function defaultProbe(executable: string, args: string[]) {
-  const result = spawnSync(executable, args, { windowsHide: true, stdio: "ignore", timeout: 4000 });
+  const result = spawnSync(executable, args, { env: childEnvironment(process.env, true), windowsHide: true, stdio: "ignore", timeout: 4000 });
   return !result.error && result.status === 0;
 }
 
@@ -848,8 +884,10 @@ function killTree(child: ChildProcess, force: boolean) {
 }
 
 export class MarimoRuntime {
-  private readonly python: string;
-  private readonly marker: string;
+  private env: EnvPointer;
+  private suspended = false;
+  private get python() { return envPython(this.directory, this.env.active); }
+  private get marker() { return join(this.directory, this.env.active, ".lh-marimo-0.25.2-v2"); }
   private readonly secret = randomBytes(32).toString("hex");
   private server?: ChildProcess;
   private lastVerified = 0;
@@ -866,8 +904,7 @@ export class MarimoRuntime {
 
   constructor(private readonly directory: string, private readonly onStatusChange?: (status: RuntimeStatus) => void,
     private settings: PluginSettings = DEFAULT_SETTINGS, private readonly installerOptions: InstallerProbeOptions = {}) {
-    this.python = join(directory, ".venv", windows ? "Scripts/python.exe" : "bin/python");
-    this.marker = join(directory, ".venv", ".lh-marimo-0.25.2-v2");
+    this.env = readEnvPointer(directory);
     const venvReady = fs.existsSync(this.python) && fs.existsSync(this.marker);
     let packageManager: "uv" | "pip" | null = null;
     if (venvReady) {
@@ -879,11 +916,12 @@ export class MarimoRuntime {
       }
     }
     this.state = { phase: "idle", port: null, baseUrl: null, venvReady, packageManager,
-      marimoVersion: null, installedPackages: [], progressMessage: null, error: null };
+      marimoVersion: null, installedPackages: [], ...(this.env.pending ? { pendingPackages: this.env.packages } : {}), progressMessage: null, error: null };
     process.once("exit", this.onExit);
   }
 
   get status() { return this.state; }
+  get stopped() { return !this.server && !this.installer && this.state.phase === "idle"; }
 
   private publish(patch: Partial<RuntimeStatus>) {
     this.state = { ...this.state, ...patch };
@@ -893,6 +931,7 @@ export class MarimoRuntime {
 
   private checkAlive() {
     if (this.disposed) throw new Error("Marimo runtime disposed");
+    if (this.suspended) throw new Error("Trusted local Python is disabled");
   }
 
   private enqueue(action: () => Promise<RuntimeStatus>, signal?: AbortSignal) {
@@ -902,7 +941,7 @@ export class MarimoRuntime {
       return action();
     });
     this.queue = result.then(() => {}, error => {
-      if (this.disposed || this.state.phase === "ready") return;
+      if (this.disposed || this.suspended || this.state.phase === "ready") return;
       if (signal?.aborted) {
         if (this.state.phase === "bootstrapping") this.publish({ phase: "idle", progressMessage: null });
         return;
@@ -916,7 +955,7 @@ export class MarimoRuntime {
     this.checkAlive();
     signal?.throwIfAborted();
     const child = this.installer = spawn(executable, args, { cwd: this.directory, windowsHide: true,
-      detached: !windows, stdio: ["ignore", "pipe", "pipe"] });
+      detached: !windows, env: childEnvironment(process.env, true), stdio: ["ignore", "pipe", "pipe"] });
     const abort = () => killTree(child, true);
     signal?.addEventListener("abort", abort, { once: true });
     let tail = "";
@@ -941,20 +980,20 @@ export class MarimoRuntime {
     }
   }
 
-  private async installWithPipOrUv(packages: string[], signal?: AbortSignal, resolved?: PythonInstaller) {
+  private async installWithPipOrUv(packages: string[], signal?: AbortSignal, resolved?: PythonInstaller, python = this.python) {
     const installer = resolved ?? resolvePythonInstaller(this.installerOptions);
     if (installer?.kind === "uv") {
       this.publish({ packageManager: "uv" });
-      await this.runCommand(installer.executable, ["pip", "install", "--python", this.python, ...packages], "uv pip", signal);
+      await this.runCommand(installer.executable, ["pip", "install", "--python", python, ...packages], "uv pip", signal);
       return "uv" as const;
     }
     this.publish({ packageManager: "pip" });
-    if (!defaultProbe(this.python, ["-m", "pip", "--version"])) {
+    if (!defaultProbe(python, ["-m", "pip", "--version"])) {
       this.publish({ progressMessage: "Bootstrapping pip inside virtual environment…" });
-      await this.runCommand(this.python, ["-m", "ensurepip", "--upgrade"], "python -m ensurepip", signal);
+      await this.runCommand(python, ["-m", "ensurepip", "--upgrade"], "python -m ensurepip", signal);
     }
     await this.runCommand(
-      this.python,
+      python,
       ["-m", "pip", "install", "--disable-pip-version-check", "--no-input", ...packages],
       "pip install",
       signal,
@@ -976,10 +1015,10 @@ export class MarimoRuntime {
     });
     if (!fs.existsSync(this.python)) {
       if (installer.kind === "uv") {
-        try { await this.runCommand(installer.executable, ["venv", "--python", "3.13", ".venv"], "uv venv", signal); }
-        catch { await this.runCommand(installer.executable, ["venv", ".venv"], "uv venv", signal); }
+        try { await this.runCommand(installer.executable, ["venv", "--python", "3.13", this.env.active], "uv venv", signal); }
+        catch { await this.runCommand(installer.executable, ["venv", this.env.active], "uv venv", signal); }
       } else {
-        await this.runCommand(installer.executable, [...installer.prefixArgs, "-m", "venv", ".venv"], "python -m venv", signal);
+        await this.runCommand(installer.executable, [...installer.prefixArgs, "-m", "venv", this.env.active], "python -m venv", signal);
       }
     }
     // The embedded linter uses marimo's version-specific internal API.
@@ -997,27 +1036,68 @@ export class MarimoRuntime {
     const names = new Set(normalizePackageList(packages).map(canonicalPackage));
     if (!names.size) throw new Error("Specify at least one Python package");
     return this.enqueue(async () => {
-      if (!this.state.venvReady) {
-        await this.bootstrap([...names], signal);
-      } else {
-        if (this.state.phase !== "ready") await this.start();
-        signal?.throwIfAborted();
-        for (const installed of this.state.installedPackages) names.delete(canonicalPackage(installed));
-        if (!names.size) return this.state;
-        this.publish({ progressMessage: `Installing ${[...names].join(", ")}…` });
-        try {
-          await this.installWithPipOrUv(["marimo==0.25.2", ...names], signal);
-        } finally {
-          if (this.state.progressMessage !== null) this.publish({ progressMessage: null });
-        }
+      if (!this.state.venvReady) await this.bootstrap([], signal);
+      if (this.state.phase !== "ready") await this.start();
+      signal?.throwIfAborted();
+      for (const installed of this.state.installedPackages) names.delete(canonicalPackage(installed));
+      if (!names.size) return this.state;
+      if (this.env.pending) {
+        if ([...names].every(n => this.env.packages!.includes(n))) return this.state;
+        throw new Error("A package installation is staged. Restart before staging more.");
       }
-      return this.start();
+      this.publish({ progressMessage: "Staging " + [...names].join(", ") + "…" });
+      try { await this.stage([...names], signal); }
+      finally { if (this.state.progressMessage !== null) this.publish({ progressMessage: null }); }
+      return this.state;
     }, signal);
+  }
+
+  // Stage at the permanent path. Moving a venv can break its launch scripts.
+  private async stage(names: string[], signal?: AbortSignal) {
+    const installer = resolvePythonInstaller(this.installerOptions);
+    if (!installer) throw new Error("No usable package manager");
+    const name = ".venv-g-" + randomBytes(12).toString("hex");
+    const dir = join(this.directory, name), python = envPython(this.directory, name);
+    const constraints = join(dir, ".lh-requirements.txt");
+    fs.mkdirSync(dir);
+    try {
+      if (installer.kind === "uv") {
+        await this.runCommand(installer.executable, ["venv", "--python", this.python, "--allow-existing", name], "uv venv", signal);
+      } else await this.runCommand(this.python, ["-I", "-m", "venv", name], "python -m venv", signal);
+      const freeze = [
+        "from importlib.metadata import distributions",
+        "from pathlib import Path",
+        "import re,sys",
+        "rows=[]",
+        "for d in distributions():",
+        " n,v=d.metadata['Name'],d.version",
+        " if n.lower() in ('pip','wheel','setuptools'): continue",
+        " if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*',n) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.!+_-]*',v): raise ValueError('Unsupported package metadata')",
+        " rows.append(n+'=='+v)",
+        "Path(sys.argv[1]).write_text(chr(10).join(sorted(rows))+chr(10),encoding='utf-8')",
+      ].join("\n");
+      await this.runCommand(this.python, ["-I", "-c", freeze, constraints], "Pin active dependencies", signal);
+      await this.installWithPipOrUv(["--only-binary=:all:", "-r", constraints, ...names], signal, installer, python);
+      if (installer.kind === "uv") await this.runCommand(installer.executable, ["pip", "check", "--python", python], "uv pip check", signal);
+      else await this.runCommand(python, ["-I", "-m", "pip", "check"], "pip check", signal);
+      await this.runCommand(python, ["-I","-c","import marimo,uvicorn,starlette,numpy,wigglystuff; from marimo._ast.parse import parse_notebook; from marimo._lint.linter import Linter; assert marimo.__version__=='0.25.2'"],"Verify staged runtime",signal);
+      signal?.throwIfAborted();
+      this.checkAlive();
+      this.requirePermittedExtras(names);
+      fs.writeFileSync(join(dir, ".lh-marimo-0.25.2-v2"), installer.kind, {flag:"wx"});
+      const next = { ...this.env, pending: name, packages: names };
+      writeEnvPointer(this.directory,next);
+      this.env = next;
+      this.publish({pendingPackages:names});
+    } catch (error) {
+      await fs.promises.rm(dir,{recursive:true,force:true,maxRetries:3});
+      throw error;
+    }
   }
 
   async updateSettings(settings: PluginSettings) {
     this.settings = settings;
-    if (this.state.phase === "ready" || this.state.phase === "starting") await this.restart(settings);
+    // Keep existing live kernels. Running server settings apply on explicit restart.
   }
 
   ensureStarted(settings: PluginSettings = this.settings) {
@@ -1049,23 +1129,32 @@ export class MarimoRuntime {
     }
   }
 
-  private async start() {
+  private requirePermittedExtras(names: readonly string[]) {
+    const allowed = new Set([...DEFAULT_ML_PACKAGES, ...this.settings.allowedExtraPackages].map(canonicalPackage));
+    if (names.some(name => !allowed.has(canonicalPackage(name)))) {
+      throw new Error("Staged package no longer approved. The active environment was not replaced.");
+    }
+  }
+
+  private async start(promotion?: readonly string[]) {
     this.checkAlive();
     if (this.server) await this.stop();
     const port = await freePort();
     this.checkAlive();
-    const baseUrl = `http://127.0.0.1:${port}`;
+    if (promotion) this.requirePermittedExtras(promotion);
+    const capability = randomBytes(32).toString("hex");
+    const baseUrl = `http://127.0.0.1:${port}/r/${capability}`;
     let log = "";
     {
       const script = join(this.directory, "_lh_marimo_host.py");
       fs.mkdirSync(join(this.directory, "notebooks"), { recursive: true });
       fs.writeFileSync(script, HOST);
-      this.publish({ phase: "starting", port, baseUrl, progressMessage: "Starting marimo…", error: null });
-      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !sensitive.test(key)));
+      this.publish({ phase: "starting", port, baseUrl: null, progressMessage: "Starting marimo…", error: null });
+      const env = childEnvironment(process.env);
       const child = this.server = spawn(this.python, [script, String(port), String(this.settings.includeCode),
         String(this.settings.sessionTtlSeconds)], { cwd: this.directory, windowsHide: true, detached: !windows,
         stdio: ["ignore", "ignore", "pipe"], env: {
-          ...env, LH_MARIMO_SECRET: this.secret, PYTHONUTF8: "1", MPLBACKEND: "Agg",
+          ...env, LH_MARIMO_SECRET: this.secret, LH_MARIMO_CAPABILITY: capability, PYTHONUTF8: "1", MPLBACKEND: "Agg",
           OMP_NUM_THREADS: "1", OPENBLAS_NUM_THREADS: "1", MKL_NUM_THREADS: "1", NUMEXPR_NUM_THREADS: "1",
         } });
       child.stderr.on("data", data => { log = (log + data).slice(-1800); });
@@ -1084,13 +1173,30 @@ export class MarimoRuntime {
     while (Date.now() < deadline && this.server && !this.disposed) {
       const health = await this.healthCheck(baseUrl, 1200);
       if (health && this.server && !this.disposed) {
-        return this.publish({ phase: "ready", marimoVersion: health.marimoVersion, installedPackages: health.packages,
+        if (promotion) this.requirePermittedExtras(promotion);
+        return this.publish({ phase: "ready", baseUrl, marimoVersion: health.marimoVersion, installedPackages: health.packages,
           progressMessage: null, error: null });
       }
       await delay(120);
     }
     await this.stop();
     throw new Error(`Marimo failed to start: ${log}`);
+  }
+
+  async normalizeCode(code: string, signal?: AbortSignal): Promise<{ code: string; normalized: string[] }> {
+    signal?.throwIfAborted();
+    if (Buffer.byteLength(code, "utf8") > MAX_CODE_BYTES) throw new Error("Notebook too large");
+    const { baseUrl } = await this.ensureStarted();
+    this.checkAlive();
+    const timeout = AbortSignal.timeout(15_000);
+    const response = await fetch(baseUrl + "/lh-api/normalize", { method: "POST", redirect: "error",
+      body: JSON.stringify({ code }), headers: { "Content-Type": "application/json", "X-LH-Secret": this.secret },
+      signal: signal ? AbortSignal.any([timeout, signal]) : timeout });
+    const data = await response.json() as { code?: string; normalized?: string[]; error?: string };
+    if (!response.ok || typeof data.code !== "string" || !Array.isArray(data.normalized)) {
+      throw new Error(data.error || "Normalization service returned HTTP " + response.status);
+    }
+    return { code: data.code, normalized: data.normalized };
   }
 
   async validateCode(code: string, signal?: AbortSignal): Promise<ValidationResult> {
@@ -1100,7 +1206,7 @@ export class MarimoRuntime {
       const { baseUrl } = await this.ensureStarted();
       this.checkAlive();
       const timeout = AbortSignal.timeout(20_000);
-      const response = await fetch(`${baseUrl}/lh-api/validate`, { method: "POST", body: JSON.stringify({ code }),
+      const response = await fetch(`${baseUrl}/lh-api/validate`, { method: "POST", redirect: "error", body: JSON.stringify({ code }),
         signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
         headers: { "Content-Type": "application/json", "X-LH-Secret": this.secret } });
       if (!response.ok) throw new Error(`Validation service returned HTTP ${response.status}`);
@@ -1111,7 +1217,13 @@ export class MarimoRuntime {
     }
   }
 
-  private async stop() {
+  private stopping?: Promise<void>;
+  private stop() {
+    if (!this.stopping) this.stopping = this.stopOnce().finally(() => { this.stopping = undefined; });
+    return this.stopping;
+  }
+
+  private async stopOnce() {
     const child = this.server;
     this.publish({ phase: "idle", port: null, baseUrl: null, error: null, progressMessage: null });
     if (!child?.pid) return;
@@ -1131,12 +1243,37 @@ export class MarimoRuntime {
   restart(settings: PluginSettings) {
     this.settings = settings;
     return this.enqueue(async () => {
+      if (this.env.pending) this.requirePermittedExtras(this.env.packages ?? []);
       await this.stop();
-      if (!this.state.venvReady) await this.bootstrap([]);
-      return this.start();
+      if (!this.env.pending) {
+        if (!this.state.venvReady) await this.bootstrap([]);
+        return this.start();
+      }
+      const previous = this.env;
+      this.env = {active:previous.pending!};
+      try {
+        await this.start(previous.packages);
+        this.requirePermittedExtras(previous.packages ?? []);
+        writeEnvPointer(this.directory,this.env);
+        this.publish({pendingPackages:[]});
+        if (previous.active !== ".venv") await fs.promises.rm(join(this.directory,previous.active),{recursive:true,force:true,maxRetries:2}).catch(()=>{});
+        return this.state;
+      } catch (error) {
+        this.env = previous;
+        if (!this.suspended && !this.disposed) await this.start();
+        throw error;
+      }
     });
   }
 
+  resume() { this.suspended=false; }
+  async suspend() {
+    this.suspended=true;
+    if (this.installer) killTree(this.installer,true);
+    await this.stop();
+    await this.queue;
+    if (this.server) await this.stop();
+  }
   async dispose() {
     this.disposed = true;
     if (this.installer) killTree(this.installer, true);

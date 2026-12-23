@@ -1,5 +1,5 @@
 import type { PluginSettingsRow, PluginUi } from "learnharness-plugin-api";
-import type { ThemeMode } from "./contract.ts";
+import { normalizePackageList, type ThemeMode } from "./contract.ts";
 import { button, element } from "./ui-frame.ts";
 import { message, runtimeLabel, type PluginStore, type SettingsPatch } from "./ui-state.ts";
 
@@ -18,7 +18,19 @@ export function renderSettings(container: HTMLElement, signal: AbortSignal, stor
 
   function buildRows(state: PluginStore["state"]): PluginSettingsRow[] {
     const disabled = state.loading || !!state.error;
+    const parseNames = (value: string) => normalizePackageList(value.split(",").map(v => v.trim()).filter(Boolean));
     return [
+      { key: "trustLocalPython", type: "toggle", label: "Trust local Python execution",
+        description: "Off by default. Validation and live notebooks can read or change your files, use the network and start processes. Turning this off stops all live notebooks.",
+        value: state.settings.trustLocalPython, disabled, onChange: value => save({ trustLocalPython: value }) },
+      { key: "allowedExtraPackages", type: "text", label: "Approved extra Python packages",
+        description: "Comma-separated distribution names (up to eight). Review each dependency; an installer can run code with your permissions.",
+        value: state.settings.allowedExtraPackages.join(", "), disabled,
+        validate: value => { try { parseNames(value); } catch (e) { return message(e); } },
+        onChange: value => save({ allowedExtraPackages: parseNames(value) }) },
+      { key: "enableSaddleAssessment", type: "toggle", label: "Enable the saddle-point assessment pilot",
+        description: "Lets the tutor offer a native coordinate question. Nothing is sent from your notebooks.",
+        value: state.settings.enableSaddleAssessment, disabled, onChange: value => save({ enableSaddleAssessment: value }) },
       {
         key: "themeMode",
         type: "dropdown",
@@ -82,7 +94,7 @@ export function renderSettings(container: HTMLElement, signal: AbortSignal, stor
     size: "sm",
     variant: "outline",
     async onClick() {
-      if (busy || signal.aborted) return;
+      if (busy || signal.aborted || !store.state.settings.trustLocalPython) return;
       busy = true;
       restart.update({ disabled: true });
       try {
@@ -95,7 +107,7 @@ export function renderSettings(container: HTMLElement, signal: AbortSignal, stor
         }
       } finally {
         busy = false;
-        if (!signal.aborted) restart.update({ disabled: false });
+        if (!signal.aborted) restart.update({ disabled: !store.state.settings.trustLocalPython });
       }
     },
   }, { signal });
@@ -122,21 +134,72 @@ export function renderSettings(container: HTMLElement, signal: AbortSignal, stor
   }, { signal });
   pkgWrap.hidden = true;
 
+  const maintenance = element(root, "details", "maintenance");
+  element(maintenance, "summary", "label", "Notebook maintenance");
+  element(maintenance, "p", "muted", "Download a copy first. Turn off local Python to stop all kernels before maintenance.");
+  const choose = element(maintenance, "select", "notebook-select");
+  choose.setAttribute("aria-label", "Saved notebook to delete");
+  const status = element(maintenance, "p", "muted");
+  status.setAttribute("role", "status");
+  let armed = "", changing = false, signature = "";
+  function reset() {
+    armed = ""; remove.textContent = "Delete…"; prune.textContent = "Keep last five revisions per notebook…"; status.textContent = "";
+  }
+  async function perform(kind: "prune" | "delete") {
+    const state = store.state;
+    if (signal.aborted || changing || state.loading || state.error || state.settings.trustLocalPython || state.runtime.phase !== "idle") return;
+    const item = state.visualizers.find(v => v.id === choose.value);
+    if (kind === "delete" && !item) return;
+    const key = kind === "prune" ? "prune" : `${item!.id}/${item!.revision}`;
+    if (armed !== key) {
+      reset(); armed = key;
+      status.textContent = kind === "prune" ? "Remove older revisions for all notebooks? Those older downloads will no longer work."
+        : `Permanently remove “${item!.title}” and its revisions? This cannot be undone.`;
+      (kind === "prune" ? prune : remove).textContent = "Confirm permanent removal"; return;
+    }
+    reset(); changing = true; draw(state);
+    try {
+      if (kind === "prune") {
+        const r = await store.pruneRevisions(signal);
+        status.textContent = `Removed ${r.removed}; retained ${r.retained}; errors ${r.errors}.`;
+      } else {
+        const r = await store.deleteVisualizer(item!.id, item!.revision, signal);
+        status.textContent = r.errors ? `Removed from the library; ${r.errors} file(s) could not be unlinked.` : "Notebook removed.";
+      }
+    } catch (e) { if (!signal.aborted) status.textContent = message(e); }
+    finally { changing = false; if (!signal.aborted) draw(store.state); }
+  }
+  const remove = button(maintenance, "Delete…", signal, () => void perform("delete"));
+  const prune = button(maintenance, "Keep last five revisions per notebook…", signal, () => void perform("prune"));
+  choose.addEventListener("change", reset, { signal });
+  maintenance.addEventListener("toggle", () => { if (!maintenance.open) reset(); }, { signal });
+  function draw(state: PluginStore["state"]) {
+    const key = JSON.stringify(state.visualizers.map(v => [v.id,v.revision]));
+    if (key !== signature) {
+      const selected = choose.value; signature = key; choose.replaceChildren(); reset();
+      for (const v of state.visualizers) element(choose, "option", "item", `${v.title} · r${v.revision} · ${v.id.slice(-6)}`).value = v.id;
+      if (state.visualizers.some(v => v.id === selected)) choose.value = selected;
+    }
+    prune.disabled = changing || !state.loaded || state.loading || !!state.error || state.settings.trustLocalPython || state.runtime.phase !== "idle";
+    remove.disabled = prune.disabled || !choose.value;
+    if (prune.disabled && armed) reset();
+  }
   store.subscribe(signal, state => {
+    draw(state);
     retry.hidden = !state.error;
     loadError.textContent = state.error;
     settingsRows.update({ rows: buildRows(state) });
 
     const current = state.runtime;
     badge.update({ text: runtimeLabel(current) });
-    restart.update({ label: current.phase === "error" ? "Retry" : "Restart" });
+    restart.update({ disabled: busy || !state.settings.trustLocalPython, label: current.phase === "error" ? "Retry" : "Restart" });
     const envKind = current.packageManager === "pip" ? "Local Python (pip)"
       : current.packageManager === "uv" ? "Local uv"
       : "Local Python";
     version.textContent = current.marimoVersion
       ? `${envKind} environment · marimo ${current.marimoVersion}`
       : "Local Python environment (uses uv if available, otherwise Python + pip)";
-    progress.textContent = current.error || current.progressMessage;
+    progress.textContent = current.error || current.progressMessage || (current.pendingPackages?.length ? "Packages staged. Restart to adopt them; live sessions will stop." : "");
     progress.classList.toggle("lh-marimo-error", !!current.error);
 
     const next = current.installedPackages;

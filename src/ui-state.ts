@@ -1,6 +1,6 @@
 import type { PluginFrontendContext, PluginNotification } from "learnharness-plugin-api";
 import { DEFAULT_SETTINGS, RPC_OPS, TOPICS, type PluginSettings, type PluginStateSnapshot,
-  type RuntimeStatus, type VisualizerRecord, type VisualizerWithSource } from "./contract.ts";
+  type RuntimeStatus, type VisualizerRecord, type RevisionSource } from "./contract.ts";
 
 export interface UiState extends PluginStateSnapshot {
   loaded: boolean;
@@ -130,8 +130,14 @@ export class PluginStore {
     return this.starting;
   }
 
-  getSource(id: string, signal?: AbortSignal) {
-    return this.request<VisualizerWithSource>(RPC_OPS.getSource, { id }, signal);
+  getSource(id: string, signal?: AbortSignal, expectedRevision?: number) {
+    return this.request<RevisionSource>(RPC_OPS.getSource, { id, expectedRevision }, signal);
+  }
+  deleteVisualizer(id: string, expectedRevision: number, signal?: AbortSignal) {
+    return this.request<{errors:number}>(RPC_OPS.deleteVisualizer, { id, expectedRevision }, signal);
+  }
+  pruneRevisions(signal?: AbortSignal) {
+    return this.request<{removed:number;retained:number;errors:number}>(RPC_OPS.pruneRevisions, undefined, signal);
   }
   async updateSettings(patch: SettingsPatch, signal?: AbortSignal) {
     const data = await this.request<PluginSettings>(RPC_OPS.updateSettings, { patch }, signal);

@@ -18,6 +18,8 @@ export const TOOL_NAMES = {
 export const RPC_OPS = {
   getState: "get-state",
   getSource: "get-source",
+  deleteVisualizer: "delete-visualizer",
+  pruneRevisions: "prune-revisions",
   ensureReady: "ensure-ready",
   restart: "restart",
   updateSettings: "update-settings",
@@ -36,6 +38,9 @@ export type ThemeMode = "auto" | "light" | "dark";
 export type RuntimePhase = "idle" | "bootstrapping" | "starting" | "ready" | "error";
 
 interface Preferences {
+  trustLocalPython: boolean;
+  allowedExtraPackages: string[];
+  enableSaddleAssessment: boolean;
   preferOverDemo: boolean;
   includeCode: boolean;
   themeMode: ThemeMode;
@@ -50,6 +55,9 @@ export interface PluginSettings extends Preferences {
 export const DEFAULT_SETTINGS: PluginSettings = {
   version: 1,
   revision: 0,
+  trustLocalPython: false,
+  allowedExtraPackages: [],
+  enableSaddleAssessment: false,
   preferOverDemo: true,
   includeCode: true,
   themeMode: "auto",
@@ -64,6 +72,7 @@ export interface RuntimeStatus {
   packageManager?: "uv" | "pip" | null;
   marimoVersion: string | null;
   installedPackages: string[];
+  pendingPackages?: string[];
   progressMessage: string | null;
   error: string | null;
 }
@@ -87,6 +96,8 @@ export interface VisualizerRecord {
 export interface VisualizerWithSource extends VisualizerRecord {
   code: string;
 }
+
+export type RevisionSource = Pick<VisualizerWithSource, "id" | "file" | "routeSlug" | "revision" | "code">;
 
 export interface PluginStateSnapshot {
   settings: PluginSettings;
@@ -231,6 +242,9 @@ export function parseSettings(raw: unknown): PluginSettings {
 export function normalizeSettings(raw: unknown): Preferences {
   const patch = parseSettingsPatch(raw);
   return {
+    trustLocalPython: patch.trustLocalPython ?? false,
+    allowedExtraPackages: patch.allowedExtraPackages ?? [],
+    enableSaddleAssessment: patch.enableSaddleAssessment ?? false,
     preferOverDemo: patch.preferOverDemo ?? DEFAULT_SETTINGS.preferOverDemo,
     includeCode: patch.includeCode ?? DEFAULT_SETTINGS.includeCode,
     themeMode: patch.themeMode ?? DEFAULT_SETTINGS.themeMode,
@@ -244,6 +258,15 @@ export function parseSettingsPatch(raw: unknown): Partial<Preferences> {
   }
   const obj = raw as Record<string, unknown>;
   const patch: Partial<Preferences> = {};
+  for (const name of ["trustLocalPython", "enableSaddleAssessment"] as const) {
+    if (obj[name] === undefined) continue;
+    if (typeof obj[name] !== "boolean") throw new Error(`${name} must be boolean`);
+    patch[name] = obj[name];
+  }
+  if (obj.allowedExtraPackages !== undefined) {
+    if (!Array.isArray(obj.allowedExtraPackages)) throw new Error("Expected an extra package list");
+    patch.allowedExtraPackages = normalizePackageList(obj.allowedExtraPackages);
+  }
   if (obj.preferOverDemo !== undefined) {
     if (typeof obj.preferOverDemo !== "boolean") throw new Error("preferOverDemo must be boolean");
     patch.preferOverDemo = obj.preferOverDemo;

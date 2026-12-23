@@ -1,9 +1,10 @@
 import type { PluginBackendContext, PluginTools } from "learnharness-plugin-api";
 import type { TSchema } from "typebox";
-import { MAX_CODE_BYTES, MAX_PACKAGES_PER_CALL, MAX_SUMMARY_LENGTH, MAX_TITLE_LENGTH,
+import { DEFAULT_PACKAGES, MAX_CODE_BYTES, MAX_PACKAGES_PER_CALL, MAX_SUMMARY_LENGTH, MAX_TITLE_LENGTH,
   RPC_OPS, TOOL_NAMES, TOPICS, isValidVisualizerId, normalizePackageList,
-  type MarimoToolDetails, type PluginStateSnapshot } from "./contract.ts";
-import { normalizeNotebookSource } from "./helpers.ts";
+  type MarimoToolDetails, type PluginSettings, type PluginStateSnapshot } from "./contract.ts";
+import { applyExactEdit, lineWindow, positive } from "./edits.ts";
+import { registerSaddleQuestion } from "./assessment/backend.ts";
 import { buildTeacherInstructions, getWidgetHelp } from "./instructions.ts";
 import { MarimoRuntime } from "./marimo-server.ts";
 import { Store } from "./store.ts";
@@ -15,6 +16,8 @@ const summary = { type: "string", minLength: 1, maxLength: MAX_SUMMARY_LENGTH };
 const code = { type: "string", description: "Marimo Python cells or complete notebook, without Markdown fences." };
 const packages = { type: "array", items: { type: "string" }, maxItems: MAX_PACKAGES_PER_CALL, minItems: 1 };
 const visualizerId = { type: "string" };
+const revision = { type: "integer", minimum: 1 };
+const pkgKey = (name: string) => name.toLowerCase().replace(/[-_.]+/g, "-");
 
 function object(input: unknown): Record<string, unknown> {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Expected an object");
@@ -39,8 +42,13 @@ function result(message: string, details: unknown) {
 
 export function activate(ctx: PluginBackendContext): () => Promise<void> {
   const store = new Store(ctx.dataDirectory);
-  let settings = store.loadSettings();
-  const runtime = new MarimoRuntime(ctx.dataDirectory, status => ctx.events.emit(TOPICS.runtimeStatus, status), settings);
+  ctx.signal.throwIfAborted();
+  const releaseActivation = store.acquireActivationLease();
+  let settings: PluginSettings, runtime: MarimoRuntime;
+  try {
+    settings = store.loadSettings();
+    runtime = new MarimoRuntime(ctx.dataDirectory, status => ctx.events.emit(TOPICS.runtimeStatus, status), settings);
+  } catch (error) { releaseActivation(); throw error; }
   const agents: PluginTools["agents"] = ["teacher", "practice"];
   const unregister: Array<() => void> = [];
   const lifetime = new AbortController();
@@ -49,42 +57,81 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
   const dispose = () => {
     if (!disposal) {
       lifetime.abort();
-      disposal = runtime.dispose();
+      disposal = runtime.dispose().then(() => {
+        if (!runtime.stopped) throw new Error("Runtime shutdown incomplete; activation claim retained");
+        releaseActivation();
+      });
       for (const off of unregister.reverse()) off();
     }
     return disposal;
   };
   ctx.cleanup(dispose);
   active.throwIfAborted();
-  let removeInstructions = ctx.registerInstructions({ agents, text: buildTeacherInstructions(settings) });
+  const agentInstructions = () => settings.trustLocalPython ? buildTeacherInstructions(settings) :
+    "Local Python execution is off. Use built-in demos or discuss stored source. Never enable execution or install packages on the learner’s behalf.";
+  let removeInstructions = ctx.registerInstructions({ agents, text: agentInstructions() });
   unregister.push(() => removeInstructions());
+  let removePilot: undefined | (() => void);
+  function syncPilot() {
+    removePilot?.(); removePilot = undefined;
+    if (settings.enableSaddleAssessment && typeof ctx.registerQuestionType === "function") removePilot = registerSaddleQuestion(ctx);
+  }
+  syncPilot(); unregister.push(() => removePilot?.());
+  let trustScope = new AbortController();
+  let settingsQueue: Promise<void> = Promise.resolve();
+  let suspendVerified = !settings.trustLocalPython;
+  function trusted() {
+    if (!settings.trustLocalPython) throw new Error("Local Python is off. Enable trusted local execution in Marimo Visualizer settings.");
+  }
+  function trustedSignal(signal: AbortSignal) {
+    trusted();
+    return AbortSignal.any([signal, trustScope.signal]);
+  }
+  function allowedPackages(names: string[]) {
+    const allowed = new Set([...DEFAULT_PACKAGES, ...settings.allowedExtraPackages].map(pkgKey));
+    if (names.some(name => !allowed.has(pkgKey(name)))) throw new Error("Package not approved. Review it and add its name in settings first.");
+    return names;
+  }
+  function requireStopped() {
+    if (settings.trustLocalPython || !suspendVerified || !runtime.stopped) throw new Error("Turn off local Python and wait for shutdown before notebook maintenance");
+  }
+  function owned(key: unknown, chatId: string) {
+    const value = id(key);
+    const record = store.listVisualizers().find(item => item.id === value && item.sessionId === chatId);
+    if (!record) throw new Error("Visualizer not found in this chat");
+    return record;
+  }
   // Quietly warm the local ASGI server if the venv is already prepared (zero network transfer).
-  if (runtime.status.venvReady) void runtime.ensureStarted(settings).catch(() => {});
+  if (settings.trustLocalPython && runtime.status.venvReady) void runtime.ensureStarted(settings).catch(() => {});
 
-  async function save(input: unknown, sessionId: string | null, update: boolean, signal: AbortSignal) {
+  async function save(input: unknown, sessionId: string, update: boolean, signal: AbortSignal) {
     signal.throwIfAborted();
     const args = object(input);
-    const previous = update ? store.getVisualizer(id(args.visualizerId)) : undefined;
+    const previous = update ? owned(args.visualizerId, sessionId) : undefined;
+    if (previous && previous.revision !== positive(args.expectedRevision, "expectedRevision")) throw new Error("Stale revision. Read the latest revision and retry.");
     const title = text(args.title === undefined ? previous?.title : args.title, "title", MAX_TITLE_LENGTH);
     const summary = text(args.summary === undefined ? previous?.summary : args.summary, "summary", MAX_SUMMARY_LENGTH);
     const sizeError = `Expected 1–${MAX_CODE_BYTES} bytes of Python code`;
-    if (typeof args.code !== "string" || Buffer.byteLength(args.code) > MAX_CODE_BYTES) throw new Error(sizeError);
-    const { code } = normalizeNotebookSource(args.code);
-    if (!code.trim() || Buffer.byteLength(code) > MAX_CODE_BYTES) throw new Error(sizeError);
+    if (args.edit !== undefined && (!previous || args.code !== undefined)) throw new Error("Use either edit or code, not both");
+    const raw = previous && args.edit !== undefined ? applyExactEdit(store.readRevisionSource(previous.id, previous.revision).code, args.edit) : args.code;
+    if (typeof raw !== "string" || !raw.trim() || Buffer.byteLength(raw) > MAX_CODE_BYTES) throw new Error(sizeError);
     if (args.packages !== undefined && !Array.isArray(args.packages)) throw new Error("Expected a package list");
-    const packages = normalizePackageList(args.packages ?? previous?.packages);
+    const packages = allowedPackages(normalizePackageList(args.packages ?? previous?.packages));
+    signal = trustedSignal(signal);
+    const { code } = await runtime.normalizeCode(raw, signal);
+    signal.throwIfAborted();
+    if (!code.trim() || Buffer.byteLength(code) > MAX_CODE_BYTES) throw new Error(sizeError);
     if (packages.length) {
-      await runtime.installPackages(packages, signal);
+      const status = await runtime.installPackages(packages, signal);
       signal.throwIfAborted();
+      const activePackages = new Set(status.installedPackages.map(pkgKey));
+      if (packages.some(name => !activePackages.has(pkgKey(name)))) throw new Error("Package not active. Check staged packages, restart explicitly in settings, then retry.");
     }
     const validation = await runtime.validateCode(code, signal);
     signal.throwIfAborted();
     if (!validation.ok) return { validation };
-    if (previous && store.getVisualizer(previous.id).revision !== previous.revision) {
-      throw new Error("Visualizer changed during validation. Read the latest revision and retry.");
-    }
     const draft = { title, summary, code, packages };
-    const record = previous ? store.updateVisualizer(previous.id, draft) : store.createVisualizer({ ...draft, sessionId });
+    const record = previous ? store.updateVisualizer(previous.id, draft, previous.revision) : store.createVisualizer({ ...draft, sessionId });
     ctx.events.emit(previous ? TOPICS.visualizerUpdated : TOPICS.visualizerCreated, record);
     return { record, validation };
   }
@@ -104,15 +151,21 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
     };
     return [
       { name: TOOL_NAMES.visualize, label: "Interactive marimo visualizer",
-        description: "Create and display a verified interactive Python visualizer inline in the lesson (preferred replacement for demo: graphs/networks, clustering, plots, simulations, math, algorithms, physics, statistics, and ML).",
+        description: "Create a validated interactive Python notebook in this chat. Requires trusted local execution.",
         parameters: objSchema({ title, summary, code, packages }, ["title", "summary", "code"]), execute: write(false) },
-      { name: TOOL_NAMES.update, label: "Update marimo visualizer", description: "Validate a complete replacement notebook and update an existing visualizer in place.",
-        parameters: objSchema({ visualizerId, code, title, summary, packages }, ["visualizerId", "code"]), execute: write(true) },
-      { name: TOOL_NAMES.read, label: "Read marimo visualizer", description: "Read current notebook metadata and Python source.",
-        parameters: objSchema({ visualizerId }, ["visualizerId"]), async execute(_callId, input, signal) {
+      { name: TOOL_NAMES.update, label: "Update marimo visualizer", description: "Update at expectedRevision using code or one unique literal {before,after} edit. A revision may reset controls.",
+        parameters: objSchema({ visualizerId, expectedRevision: revision, edit: objSchema({ before: { type: "string", minLength: 1 }, after: { type: "string" } }, ["before", "after"]), code, title, summary, packages }, ["visualizerId", "expectedRevision"]), execute: write(true) },
+      { name: TOOL_NAMES.read, label: "Read marimo visualizer", description: "Read source in this chat, optionally by revision or line window.",
+        parameters: objSchema({ visualizerId, revision, startLine: revision, lineCount: { ...revision, maximum: 200 } }, ["visualizerId"]), async execute(_callId, input, signal) {
           active.throwIfAborted(); signal?.throwIfAborted();
-          const { code, ...record } = store.getVisualizerWithSource(id(object(input).visualizerId));
-          return result(`${JSON.stringify(record)}\n${code}`, record);
+          const args = object(input);
+          const current = owned(args.visualizerId, chatId);
+          const { code, ...record } = args.revision === undefined ? store.getVisualizerWithSource(current.id)
+            : store.readRevisionSource(current.id, positive(args.revision, "revision"));
+          if (args.startLine === undefined && args.lineCount === undefined) return result(`${JSON.stringify(record)}\n${code}`, record);
+          const { code: selection, ...range } = lineWindow(code, args.startLine, args.lineCount);
+          const details = { ...record, ...range };
+          return result(`${JSON.stringify(details)}\n${selection}`, details);
         } },
       { name: TOOL_NAMES.widgetHelp, label: "Marimo widget help",
         description: "Look up verified widget constructors, traits and pitfalls for wigglystuff, marimo, plotting and layout. Omit names for an index.",
@@ -124,36 +177,67 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
           }
           return result(getWidgetHelp(widgets), {});
         } },
-      { name: TOOL_NAMES.installPackage, label: "Install Python packages", description: "Install Python packages by plain distribution name into the plugin environment.",
+      { name: TOOL_NAMES.installPackage, label: "Install Python packages", description: "Stage approved Python distributions. A settings restart may be required.",
         parameters: objSchema({ packages }, ["packages"]), async execute(_callId, input, signal) {
           active.throwIfAborted(); signal?.throwIfAborted();
-          const { installedPackages } = await runtime.installPackages(normalizePackageList(object(input).packages),
-            signal ? AbortSignal.any([active, signal]) : active);
+          const names = allowedPackages(normalizePackageList(object(input).packages));
+          const runSignal = trustedSignal(signal ? AbortSignal.any([active, signal]) : active);
+          const status = await runtime.installPackages(names, runSignal);
+          runSignal.throwIfAborted();
           active.throwIfAborted(); signal?.throwIfAborted();
-          return result(`Installed packages: ${installedPackages.join(", ")}`, { installedPackages });
+          return result(`Active packages: ${status.installedPackages.join(", ")}${status.pendingPackages?.length ? "; staged changes require a restart in settings" : ""}`,
+            { installedPackages: status.installedPackages, pendingPackages: status.pendingPackages ?? [] });
         } },
     ];
   } }));
 
   const handlers: Record<typeof RPC_OPS[keyof typeof RPC_OPS], (input: unknown) => unknown> = {
     [RPC_OPS.getState]: (): PluginStateSnapshot => ({ settings, runtime: runtime.status, visualizers: store.listVisualizers() }),
-    [RPC_OPS.getSource]: input => store.getVisualizerWithSource(id(object(input).id)),
-    [RPC_OPS.ensureReady]: () => runtime.ensureStarted(settings),
-    [RPC_OPS.restart]: () => runtime.restart(settings),
-    [RPC_OPS.updateSettings]: async input => {
-      const before = settings;
-      settings = store.saveSettings(object(input).patch);
-      if (before.preferOverDemo !== settings.preferOverDemo) {
-        removeInstructions();
-        removeInstructions = ctx.registerInstructions({ agents, text: buildTeacherInstructions(settings) });
-      }
-      ctx.events.emit(TOPICS.settingsChanged, settings);
-      if (before.includeCode !== settings.includeCode || before.sessionTtlSeconds !== settings.sessionTtlSeconds) {
-        await runtime.updateSettings(settings);
-      }
-      return settings;
+    // SDK v1 gives UI handlers no authenticated chat context. This local library
+    // is for its owner; notebook frames do not receive the host bridge.
+    [RPC_OPS.getSource]: input => {
+      const args = object(input), key = id(args.id);
+      return args.expectedRevision === undefined ? store.getVisualizerWithSource(key)
+        : store.readRevisionSource(key, positive(args.expectedRevision, "expectedRevision"));
     },
-    [RPC_OPS.installPackages]: input => runtime.installPackages(normalizePackageList(object(input).packages), active),
+    [RPC_OPS.deleteVisualizer]: input => {
+      requireStopped();
+      const args = object(input), key = id(args.id);
+      const outcome = store.deleteVisualizer(key, positive(args.expectedRevision, "expectedRevision"));
+      ctx.events.emit(TOPICS.visualizerDeleted, { id: key });
+      return { id: key, ...outcome };
+    },
+    [RPC_OPS.pruneRevisions]: () => { requireStopped(); return store.pruneRevisions({ keep: 5, quiescent: true }); },
+    [RPC_OPS.ensureReady]: () => { trusted(); return runtime.ensureStarted(settings); },
+    [RPC_OPS.restart]: () => {
+      trusted();
+      return settingsQueue.then(() => {
+        active.throwIfAborted(); trusted();
+        allowedPackages(runtime.status.pendingPackages ?? []);
+        return runtime.restart(settings);
+      });
+    },
+    [RPC_OPS.updateSettings]: input => {
+      const transition = settingsQueue.then(async () => {
+        active.throwIfAborted();
+        const before = settings;
+        settings = store.saveSettings(object(input).patch);
+        if (before.trustLocalPython && !settings.trustLocalPython) { trustScope.abort(); trustScope = new AbortController(); suspendVerified = false; }
+        if (!before.trustLocalPython && settings.trustLocalPython) { suspendVerified = false; runtime.resume(); }
+        // Finish shutdown before optional registrations can throw.
+        if (!settings.trustLocalPython && !suspendVerified) { await runtime.suspend(); suspendVerified = true; }
+        else if (settings.trustLocalPython) await runtime.updateSettings(settings);
+        ctx.events.emit(TOPICS.settingsChanged, settings);
+        if (before.preferOverDemo !== settings.preferOverDemo || before.trustLocalPython !== settings.trustLocalPython) {
+          removeInstructions(); removeInstructions = ctx.registerInstructions({ agents, text: agentInstructions() });
+        }
+        if (before.enableSaddleAssessment !== settings.enableSaddleAssessment) syncPilot();
+        return settings;
+      });
+      settingsQueue = transition.then(() => {}, () => {});
+      return transition;
+    },
+    [RPC_OPS.installPackages]: input => runtime.installPackages(allowedPackages(normalizePackageList(object(input).packages)), trustedSignal(active)),
   };
   for (const [name, handler] of Object.entries(handlers)) {
     unregister.push(ctx.handle(name, input => { active.throwIfAborted(); return handler(input); }));

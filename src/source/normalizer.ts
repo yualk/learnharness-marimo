@@ -1,0 +1,270 @@
+const helpers = {
+  lh_dark: `    def lh_dark():
+        import marimo as _mo
+        return (_mo.query_params().get("theme") or _mo.app_meta().theme) == "dark"`,
+  lh_palette: `    def lh_palette():
+        if lh_dark():
+            return dict(blue="#38bdf8", amber="#f59e0b", green="#34d399", coral="#fb7185",
+                        purple="#a78bfa", fg="#e8eaed", grid="rgba(255,255,255,0.08)",
+                        heatmap=[[0, "#1a1f28"], [0.35, "#0e4f6e"], [0.7, "#0284c7"], [1, "#38bdf8"]],
+                        text_blue="#38bdf8", text_amber="#f59e0b", text_green="#34d399")
+        return dict(blue="#0284c7", amber="#d97706", green="#059669", coral="#e11d48",
+                    purple="#6d28d9", fg="#18181b", grid="rgba(15,23,42,0.08)", heatmap="Blues",
+                    text_blue="#0369a1", text_amber="#92400e", text_green="#047857")`,
+  lh_plotly: `    def lh_plotly(fig, height=360, selectable=False):
+        import marimo as _mo_plot
+        dark = lh_dark()
+        fg = "#e8eaed" if dark else "#18181b"
+        fig.update_layout(
+            template="plotly_dark" if dark else "plotly_white",
+            paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+            font=dict(family="PT Sans, Inter, system-ui, sans-serif", size=12, color=fg),
+            margin=dict(l=10, r=10, t=38 if (fig.layout.title.text or fig.layout.annotations) else 12, b=10),
+            hoverlabel=dict(bgcolor="#18181b" if dark else "#ffffff", font_color=fg),
+            autosize=True, width=None, height=height,
+            dragmode="select" if selectable else False,
+        )
+        axes = dict(automargin=True)
+        config = {"displayModeBar": False, "responsive": True}
+        if not selectable:
+            axes["fixedrange"] = True
+            config.update(scrollZoom=False, doubleClick=False)
+        fig.update_xaxes(**axes)
+        fig.update_yaxes(**axes)
+        return _mo_plot.ui.plotly(fig, config=config)`,
+  lh_mpl: `    def lh_mpl(figsize=(5.5, 3.6)):
+        from matplotlib.figure import Figure
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        fig = Figure(figsize=figsize, dpi=135, layout="constrained")
+        FigureCanvasAgg(fig)
+        ax = fig.subplots()
+        fg = "#e8eaed" if lh_dark() else "#18181b"
+        fig.patch.set_alpha(0)
+        ax.patch.set_alpha(0)
+        ax.tick_params(colors=fg)
+        for label in (ax.xaxis.label, ax.yaxis.label, ax.title):
+            label.set_color(fg)
+        for side in ("top", "right"):
+            ax.spines[side].set_visible(False)
+        for side in ("bottom", "left"):
+            ax.spines[side].set_color(fg)
+        return fig, ax`,
+  lh_scatter_xy: `    def lh_scatter_xy(w):
+        import numpy as np
+        if not w.data:
+            return np.empty((0, 2), float)
+        return np.asarray([[p["x"], p["y"]] for p in w.data], dtype=float)`,
+  lh_graph_from: `    def lh_graph_from(w):
+        import networkx as nx
+        graph = nx.DiGraph() if getattr(w, "directed", True) else nx.Graph()
+        graph.add_nodes_from(w.names)
+        graph.add_edges_from((e["source"], e["target"]) for e in w.links)
+        return graph`,
+};
+
+// Embedded in the existing Python process. Only parse/symtable/tokenize; never execute the input.
+// Keep bytes outside insertions, including comments, annotations, Unicode and string quote choices.
+export const NORMALIZER_PY = String.raw`
+import ast as _lh_ast
+import bisect as _lh_bisect
+import io as _lh_io
+import json as _lh_json
+import symtable as _lh_symtable
+import tokenize as _lh_tok
+_lh_defs = _lh_json.loads(${JSON.stringify(JSON.stringify(helpers))})
+
+def _lh_attr(n, obj, attr):
+    return (isinstance(n, _lh_ast.Attribute) and n.attr == attr
+            and isinstance(n.value, _lh_ast.Name) and n.value.id == obj)
+
+def _lh_guard(n):
+    ast = _lh_ast
+    if not isinstance(n, ast.If):
+        return False
+    t = n.test
+    if not (isinstance(t, ast.Compare) and len(t.ops) == 1 and isinstance(t.ops[0], ast.Eq)):
+        return False
+    terms = (t.left, t.comparators[0])
+    return (any(isinstance(x, ast.Name) and x.id == "__name__" for x in terms)
+            and any(isinstance(x, ast.Constant) and x.value == "__main__" for x in terms)
+            and any(isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
+                    and _lh_attr(s.value.func, "app", "run") for s in n.body))
+
+def _lh_cell(n):
+    ast = _lh_ast
+    return isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+        _lh_attr(d.func if isinstance(d, ast.Call) else d, "app", "cell") for d in n.decorator_list)
+
+def _lh_app(n, modules, constructors):
+    ast = _lh_ast
+    if not (isinstance(n, (ast.Assign, ast.AnnAssign)) and isinstance(n.value, ast.Call)
+            and any(isinstance(t, ast.Name) and t.id == "app"
+                    for t in (n.targets if isinstance(n, ast.Assign) else [n.target]))):
+        return False
+    fn = n.value.func
+    return ((isinstance(fn, ast.Name) and fn.id in constructors) or
+            (isinstance(fn, ast.Attribute) and fn.attr == "App" and
+             isinstance(fn.value, ast.Name) and fn.value.id in modules))
+
+def _lh_apps(tree):
+    ast = _lh_ast
+    modules, constructors, apps = {"marimo"}, set(), []
+    for n in tree.body:
+        if isinstance(n, ast.Import):
+            modules.update(a.asname or a.name for a in n.names if a.name == "marimo")
+        elif isinstance(n, ast.ImportFrom) and n.level == 0 and n.module == "marimo":
+            constructors.update(a.asname or a.name for a in n.names if a.name == "App")
+        elif _lh_app(n, modules, constructors):
+            apps.append(n)
+    return apps
+
+def _lh_signature(cell, toks, starts, lines):
+    i = _lh_bisect.bisect_left(starts, (cell.lineno, 0))
+    while toks[i].string != "(":
+        i += 1
+    first, depth, last, kw = toks[i], 1, None, None
+    ka = cell.args.kwarg
+    if ka:
+        # AST columns are bytes; tokenize columns are characters. Match the NAME's precise
+        # location (an annotation/default may itself contain an identical **name expression).
+        col = len(lines[ka.lineno - 1].encode("utf-8")[:ka.col_offset].decode("utf-8"))
+        at = _lh_bisect.bisect_left(starts, (ka.lineno, col))
+        prev = at - 1
+        while prev >= 0 and toks[prev].type in (_lh_tok.NL, _lh_tok.COMMENT):
+            prev -= 1
+        if prev >= 0 and toks[prev].string == "**":
+            kw = toks[prev]
+    for j in range(i + 1, len(toks)):
+        t = toks[j]
+        if t.type in (_lh_tok.COMMENT, _lh_tok.NL, _lh_tok.NEWLINE, _lh_tok.INDENT, _lh_tok.DEDENT):
+            continue
+        if t.type == _lh_tok.OP:
+            if t.string in ("(", "[", "{"):
+                depth += 1
+            if t.string in (")", "]", "}"):
+                depth -= 1
+                if not depth:
+                    return first, last, kw
+        last = t
+    raise ValueError("Cannot locate cell signature")
+
+def _lh_expand(code, notices):
+    ast = _lh_ast
+    try:
+        tree = ast.parse(code)
+        symbols = _lh_symtable.symtable(code, "<visualizer>", "exec")
+    except (SyntaxError, ValueError):
+        return code
+    cells = [n for n in tree.body if _lh_cell(n)]
+    apps = _lh_apps(tree)
+    if not apps and any(s.get_name() == "app" and (s.is_assigned() or s.is_imported()) for s in symbols.get_symbols()):
+        return code  # Unknown factory/conditional/dynamic binding; never overwrite the user's app.
+    if not cells and not apps or len(apps) > 1:
+        return code
+    lines = code.split("\n")
+    offsets = [0]
+    for line in lines:
+        offsets.append(offsets[-1] + len(line) + 1)
+    def pos(pair):
+        return offsets[pair[0] - 1] + pair[1]
+    def line_start(node):
+        return offsets[min([node.lineno] + [d.lineno for d in getattr(node, "decorator_list", [])]) - 1]
+    anchor = line_start(cells[0] if not apps else apps[0])
+    imports = [n for n in tree.body if isinstance(n, ast.Import) and line_start(n) < anchor
+               and any(a.name == "marimo" and a.asname in (None, "marimo") for a in n.names)]
+    # An existing aliased constructor already has its own import. Prepend marimo only
+    # for a new header, or for bare marimo.App with no preceding import.
+    implicit = not apps or _lh_attr(apps[0].value.func, "marimo", "App")
+    head = "import marimo\n\n" if implicit and not imports else ""
+    if not apps:
+        head += '__generated_with = "0.25.2"\napp = marimo.App(width="full")\n\n\n'
+    edits = []
+    if head:
+        notices.append("added_header")
+        edits.append((anchor, head))
+    if "lh_" in code and cells:
+        tables = {(t.get_lineno(), t.get_name()): t for t in symbols.get_children()}
+        defined, used = set(), set()
+        toks = starts = None
+        for cell in cells:
+            st = tables.get((cell.lineno, cell.name))
+            if st is None:
+                raise ValueError("Cannot normalize a cell with unsupported type-parameter scope")
+            entries = {s.get_name(): s for s in st.get_symbols()}
+            nested, stack = set(), [st]
+            while stack:
+                tab = stack.pop()
+                for s in tab.get_symbols():
+                    name = s.get_name()
+                    if name in _lh_defs and s.is_referenced() and s.is_global():
+                        if s.is_declared_global():
+                            raise ValueError("An explicit global helper reference cannot be normalized")
+                        nested.add(name)
+                stack.extend(tab.get_children())
+            missing = []
+            for name in _lh_defs:
+                s = entries.get(name)
+                if s and s.is_parameter():
+                    used.add(name)
+                elif s and s.is_local():
+                    defined.add(name)
+                elif name in nested:
+                    used.add(name)
+                    missing.append(name)
+            if not missing:
+                continue
+            if toks is None:
+                toks = list(_lh_tok.generate_tokens(_lh_io.StringIO(code).readline))
+                starts = [t.start for t in toks]
+            first, last, kw = _lh_signature(cell, toks, starts, lines)
+            addition = ", ".join(missing)
+            a = cell.args
+            star = (bool(a.defaults) or bool(a.posonlyargs) or bool(a.kwarg)) and not (a.vararg or a.kwonlyargs)
+            if a.kwarg and kw is None:
+                raise ValueError("Cannot locate variadic keyword parameter")
+            if kw:
+                edits.append((pos(kw.start), ("*, " if star else "") + addition + ", "))
+            else:
+                at = pos((last or first).end)
+                prefix = "" if not last else (" " if last.string == "," else ", ")
+                edits.append((at, prefix + ("*, " if star else "") + addition))
+        defined.update(s.get_name() for s in symbols.get_symbols() if s.is_assigned() or s.is_imported())
+        themed = bool((used - defined) & {"lh_palette", "lh_plotly", "lh_mpl"})
+        if themed:
+            used.add("lh_dark")
+        inject = [n for n in _lh_defs if n in used - defined]
+        if inject:
+            args = "lh_dark" if themed and "lh_dark" in defined else ""
+            exported = "(" + inject[0] + ",)" if len(inject) == 1 else ", ".join(inject)
+            block = "\n\n\n@app.cell\ndef _(" + args + "):\n" + "\n\n".join(_lh_defs[n] for n in inject)
+            block += "\n\n    return " + exported + "\n"
+            at = anchor if not apps else offsets[apps[0].end_lineno - 1] + len(lines[apps[0].end_lineno - 1])
+            edits.append((at, block))
+    if not any(_lh_guard(s) or (isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
+                               and _lh_attr(s.value.func, "app", "run")) for s in tree.body):
+        edits.append((len(code), '\n\nif __name__ == "__main__":\n    app.run()\n'))
+        notices.append("added_run_guard")
+    chunks, old = [], 0
+    for at, text in sorted(edits, key=lambda e: e[0]):
+        chunks.extend((code[old:at], text))
+        old = at
+    return "".join(chunks) + code[old:]
+
+def normalize_source(raw):
+    if len(raw.encode("utf-8")) > 200000:
+        raise ValueError("Notebook exceeds 200000 bytes")
+    code = raw.removeprefix("\ufeff").replace("\r\n", "\n")
+    fence, notices = chr(96) * 3, []
+    trimmed = code.strip()
+    if trimmed.startswith(fence):
+        parts = trimmed.split("\n")
+        if (len(parts) < 2 or parts[0].rstrip(" \t").lower() not in (fence, fence + "py", fence + "python")
+                or parts[-1] != fence or any(p.lstrip().startswith(fence) for p in parts[1:-1])):
+            return code, notices
+        code = "\n".join(parts[1:-1])
+        notices.append("stripped_fence")
+    code = _lh_expand(code, notices)
+    if len(code.encode("utf-8")) > 200000:
+        raise ValueError("Normalized notebook exceeds 200000 bytes")
+    return code, notices
+`;

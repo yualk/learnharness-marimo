@@ -8,11 +8,11 @@ Marimo Visualizer adds live reactive Python notebooks to LearnHarness teaching a
 
 ![Side by side comparison of a built-in HTML canvas demo and a Marimo Visualizer Bayesian notebook](docs/screenshots/html-vs-marimo.png)
 
-Single-file HTML demos force the language model to hand-code solvers, charts, dark-mode styles, and controls from scratch in JavaScript. With Marimo Visualizer, the model writes about half as many output tokens in Python and runs real `numpy`, `scipy`, and `scikit-learn` calculations. Learners get draggable LaTeX equations, circular dials, wipe sliders, editable matrices, and playable audio, and every notebook exports as a standalone `.py` file for `marimo edit`.
+Single-file HTML demos force the language model to hand-code solvers, charts, dark-mode styles, and controls from scratch in JavaScript. In four project examples, the model wrote about half as many output tokens in Python as in HTML. It can use real `numpy`, `scipy`, and `scikit-learn` calculations. Learners get draggable LaTeX equations, circular dials, wipe sliders, editable matrices, and playable audio, and every notebook exports as a standalone `.py` file for `marimo edit`.
 
 ## What it renders
 
-The plugin creates an isolated Python environment with `marimo`, `numpy`, `scipy`, `scikit-learn`, `pandas`, `plotly`, `altair`, `matplotlib`, `networkx`, and `wigglystuff`. Every notebook follows LearnHarness light and dark themes, fits narrow and wide chat panes, and exports as a standalone `.py` file.
+With local execution enabled, the plugin creates a Python environment with `marimo`, `numpy`, `scipy`, `scikit-learn`, `pandas`, `plotly`, `altair`, `matplotlib`, `networkx`, and `wigglystuff`. Every notebook follows LearnHarness light and dark themes, fits narrow and wide chat panes, and exports as a standalone `.py` file.
 
 ### Draggable equations, circular dials, and native audio
 
@@ -71,7 +71,9 @@ Switch LearnHarness to light mode or lock a theme in **Settings**. Inline `Tangl
 - LearnHarness `0.9.0` or newer
 - Either [`uv`](https://docs.astral.sh/uv/) (recommended for faster first-run setup) or Python `3.10` or newer with `venv` and `pip` on your `PATH`
 
-The plugin creates an isolated Python virtual environment under its LearnHarness data directory the first time you render a visualizer. If `uv` is present, the plugin uses `uv venv` and `uv pip install`. Otherwise, it falls back automatically to `python -m venv` and `python -m pip install`.
+**Execution is off by default, including upgrades from older settings.** A virtual environment isolates dependencies, not permissions. Validation runs generated Python, and displaying the notebook executes it again. Both can read or change files, access networks and start processes as your user. There is no OS sandbox. Do not enable this mode for untrusted content.
+
+If you accept this, turn on **Trust local Python execution** under **Settings → Plugins → Marimo Visualizer**. The first trusted request prepares the environment inside the plugin data directory. If `uv` is present, the plugin uses `uv venv` and `uv pip install`. Otherwise, it falls back automatically to `python -m venv` and `python -m pip install`.
 
 ## Install
 
@@ -86,7 +88,7 @@ The plugin creates an isolated Python virtual environment under its LearnHarness
 2. In LearnHarness, open **Settings** > **Community plugins** and click the folder button next to **Installed plugins** (or open `plugins/` inside your LearnHarness data folder).
 3. Extract the archive into `marimo-visualizer/dist/` so that `plugins/marimo-visualizer/dist/manifest.json` exists. When updating later, replace only `dist/` and preserve sibling `data/`.
 4. Click **Refresh** in **Installed plugins**, enable **Marimo Visualizer**, and restart LearnHarness if you replaced already-loaded code.
-5. Ask your tutor for any interactive diagram or simulation. The first run prepares the Python virtual environment using `uv` or `pip`, and later sessions start from the cached environment.
+5. For this development branch, review and enable trusted local execution in settings, then ask for an interactive diagram or simulation. The first run prepares the Python virtual environment using `uv` or `pip`, and later sessions start from the cached environment.
 
 ### Install from source
 
@@ -108,14 +110,18 @@ When enabled, the plugin registers five tools for both the `teacher` and `practi
 | Tool | Purpose |
 | --- | --- |
 | `marimo_visualize` | Validate a marimo notebook, save it, and display it inline in the active chat. |
-| `marimo_update_visualizer` | Validate a replacement notebook and update an existing visualizer in place. |
-| `marimo_read_visualizer` | Return stored metadata and full Python source for an existing visualizer. |
+| `marimo_update_visualizer` | Supply `expectedRevision` plus new `code` or one literal `edit: {before, after}` with a unique anchor. Updates validate before committing. |
+| `marimo_read_visualizer` | Read the current or specified `revision` in this chat. Optionally request a 1-based `startLine` and `lineCount` from 1–200. |
 | `marimo_widget_help` | Return tested usage recipes for 26 widget and layout topics across `marimo` and `wigglystuff`. |
-| `marimo_install_package` | Install extra PyPI packages into the plugin virtual environment using `uv` or `pip`. |
+| `marimo_install_package` | Stage packages from the default set or learner-approved extra distribution names. New packages in a live environment require an explicit restart. |
+
+Full replacements and small patches both create a new notebook revision. Control values and keyboard focus may reset. A stale expected revision or ambiguous edit refuses the write; re-read before retrying. **An earlier chat card follows the newest saved revision**; it is not an immutable transcript snapshot. Its Source and Download actions fetch the exact revision displayed when the action starts, not necessarily the one originally created by that message. To recover a particular historical version, call `marimo_read_visualizer` with its revision number before pruning; an unavailable revision fails instead of returning newer code.
+
+Agent read/update tools are host-scoped to the current chat. The local settings UI can see the desktop owner’s full library; the frontend RPC does not supply an authenticated chat ID. Do not share live URLs. Neither chat scoping nor the browser perimeter confines trusted local Python.
 
 ## Portable helpers
 
-Authoring cells can call six short helpers. When the plugin saves a notebook, it expands any referenced helper into a normal `@app.cell` inside the `.py` file. Because the helper code lives in the file itself, downloaded notebooks run in standalone `marimo edit` without extra packages.
+Authoring cells can call six short helpers. When the plugin saves a notebook, it expands any referenced helper into a normal `@app.cell` inside the `.py` file. Because the helper code lives in the file itself, downloaded notebooks run in standalone `marimo edit` with their public Python dependencies and no private LearnHarness module.
 
 | Helper | Behavior |
 | --- | --- |
@@ -132,16 +138,23 @@ Open **Settings** > **Plugins** > **Marimo Visualizer** to adjust plugin behavio
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
+| **Trust local Python execution** | Off | Refuses validation, live rendering and installs until enabled. Turning it off stops live sessions. Source and downloads remain available. |
+| **Approved extra Python packages** | Empty | At most eight reviewed distribution names. Name approval is not a signed wheel or transitive lock. Removing a name blocks new plugin install requests **and activation of a staged package with that name**, including across restarts. This does not uninstall previously active packages or undo installer actions. |
+| **Saddle-point assessment pilot** | Off | Opt in to a native teaching question with an explicit response. No background notebook telemetry. |
 | **Appearance** | `Auto` | Follow the LearnHarness theme or lock notebooks to `Light` or `Dark`. |
 | **Prefer Marimo over built-in HTML demos** | Enabled | Steer teaching and practice agents to call `marimo_visualize` instead of the built-in HTML `demo` tool. |
 | **Show Python source drawer** | Enabled | Add an expandable source viewer and copy action to inline visualizer cards. |
 | **Disconnected session retention** | `2 minutes` | Keep idle Python kernels in memory for `1`, `2`, `5`, or `10` minutes after you leave a chat. |
 
+Only one cooperating plugin activation may use a data directory at a time. If an unclean shutdown leaves an activation claim, quit all LearnHarness instances, confirm no notebook host, kernel or installer for this directory remains, and back up your data before clearing that stale claim. Do not remove it while another instance is running.
+
+In **Notebook maintenance**, turn off Python and wait for shutdown before removing files. Download a backup of anything important. Deletion removes the notebook from the index, attempts to unlink each revision, and reports failures. The separate, confirmed prune action keeps the last five revisions per notebook; older downloads can then fail. It skips unrecognized files. Neither action is secure erasure.
+
 Below the settings rows, the **Python runtime** panel shows runtime health, whether `uv` or `pip` manages the environment, the installed `marimo` version, and a **Restart** button. Expand the package disclosure to inspect installed Python packages.
 
 ## Size and measured performance
 
-All numbers below come from the current build (`npm run pack:release`) and local benchmarks on Windows.
+Historical developer measurements on Windows at baseline `0cb2da6`, not numbers for this upgrade. They do not establish patch-token savings, a latency floor, or a speedup in this branch.
 
 | Metric | Value | Notes |
 | --- | --- | --- |

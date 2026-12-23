@@ -84,18 +84,21 @@ const themeSources = new WeakMap<Document, {
 }>();
 
 const primedOrigins = new WeakMap<Document, Set<string>>();
+let traceId = 0;
 
 export function primeBrowserAssets(doc: Document, baseUrl: string) {
   const origin = new URL(baseUrl).origin;
   let origins = primedOrigins.get(doc);
   if (!origins) primedOrigins.set(doc, origins = new Set());
   if (origins.has(origin)) return;
+  if (origins.size >= 8) origins.delete(origins.values().next().value!);
   origins.add(origin);
 
   const win = doc.defaultView!;
   const primer = doc.createElement("iframe");
   primer.setAttribute("aria-hidden", "true");
   primer.tabIndex = -1;
+  primer.referrerPolicy = "no-referrer";
   primer.setAttribute("sandbox", "allow-scripts allow-same-origin");
   primer.style.cssText = "display:none;position:absolute;width:0;height:0;border:0;pointer-events:none";
   primer.src = `${baseUrl.replace(/\/+$/, "")}/lh-api/warmup`;
@@ -120,8 +123,10 @@ function observeStage(stage: HTMLElement, child: HTMLIFrameElement, origin: stri
   function relayout() {
     child.contentWindow?.postMessage({ type: "lh-marimo-relayout" }, origin);
   }
+  if (typeof win.ResizeObserver !== "function") return;
   const observer = new win.ResizeObserver(([entry]) => {
-    const width = Math.round(entry!.contentRect.width);
+    if (!entry) return;
+    const width = Math.round(entry.contentRect.width);
     if (Math.abs(width - lastStageWidth) < 2) return;
     lastStageWidth = width;
     cancel();
@@ -137,7 +142,8 @@ function addResizeGrip(root: HTMLElement, initial: number, signal: AbortSignal) 
   const grip = element(root, "div", "grip");
   grip.tabIndex = 0;
   grip.setAttribute("role", "separator");
-  grip.setAttribute("aria-label", "Notebook height (double-click to reset auto-height)");
+  grip.setAttribute("aria-orientation", "horizontal");
+  grip.setAttribute("aria-label", "Notebook height. Use Up or Down to resize; Home to restore auto-height.");
   grip.title = "Drag to resize · Double-click to reset auto-height";
   grip.setAttribute("aria-valuemin", "240");
   grip.setAttribute("aria-valuemax", "1400");
@@ -189,7 +195,7 @@ function addResizeGrip(root: HTMLElement, initial: number, signal: AbortSignal) 
   }, { signal });
   return {
     autoResize(px: number) {
-      lastAuto = px + grip.offsetHeight;
+      lastAuto = Math.min(1200, px + grip.offsetHeight);
       if (!manual) resize(lastAuto, false);
     },
   };
@@ -239,11 +245,15 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
   let io: IntersectionObserver | undefined;
   if (!visible) {
     status.hidden = true;
-    let scrollRoot: Element | null = root.parentElement;
+    function containerOf(el: Element): Element | null {
+      const tree = el.getRootNode?.();
+      return el.assignedSlot || el.parentElement || (tree && "host" in tree ? (tree as ShadowRoot).host : null);
+    }
+    let scrollRoot: Element | null = containerOf(root);
     while (scrollRoot && scrollRoot !== doc.documentElement) {
       const ov = win.getComputedStyle(scrollRoot).overflowY;
       if (ov === "auto" || ov === "scroll") break;
-      scrollRoot = scrollRoot.parentElement;
+      scrollRoot = containerOf(scrollRoot);
     }
     io = new win.IntersectionObserver(entries => {
       if (!io || !entries.length) return;
@@ -277,23 +287,32 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     status.hidden = false;
   }
   function fail(text: string) {
-    error.textContent = text;
+    error.textContent = text.slice(0, 1500);
     details.open = false;
     banner.hidden = false;
     status.hidden = true;
   }
+  // Never launch Python from a cached card until the persisted local trust choice is known.
+  const trusted = () => store.state.loaded && store.state.settings.trustLocalPython === true;
   async function start() {
-    if (starting || signal.aborted) return;
+    if (starting || signal.aborted || !trusted()) return;
     starting = true;
     progress.textContent = "Warming Python & marimo runtime…";
     try { await store.ensureReady(); }
     catch (reason) {
-      if (!signal.aborted && !frame) fail(message(reason));
+      if (!signal.aborted && trusted() && !frame) fail(message(reason));
     } finally { starting = false; }
   }
   function render() {
     if (signal.aborted) return;
-    const { runtime, loading, error } = store.state;
+    const { runtime, loaded, loading, error } = store.state;
+    root.dataset.inactive = String(!trusted());
+    if (!trusted()) {
+      clearFrame();
+      progress.textContent = !loaded ? (error || "Loading visualizer settings…") :
+        "Live Python is off. You can still view or download the source. Enable trusted local Python in Settings to run it.";
+      return;
+    }
     if (!visible) {
       if (runtime.phase === "ready" && runtime.baseUrl) primeBrowserAssets(doc, runtime.baseUrl);
       return;
@@ -328,9 +347,24 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     timedOut = false;
     child.title = options.title;
     child.inert = true;
+    child.referrerPolicy = "no-referrer";
     child.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-downloads allow-popups");
     applyTheme(child);
     let ready = false;
+    let revealed = false;
+    const id = ++traceId;
+    const clock = win.performance;
+    const navigationStart = clock?.now();
+    // Diagnostic hints only: neither bridge receipt nor removing opacity proves pixels/input.
+    // Bounded buffer per phase; live observers can correlate by this non-identifying navigation id.
+    function note(phase: "bridge-ready" | "paint-hint" | "reveal-after-hint" | "reveal-fallback") {
+      if (navigationStart === undefined) return;
+      const name = `lh-marimo:navigation:${phase}`;
+      try {
+        clock.clearMeasures(name);
+        clock.measure(name, { start: navigationStart, end: clock.now(), detail: { id } });
+      } catch { /* Unsupported User Timing API must not affect a card. */ }
+    }
     let painted = false;
     let fallbackElapsed = false;
     let renderFailed = false;
@@ -345,7 +379,9 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
       sent = key;
     };
     function reveal() {
-      if (!ready || (!painted && (renderFailed || !fallbackElapsed))) return;
+      if (revealed || !ready || (!painted && (renderFailed || !fallbackElapsed))) return;
+      revealed = true;
+      note(painted ? "reveal-after-hint" : "reveal-fallback");
       win.clearTimeout(fallback);
       win.clearTimeout(renderWatchdog);
       status.hidden = true;
@@ -370,12 +406,15 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
       if (!painted) fallback = win.setTimeout(() => { fallbackElapsed = true; reveal(); }, 1800);
     }, { signal: nav, once: true });
     win.addEventListener("message", event => {
-      if (event.source !== child.contentWindow || event.origin !== origin) return;
+      if (!child.contentWindow || event.source !== child.contentWindow || event.origin !== origin) return;
       const data = event.data;
-      switch (data?.type) {
+      if (!data || typeof data !== "object" || Array.isArray(data)) return;
+      switch (data.type) {
         case "lh-marimo-ready":
+          if (ready) return;
+          note("bridge-ready");
           win.clearTimeout(timeout);
-          if (!ready) observeStage(stage, child, origin, nav);
+          observeStage(stage, child, origin, nav);
           ready = true;
           if (!painted && !renderFailed && renderWatchdog === undefined) {
             renderWatchdog = win.setTimeout(() => {
@@ -388,14 +427,16 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
           reveal();
           break;
         case "lh-marimo-painted":
+          if (painted) return;
+          note("paint-hint");
           painted = true;
           reveal();
           break;
         case "lh-marimo-resize":
-          if (Number.isFinite(data.height)) sizer.autoResize(data.height);
+          if (Number.isFinite(data.height) && data.height > 0) sizer.autoResize(data.height);
           break;
         case "lh-marimo-error":
-          if (typeof data.message === "string") {
+          if (typeof data.message === "string" && data.message && !renderFailed) {
             renderFailed = true;
             fail(data.message);
           }
@@ -406,7 +447,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     stage.append(child);
   }
   function reload() {
-    if (signal.aborted) return;
+    if (signal.aborted || !trusted()) return;
     clearFrame();
     const refreshRuntime = timedOut || store.state.runtime.phase !== "ready";
     if (refreshRuntime) void start();

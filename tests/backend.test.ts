@@ -14,9 +14,12 @@ import { DEFAULT_SETTINGS, MAX_CODE_BYTES, RPC_OPS, TOOL_NAMES, TOPICS, buildNot
   isMarimoToolDetails, isValidRouteSlug, isValidVisualizerId, normalizePackageList,
   normalizeSettings, parseSettings, parseSettingsPatch, slugifyTitle, stripBom } from "../src/contract.ts";
 import { normalizeNotebookSource } from "../src/helpers.ts";
-import { buildTeacherInstructions, getWidgetHelp, SAMPLE_ML_NOTEBOOK } from "../src/instructions.ts";
+import { buildTeacherInstructions, getWidgetHelp } from "../src/instructions.ts";
 import { MarimoRuntime, resolvePythonInstaller } from "../src/marimo-server.ts";
 import { Store } from "../src/store.ts";
+
+import { SAMPLE_ML_NOTEBOOK } from "./fixtures/sample-ml-notebook.ts";
+import { checkRuntimeAdmission } from "./runtime-fixtures.ts";
 
 function temp(t: TestContext) {
   const path = fs.mkdtempSync(join(tmpdir(), "lh-marimo-"));
@@ -173,8 +176,9 @@ test("contract guards Python inputs, identifiers and settings bounds", () => {
 test("legacy sidebar settings are ignored on load and omitted on save", t => {
   const dir = temp(t);
   const file = join(dir, "settings.json");
-  const preferences = { themeMode: "dark", includeCode: false, preferOverDemo: true, sessionTtlSeconds: 90 };
-  const legacy = { ...preferences, version: 1, revision: 5, showLabInSidebar: true, autoOpenSidePanel: "invalid", defaultHeightPx: 500 };
+  const preferences = { trustLocalPython: false, allowedExtraPackages: [], enableSaddleAssessment: false, themeMode: "dark", includeCode: false, preferOverDemo: true, sessionTtlSeconds: 90 };
+  const { trustLocalPython: _trust, allowedExtraPackages: _allow, enableSaddleAssessment: _pilot, ...legacyOnly } = preferences;
+  const legacy = { ...legacyOnly, version: 1, revision: 5, showLabInSidebar: true, autoOpenSidePanel: "invalid", defaultHeightPx: 500 };
   assert.deepEqual(normalizeSettings(legacy), preferences);
   fs.writeFileSync(file, JSON.stringify(legacy));
   const store = new Store(dir);
@@ -271,13 +275,14 @@ test("activation, validation retry, update, read, sample, instructions and idemp
     handle(name, handler) { handlers.set(name, handler); return () => { handlers.delete(name); }; },
     events: { emit(topic: string) { events.push(topic); }, on() { return () => {}; } },
   } satisfies Partial<PluginBackendContext>;
+  const normalize = t.mock.method(MarimoRuntime.prototype, "normalizeCode", async (raw: string) => normalizeNotebookSource(raw));
   const validate = t.mock.method(MarimoRuntime.prototype, "validateCode", async (code: string) => code === "broken"
     ? { ok: false, stage: "runtime", error: "NameError", warnings: [], durationMs: 1 }
     : { ok: true, warnings: [], durationMs: 10 });
   const dispose = activate(ctx as Partial<PluginBackendContext> as PluginBackendContext);
   try {
     assert.deepEqual([...handlers.keys()].sort(), Object.values(RPC_OPS).sort());
-    assert.match(instructions, /ALWAYS call `marimo_visualize` instead of the built-in `demo`/);
+    assert.match(instructions, /local python execution is off/i);
     await t.test("idle server settings persist without starting Python", async () => {
       await handlers.get(RPC_OPS.updateSettings)!({ patch: { preferOverDemo: false, includeCode: false, sessionTtlSeconds: 300 } });
       const saved = new Store(ctx.dataDirectory).loadSettings();
@@ -291,6 +296,36 @@ test("activation, validation retry, update, read, sample, instructions and idemp
     const available = tools!.create({ chatId: "chat", agent: "teacher" });
     const invoke = (name: string, args: object) => available.find(tool => tool.name === name)!.execute("call", args);
     const call = (code: string) => invoke(TOOL_NAMES.visualize, { ...draft, code });
+    await assert.rejects(call("pass"), /local python is off/i);
+    assert.throws(() => handlers.get(RPC_OPS.ensureReady)!(undefined), /local python is off/i);
+    assert.throws(() => handlers.get(RPC_OPS.restart)!(undefined), /local python is off/i);
+    await assert.rejects(invoke(TOOL_NAMES.installPackage, { packages: ["numpy"] }), /local python is off/i);
+    // The explicit host-side grant, not the agent, enables execution.
+    await handlers.get(RPC_OPS.updateSettings)!({ patch: { trustLocalPython: true } });
+    assert.match(instructions, /marimo_visualize/);
+    await t.test("removing an approved staged name refuses restart before touching the active runtime", async () => {
+      await handlers.get(RPC_OPS.updateSettings)!({ patch: { allowedExtraPackages: ["reviewed-extra"] } });
+      const state = { ...((await handlers.get(RPC_OPS.getState)!(undefined)) as { runtime: MarimoRuntime["status"] }).runtime,
+        pendingPackages: ["reviewed_extra"] };
+      const readStatus = t.mock.getter(MarimoRuntime.prototype, "status", () => state);
+      const restart = t.mock.method(MarimoRuntime.prototype, "restart", async () => state);
+      try {
+        // Submit revoke and restart in the same turn; the RPC must observe queued policy.
+        const revoke = handlers.get(RPC_OPS.updateSettings)!({ patch: { allowedExtraPackages: [] } });
+        const attempt = handlers.get(RPC_OPS.restart)!(undefined) as Promise<unknown>;
+        await revoke; await assert.rejects(attempt, /not approved/i);
+        assert.equal(restart.mock.callCount(), 0);
+        await handlers.get(RPC_OPS.updateSettings)!({ patch: { allowedExtraPackages: ["reviewed-extra"] } });
+        await handlers.get(RPC_OPS.restart)!(undefined);
+        assert.equal(restart.mock.callCount(), 1);
+      } finally {
+        readStatus.mock.restore(); restart.mock.restore();
+        await handlers.get(RPC_OPS.updateSettings)!({ patch: { allowedExtraPackages: [] } });
+      }
+    });
+    await assert.rejects(invoke(TOOL_NAMES.installPackage, { packages: ["not-in-policy"] }), /not approved/i);
+    await assert.rejects(invoke(TOOL_NAMES.visualize, { ...draft, packages: ["not-in-policy"] }), /not approved/i);
+    assert.equal(normalize.mock.callCount(), 0);
     await assert.rejects(call("é".repeat(MAX_CODE_BYTES / 2 + 1)), /bytes/);
     await assert.rejects(call("@app.cell\ndef _():\n    lh_palette()\n    return\n#".padEnd(MAX_CODE_BYTES)), /bytes/);
     const help = await invoke(TOOL_NAMES.widgetHelp, { widgets: ["ScatterWidget", "mo.ui.altair_chart", "PLAYSLIDER"] });
@@ -311,16 +346,30 @@ test("activation, validation retry, update, read, sample, instructions and idemp
     const { details } = await call(draft.code);
     assert.ok(isMarimoToolDetails(details));
     const visualizerId = details.visualizerId;
-    await invoke(TOOL_NAMES.update, { visualizerId, code: "broken" });
+    await invoke(TOOL_NAMES.update, { visualizerId, expectedRevision: 1, code: "broken" });
     assert.equal(new Store(ctx.dataDirectory).getVisualizer(visualizerId).revision, 1);
     const replacement = "@app.cell\ndef _():\n    # new\n    lh_palette()\n    return";
-    const updated = await invoke(TOOL_NAMES.update, { visualizerId, code: replacement });
+    const updated = await invoke(TOOL_NAMES.update, { visualizerId, expectedRevision: 1, code: replacement });
     const persisted = new Store(ctx.dataDirectory).getVisualizerWithSource(visualizerId).code;
     assert.equal(persisted, validate.mock.calls.at(-1)!.arguments[0]);
     assert.match(persisted, /def _\(lh_palette\):/);
     assert.ok(isMarimoToolDetails(updated.details));
     assert.equal(updated.details.revision, 2);
     assert.match(JSON.stringify((await invoke(TOOL_NAMES.read, { visualizerId })).content), /# new/);
+    const foreign = tools!.create({ chatId: "other-chat", agent: "practice" });
+    for (const name of [TOOL_NAMES.read, TOOL_NAMES.update]) {
+      await assert.rejects(foreign.find(t => t.name === name)!.execute("x", { visualizerId, expectedRevision: 2, code: "pass" }), /not found in this chat/i);
+    }
+    await assert.rejects(invoke(TOOL_NAMES.update, { visualizerId, expectedRevision: 1, code: "pass" }), /stale revision/i);
+    await assert.rejects(invoke(TOOL_NAMES.update, { visualizerId, expectedRevision: 2, edit: { before: "def ", after: "bad" } }), /exactly once/i);
+    assert.throws(() => handlers.get(RPC_OPS.deleteVisualizer)!({ id: visualizerId, expectedRevision: 2 }), /turn off/i);
+    const patched = await invoke(TOOL_NAMES.update, { visualizerId, expectedRevision: 2, edit: { before: "# new", after: "# changed" } });
+    assert.ok(isMarimoToolDetails(patched.details));
+    assert.equal(patched.details.revision, 3);
+    const historic = await handlers.get(RPC_OPS.getSource)!({ id: visualizerId, expectedRevision: 2 }) as { code: string; revision: number };
+    assert.equal(historic.code, persisted); assert.equal(historic.revision, 2);
+    const windowed = await invoke(TOOL_NAMES.read, { visualizerId, revision: 2, startLine: 1, lineCount: 1 });
+    assert.deepEqual(windowed.content[0], { type: "text", text: `${JSON.stringify(windowed.details)}\n${persisted.split("\n")[0]}` });
     const sample = await call(SAMPLE_ML_NOTEBOOK);
     assert.ok(isMarimoToolDetails(sample.details));
     const store = new Store(ctx.dataDirectory);
@@ -328,9 +377,25 @@ test("activation, validation retry, update, read, sample, instructions and idemp
     assert.equal(saved.sessionId, "chat");
     assert.equal(saved.code, SAMPLE_ML_NOTEBOOK);
     assert.deepEqual(await handlers.get(RPC_OPS.getSource)!({ id: saved.id }), saved);
-    store.deleteVisualizer(saved.id);
+    // Simulate a noncooperative validation adapter. A trust revocation must
+    // still prevent committing even when that adapter reports success.
+    let entered!: () => void, finish!: () => void;
+    const started = new Promise<void>(r => { entered = r; });
+    const paused = new Promise<void>(r => { finish = r; });
+    validate.mock.mockImplementationOnce(async () => { entered(); await paused; return { ok: true, warnings: [], durationMs: 10 }; });
+    const interrupted = invoke(TOOL_NAMES.update, { visualizerId, expectedRevision: 3, edit: { before: "# changed", after: "# revoked" } });
+    await started;
+    await handlers.get(RPC_OPS.updateSettings)!({ patch: { trustLocalPython: false } });
+    finish(); await assert.rejects(interrupted, { name: "AbortError" });
+    assert.equal(store.getVisualizer(visualizerId).revision, 3);
+    assert.deepEqual(await handlers.get(RPC_OPS.pruneRevisions)!(undefined), { removed: 0, retained: 4, errors: 0 });
+    assert.throws(() => handlers.get(RPC_OPS.deleteVisualizer)!({ id: visualizerId, expectedRevision: 1 }), /revision|conflict|stale/i);
+    await handlers.get(RPC_OPS.deleteVisualizer)!({ id: saved.id, expectedRevision: 1 });
+    await assert.rejects(invoke(TOOL_NAMES.read, { visualizerId: saved.id }), /not found/i);
     assert.deepEqual(store.listVisualizers().map(record => record.id), [visualizerId]);
-    assert.deepEqual(events, [TOPICS.settingsChanged, TOPICS.visualizerCreated, TOPICS.visualizerUpdated, TOPICS.visualizerCreated]);
+    assert.deepEqual(events.filter(v => v !== TOPICS.runtimeStatus),
+      [...Array<string>(6).fill(TOPICS.settingsChanged), TOPICS.visualizerCreated, TOPICS.visualizerUpdated,
+        TOPICS.visualizerUpdated, TOPICS.visualizerCreated, TOPICS.settingsChanged, TOPICS.visualizerDeleted]);
   } finally { await cleanup(); await dispose(); }
   assert.equal(handlers.size, 0);
   assert.equal(tools, undefined);
@@ -365,6 +430,7 @@ test("real uv environment, single-flight ASGI, protected validation, sample rout
     assert.ok(status.installedPackages.includes("numpy"));
     assert.ok(status.installedPackages.includes("networkx"));
     const base = status.baseUrl!;
+    await t.test("private runtime route, source, request cancellation and bounded concurrency", () => checkRuntimeAdmission(runtime, base));
     await t.test("failed offline install keeps the same healthy server throughout", async () => {
       phases.length = 0;
       const offline = process.env.UV_OFFLINE;
