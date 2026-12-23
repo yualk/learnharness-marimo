@@ -113,6 +113,28 @@ try:
 except Exception as _vf_err:
     sys.stderr.write(f'[lh-marimo] virtual-file grace patch skipped: {_vf_err}\n')
 
+try:
+    from wigglystuff import TangleLatex as _LHTangleLatex
+    _tangle_esm = str(getattr(_LHTangleLatex, '_esm', ''))
+    _tangle_old = """  function scheduleSave() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      model.save_changes();
+    }, 50);
+  }"""
+    _tangle_new = """  function scheduleSave() {
+    if (saveTimer) return;
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      model.save_changes();
+    }, 35);
+  }"""
+    if _tangle_old in _tangle_esm:
+        _LHTangleLatex._esm = _tangle_esm.replace(_tangle_old, _tangle_new, 1)
+except Exception:
+    pass
+
 asset_root = f'/lh-assets/marimo-{marimo.__version__}'
 static_dir = Path(marimo.__file__).parent / '_static'
 assets = sorted(path.name for path in (static_dir / 'assets').iterdir()
@@ -306,21 +328,38 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
  let widgetSheet;
  const widgets = 'marimo-anywidget, marimo-stat, marimo-callout-output, marimo-matrix, marimo-table, marimo-slider, marimo-range-slider, marimo-image-comparison, marimo-vega, marimo-plotly, marimo-button[data-kind*="neutral"], marimo-button:not([data-kind])';
  let plots;
+ let visualSiblings;
  let layoutState = {expanded:false, availableHeight:0};
  const compactPlots = new WeakMap();
  const lastPlotWidth = new WeakMap();
+ const lastSiblingHeight = new WeakMap();
  const relayoutingPlots = new WeakSet();
  const boundPlots = new WeakSet();
  const expectedSizes = new WeakMap();
  const pendingPlots = new Map();
+ const rowSelector = ':is([style*="flex-flow: wrap"], [style*="flex-direction: row"], [style*="flex-direction:row"]):has(> :nth-child(2))';
  const sizeChanged = (plot, {width, height}) => plot.layout.autosize !== false ||
    Math.abs((plot.layout.height || 0) - height) >= 2 || Math.abs((plot.layout.width || 0) - width) >= 2 ||
    Math.abs((plot._fullLayout.height || 0) - height) >= 2 || Math.abs((plot._fullLayout.width || 0) - width) >= 2;
- const computeManagedHeight = (layout, width) => {
+ const pairedVisualHeight = (target, maxH) => {
+   const row = target?.closest?.(rowSelector);
+   if (!row?.querySelectorAll) return 0;
+   let best = 0;
+   for (const sib of row.querySelectorAll('marimo-anywidget, marimo-image-comparison')) {
+     if (sib === target || sib.contains?.(target)) continue;
+     const box = sib.querySelector?.('.lh-smooth-compare, .lh-cmp') || sib.shadowRoot?.querySelector?.('.lh-smooth-compare, .lh-cmp, canvas, img') || sib;
+     const h = Math.round(box.getBoundingClientRect().height);
+     if (h >= 220 && h <= maxH && h > best) best = h;
+   }
+   return best;
+ };
+ const computeManagedHeight = (target, layout, width) => {
    const {expanded, availableHeight} = layoutState;
    const expandedBudget = expanded && availableHeight > 450
      ? Math.round(Math.max(420, Math.min(680, availableHeight * 0.64))) : 0;
    const base = Number(layout?.meta?.lhBaseHeight) || Number(layout?.height) || 360;
+   const paired = pairedVisualHeight(target, expandedBudget ? Math.max(expandedBudget, 580) : 480);
+   if (paired >= 220) return paired;
    const inlineCap = Math.min(440, Math.round(base * 1.18));
    const inlineTarget = width < 440
      ? Math.max(240, Math.min(base, Math.round(width * 0.85)))
@@ -329,8 +368,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      ? Math.max(inlineTarget, Math.min(expandedBudget, Math.round(Math.max(400, width * 0.65))))
      : inlineTarget;
  };
- const isSinglePlot = target => !layoutState.expanded &&
-   !target.closest?.(':is([style*="flex-flow: wrap"], [style*="flex-direction: row"], [style*="flex-direction:row"]):has(> :nth-child(2))');
+ const isSinglePlot = target => !layoutState.expanded && !target.closest?.(rowSelector);
  const wrapPlotlyReact = () => {
    const P = window.Plotly;
    if (!P || typeof P.react !== 'function' || P.react.__lhWrapped) return;
@@ -349,7 +387,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
            if (host.classList.contains('lh-single-plot') !== single) host.classList.toggle('lh-single-plot', single);
            const width = Math.round(host.getBoundingClientRect().width);
            if (width > 0) {
-             const height = computeManagedHeight(layout, width);
+             const height = computeManagedHeight(host, layout, width);
              host.classList.add('lh-managed');
              host.style.setProperty('--lh-plot-height', height + 'px');
              expectedSizes.set(gd, {width, height});
@@ -431,7 +469,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
        changes = original;
      }
      if (managed) {
-       const height = computeManagedHeight(layout, width);
+       const height = computeManagedHeight(target, layout, width);
        target.classList.add('lh-managed');
        target.style.setProperty('--lh-plot-height', height + 'px');
        const expected = {width:Math.round(width), height};
@@ -486,6 +524,22 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
          }
        }
      }).observe(shadow, {childList:true, subtree:true, attributes:true, attributeFilter:['style','height','width']});
+   }
+   if (widget.localName === 'marimo-anywidget' || widget.localName === 'marimo-image-comparison') {
+     visualSiblings ??= new ResizeObserver(entries => {
+       for (const {target, contentRect} of entries) {
+         const h = Math.round(contentRect.height);
+         if (h < 220 || Math.abs(h - (lastSiblingHeight.get(target) ?? -1)) < 4) continue;
+         lastSiblingHeight.set(target, h);
+         const row = target.closest?.(rowSelector);
+         if (!row?.querySelectorAll) continue;
+         for (const peer of row.querySelectorAll('marimo-plotly.lh-managed')) {
+           const w = peer.getBoundingClientRect().width;
+           if (w > 0) queuePlot(peer, w);
+         }
+       }
+     });
+     visualSiblings.observe(widget);
    }
    if (widget.localName === 'marimo-image-comparison') {
      let lastWidth;

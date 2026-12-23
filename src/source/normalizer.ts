@@ -113,6 +113,54 @@ const helpers = {
             except TypeError:
                 pass
         return mo.ui.table(data, **(defaults | options))`,
+  lh_compare: `    def lh_compare(before, after, *, before_label="Original", after_label="After", value=50.0):
+        import base64, io, anywidget, marimo as mo, numpy as np, traitlets
+        from PIL import Image
+        def _uri(arr):
+            buf = io.BytesIO()
+            Image.fromarray(np.asarray(arr, dtype=np.uint8)).save(buf, format="PNG", compress_level=1)
+            return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+        b_arr = np.asarray(before, dtype=np.uint8)
+        h, w = int(b_arr.shape[0]), int(b_arr.shape[1])
+        class _LHCompare(anywidget.AnyWidget):
+            before_src = traitlets.Unicode("").tag(sync=True)
+            after_src = traitlets.Unicode("").tag(sync=True)
+            before_label = traitlets.Unicode("Original").tag(sync=True)
+            after_label = traitlets.Unicode("After").tag(sync=True)
+            aspect = traitlets.Unicode("3 / 2").tag(sync=True)
+            position = traitlets.Float(50.0).tag(sync=True)
+            def set_after(self, img, label=None):
+                self.after_src = _uri(img)
+                if label is not None:
+                    self.after_label = str(label)
+            _esm = (
+                'export function render({ model, el }) {'
+                'const box = document.createElement("div"); box.className = "lh-smooth-compare";'
+                'box.style.cssText = "position:relative;width:100%;max-height:min(62vh,540px);aspect-ratio:" + (model.get("aspect") || "3 / 2") + ";margin-inline:auto;overflow:hidden;border-radius:6px;user-select:none;touch-action:none;background:#0f172a;";'
+                'const afterImg = document.createElement("img"), beforeImg = document.createElement("img");'
+                'for (const img of [afterImg, beforeImg]) { img.draggable = false; img.style.cssText = "position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;"; }'
+                'const line = document.createElement("div"); line.style.cssText = "position:absolute;top:0;bottom:0;width:2px;background:rgba(255,255,255,0.88);pointer-events:none;transform:translateX(-1px);";'
+                'const knob = document.createElement("div"); knob.textContent = "‹ ›"; knob.style.cssText = "position:absolute;top:50%;transform:translate(-50%,-50%);padding:3px 7px;border-radius:999px;background:rgba(15,23,42,0.82);color:#f8fafc;border:1px solid rgba(255,255,255,0.5);font:600 12px/1 system-ui,sans-serif;pointer-events:none;";'
+                'const tagCss = "position:absolute;bottom:8px;padding:2px 7px;border-radius:4px;background:rgba(15,23,42,0.72);color:#f1f5f9;font:500 11px/1.3 system-ui,sans-serif;pointer-events:none;";'
+                'const lTag = document.createElement("span"), rTag = document.createElement("span");'
+                'lTag.style.cssText = tagCss + "left:8px;"; rTag.style.cssText = tagCss + "right:8px;";'
+                'const slider = document.createElement("input"); slider.type = "range"; slider.min = "0"; slider.max = "100"; slider.step = "0.5";'
+                'slider.setAttribute("aria-label", "Before and after comparison position");'
+                'slider.style.cssText = "position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize;";'
+                'let pos = Number(model.get("position") ?? 50);'
+                'const applyPos = v => { pos = Math.max(0, Math.min(100, Number(v))); beforeImg.style.clipPath = "inset(0 " + (100 - pos) + "% 0 0)"; line.style.left = pos + "%"; knob.style.left = pos + "%"; slider.value = String(pos); };'
+                'slider.addEventListener("input", () => applyPos(slider.value));'
+                'slider.addEventListener("change", () => { model.set("position", pos); model.save_changes(); });'
+                'box.append(afterImg, beforeImg, line, knob, lTag, rTag, slider); el.replaceChildren(box);'
+                'beforeImg.src = model.get("before_src") || ""; afterImg.src = model.get("after_src") || "";'
+                'lTag.textContent = model.get("before_label") || "Original"; rTag.textContent = model.get("after_label") || "After"; applyPos(pos);'
+                'let seq = 0;'
+                'const onAfter = () => { const next = model.get("after_src"); if (!next) return; const id = ++seq; const p = new Image(); p.src = next; (p.decode ? p.decode() : Promise.resolve()).catch(() => {}).then(() => { if (id === seq) afterImg.src = next; }); };'
+                'const onLabel = () => { rTag.textContent = model.get("after_label") || "After"; };'
+                'model.on("change:after_src", onAfter); model.on("change:after_label", onLabel);'
+                'return () => { model.off("change:after_src", onAfter); model.off("change:after_label", onLabel); }; }'
+            )
+        return mo.ui.anywidget(_LHCompare(before_src=_uri(b_arr), after_src=_uri(after), before_label=str(before_label), after_label=str(after_label), aspect=f"{w} / {h}", position=float(value)))`,
   lh_scatter_xy: `    def lh_scatter_xy(w):
         import numpy as np
         if not w.data:

@@ -6,7 +6,7 @@ export function buildTeacherInstructions(settings: PluginSettings): string {
     : "Use `marimo_visualize` for reactive Python lessons when better than `demo`.";
   return `${routing}
 
-Ask a question. Invite a prediction. Let one control drive linked live visuals (response + phase plane) side by side: mo.hstack([left, right], widths="equal", wrap=True); stack at 320px. Give a plain takeaway with value and units, not color alone. Collapse secondary tables/proofs in mo.accordion. Keep summaries visible.
+Ask a question. Fit on one screen; vary layout by action (layout help: equationbench, manipulation, transform, comparator, scope). Let one control drive linked live visuals (mo.hstack([left, right], widths="equal", wrap=True); stack at 320px). Give a plain takeaway with value and units, not color alone. Collapse secondary tables/proofs in mo.accordion.
 
 Choose the strongest widget:
 Equation coefficients: TangleLatex (≤55 visible chars); values vs committed_values ghost curve; offline: native equation + slider
@@ -17,22 +17,22 @@ Grids/mazes/DP: GridDraw
 Graphs/DAGs/PageRank: EdgeDraw
 Clustering/regression: ScatterWidget; sketch curves: SplineDraw/BezierCurve
 2D fields/kernels: HeatmapSelect
-Images/SVD: mo.image_compare
+Images/SVD: lh_compare or mo.image_compare
 Waves/harmonics/beats: mo.audio
 Subgroups/Simpson: mo.ui.altair_chart brush + lh_table (quiet mo.ui.table)
 Transforms/Markov chains: mo.ui.matrix
 Bayesian updates/Monte Carlo/steps: mo.state buttons + TangleDistribution
 3D clouds/eigenvectors: ThreeWidget; feature brushing: ParallelCoordinates; ranking: SortableList
-2–4 live readings with units: lh_metrics (unboxed type strip, not bold middot lists or KPI cards)
+2–4 live readings with units: lh_metrics (unboxed strip, not KPI cards)
 KPIs/thresholds: mo.stat/mo.callout sparingly; caption each stat
 Intervals: mo.ui.range_slider; counts: mo.ui.number; scalar: mo.ui.slider(...,show_value=True)
 Playback: PlaySlider; inline: TangleChoice/TangleSlider
 Slow fits/tabs: @mo.cache, mo.lazy, mo.ui.form
 
 Always call marimo_widget_help before unfamiliar widgets; ask for layout, predict, reference or offline. Wrap wigglystuff in mo.ui.anywidget. Fix axis ranges while scrubbing. No raw HTML SVG.
-Preinstalled: numpy, scipy, scikit-learn, pandas, plotly, altair, matplotlib, networkx, wigglystuff; synthesize images locally.
-Helpers: lh_metrics(...), lh_dark(), lh_palette(), lh_scatter_xy(w), lh_graph_from(w), lh_mpl() (no pyplot), lh_plotly(fig, height=360) (selectable=True), lh_altair(chart), lh_line(label).
-Unfenced Python; auto header/footer. @app.cell then def _(...): deps as args. Import marimo as mo + libs first. Controls upstream, values downstream. Globals once, _locals, return tuples. Display before bare return (never display inside if/else). Bound grids/samples; n_jobs=1. Fix and retry. marimo_read_visualizer then marimo_update_visualizer: expectedRevision + unique literal edit:{before,after} or code.`;
+Preinstalled: numpy, scipy, scikit-learn, pandas, plotly, altair, matplotlib, networkx, wigglystuff.
+Helpers: lh_metrics(...), lh_compare(...), lh_dark(), lh_palette(), lh_scatter_xy(w), lh_graph_from(w), lh_mpl() (no pyplot), lh_plotly(fig, height=360) (selectable=True), lh_altair(chart), lh_line(label).
+Unfenced Python; auto header/footer. @app.cell def _(...): deps as args. Import marimo as mo + libs first. Controls upstream, values downstream. Globals once, _locals, return tuples. Display before bare return (never display inside if/else). Bound grids; n_jobs=1. Fix & retry. marimo_read_visualizer then marimo_update_visualizer: expectedRevision + unique literal edit:{before,after} or code.`;
 }
 
 const comparisonTable = `Show 4–8 summary rows beside or below the brush: lh_table(rows, text_justify_columns={"n": "right", "Slope": "right"}, format_mapping={"Slope": lambda s: f"↗ +{s:.2f}" if s > 0 else f"↘ −{abs(s):.2f}" if s < 0 else "→ 0.00"}). Use signed cues (↗ +0.68, ↘ −0.50), not color alone. Collapse only raw observations: mo.accordion({"Inspect rows":lh_table(rows)}).`;
@@ -58,7 +58,7 @@ const WIDGET_RECIPES = {
   stat: `Use mo.stat or mo.callout sparingly when KPIs or threshold warnings genuinely clarify—skip decorative card grids when a crisp inline mo.md readout or compact summary table is clearer. When using a row of stats, put a short caption on every card so heights match: mo.hstack([mo.stat(value=f"{peak:.1f} V",label="Peak",caption="Measured"),mo.stat(value=f"{limit-peak:+.1f} V",label="Headroom",caption="To limit")], widths="equal", wrap=True). Keep mo.callout(..., kind="neutral"|"info"|"warn"|"success") concise.`,
   metrics: `lh_metrics(("Rise (90%)", f"{rise:.2f}", "s"), ("Peak", f"{peak:.3f}", "m", f"{overshoot:.1f}% overshoot")). Show 2–4 live readings with units in an unboxed Swiss/Tufte typographic strip. Keep fixed decimal precision per reading; use the optional fourth field for context. No card boxes or bold middot markdown lists.`,
   state: `get_s,set_s=mo.state(0); step=mo.ui.button(label="Step +1",on_click=lambda _: set_s(lambda v:v+1)); reset=mo.ui.button(label="Reset",on_click=lambda _: set_s(0)). Display both; read get_s() downstream. Event-only updates; append new lists, not mutation/resampling.`,
-  media: `Generate matched uint8 (H,W,3) NumPy arrays about 300–420px wide. Reserve their aspect ratio to prevent layout shifts: mo.style(mo.image_compare(before_rgb,after_rgb,value=50,width="100%"), width="100%", aspect_ratio=f"{W} / {H}"); value is %. For mo.audio(src=wave_1d,rate=44100), use 2–3s clips with a short fade-in/out envelope to avoid clicks. Chrome shows 0:00 for sub-second clips. For amplitude use normalize=False, samples in [-1,1].`,
+  media: `Prefer lh_compare(before_rgb, after_rgb, before_label="Original", after_label="After") created once upstream and updated in-place downstream via w.set_after(new_rgb, label="Rank k") for zero-flicker atomic swaps that preserve wipe position. Fallback: generate matched uint8 (H,W,3) NumPy arrays about 300–420px wide and wrap mo.style(mo.image_compare(before_rgb,after_rgb,value=50,width="100%"), width="100%", aspect_ratio=f"{W} / {H}"); value is %. For mo.audio(src=wave_1d,rate=44100), use 2–3s clips with a short fade-in/out envelope to avoid clicks. Chrome shows 0:00 for sub-second clips. For amplitude use normalize=False, samples in [-1,1].`,
   perf: `@mo.cache fits, not display sliders; keys include args/closure. Defer tabs: mo.lazy(lambda: build_tab()). Submit: f=mo.ui.form(mo.md("{a} {b}").batch(a=control_a,b=control_b),submit_button_label="Run"); guard f.value is not None before f.value["a"]. Or mo.ui.run_button(label="Run").`,
   inputs: `w=mo.ui.range_slider(start=0,stop=10,step=0.5,value=[2,7],show_value=True); lo,hi=w.value. mo.ui.number(start=1,stop=100,step=1,value=10): guard None before int. mo.ui.slider(0.,1.,step=0.01,show_value=True). mo.ui.data_editor(df,editable_columns=["score"]): read .value.`,
   altair: `chart=mo.ui.altair_chart(lh_altair(alt.Chart(df).mark_point().encode(x="x:Q",y="y:Q",shape="group:N",color="group:N").properties(width="container")),chart_selection="interval",legend_selection=False). Style final chart only. Downstream, compare chart.value with chart.dataframe by group; guard empty selections and undefined slopes. Range inputs can mirror a brush. ${comparisonTable}`,
@@ -66,9 +66,14 @@ const WIDGET_RECIPES = {
   plotly: `lh_plotly(fig, height=360) returns mo.ui.plotly; don't rewrap. selectable=True: chart.value is point dicts or []. Prefer go.Contour/Heatmap to WebGL Streamtube. Fix both axis ranges while scrubbing (fig.update_xaxes(range=[xmin,xmax],automargin=True); fig.update_yaxes(range=[ymin,ymax])); flag clipping. For equal units in phase portraits or 2D geometry use fig.update_yaxes(scaleanchor="x", scaleratio=1). Pair linked views side by side with mo.hstack([left, right], widths="equal", wrap=True).`,
   matplotlib: `fig,ax=lh_mpl(figsize=(5.5,3.6)); ax.plot(x,y); display fig. Fix ax.set(xlim=(xmin,xmax),ylim=(ymin,ymax)) to compare. Figure + FigureCanvasAgg, 135dpi, constrained. No global pyplot/close("all").`,
   mermaid: `mo.mermaid("flowchart LR\\n A[Input] --> B[Output]") auto-themes; no fences; simple IDs; quote punctuation.`,
-  layout: `Open with a question learners can test and display controls upstream: mo.vstack([question, mo.hstack([a, b], justify="start", wrap=True)]). Downstream, pair responsive charts side by side: mo.hstack([left, right], widths="equal", wrap=True); stack at 320px. Keep domains fixed. Display persistent widgets in their own parameter-independent cell; call set_image downstream without re-displaying them so scrubbing never remounts them. For equal-unit 2D geometry and phase planes use fig.update_yaxes(scaleanchor="x", scaleratio=1). Show 2–4 live readings with units in lh_metrics(...), not middot markdown blobs or KPI card walls. Keep summary lh_table visible; reserve mo.stat/mo.callout for genuine thresholds. Collapse only raw/secondary tables or proofs in mo.accordion({"Details": details}). Center compact fixed-size widgets with mo.hstack([widget],justify="center"); never CSS-stretch pointer coordinates. Reuse controls across Details. mo.ui.tabs({"Plot":chart,"Data":table}) switches views. mo.md("Set {a}").batch(a=control): read .value["a"].`,
-  predict: `prediction=mo.ui.radio(["Increases","Decreases","Unchanged"],label="When speed doubles, kinetic energy…").form(submit_button_label="Commit prediction"); explore=mo.ui.checkbox(label="Skip prediction and explore"). Display both. Reveal downstream if prediction.value is not None or explore.value. Optional hint: mo.accordion({"Hint":mo.md("Which term is squared?")}); invite explanation, never send the prediction automatically.`,
-  reference: `On identical axes use the same seed, units and initial conditions. Vary one control; name current (solid) and reference (dashed). go.Scatter(x=t,y=base,**lh_line("Reference",reference=True)) or ax.plot(t,base,**lh_line("Reference",reference=True,engine="mpl")). Annotate both values and signed Δ with units at the changed mark. If labels collide, use a text key. Omit meaningless baselines.`,
+  layout: `Fit the primary interactive lab on ONE screen without vertical scroll (stack cleanly at 320px). Choose layout by learning action (request recipe): equationbench (Living Equation rail + focal chart), manipulation (wide ChartPuck/Scatter + slim right notebook), transform (Input → mo.ui.matrix + det → Output), comparator (lh_compare wipe + matched curve), microscope (persistent HeatmapSelect/GridDraw + dissection), scope (Listening Score / hovermode="x unified" + audio). Reuse controls cleanly, put live numbers in prose or on-chart first, and reserve lh_metrics(...) for 3–4 independent values. Pair responsive charts side by side with mo.hstack([left, right], widths="equal", wrap=True); for equal units use scaleanchor="x", scaleratio=1. Display persistent widgets in a parameter-independent cell and call set_image downstream without re-displaying them. Keep domains fixed. Collapse derivations/raw tables in mo.accordion({"Details": details}).`,
+  equationbench: `Living Equation (Bret Victor / Tern Rail): left column (flex="1 1 18rem") holds editable TangleLatex/TangleChoice + a live plain-English sentence explaining the active result; right column (flex="2 1 26rem") holds one tall focal chart with the current point annotated directly on the curve. No bottom metrics bar.`,
+  manipulation: `Manipulation Table (Distill): dominant left draggable canvas (ChartPuck/ScatterWidget/BezierCurve, flex="2 1 26rem") paired with a slim right lab-notebook column (flex="1 1 16rem") containing one question, governing equation, and live coordinates. Draw vectors/tangents inside the diagram.`,
+  transform: `Transformation Bench (3Blue1Brown): compose left-to-right as Input space (flex="1 1 17rem") → editable mo.ui.matrix + live det/area scale centered (flex="0 1 12rem") → Transformed space (flex="1 1 17rem"). Match axis domains and scaleanchor="x", scaleratio=1 on both plots.`,
+  comparator: `Optical Comparator (Ciechanowski): create w = lh_compare(before, after, before_label="Original", after_label="Rank k") once upstream and call w.set_after(rec, label=...) downstream. Match image aspect ratio to adjacent plot height (~365px inline); both expand proportionally in fullscreen. Put derivations in mo.accordion.`,
+  scope: `Listening Score / Shared Crosshair: stack time-aligned traces in one Plotly figure with hovermode="x unified" (or pair waveform + compact spectrum side by side), tuck CircularSlider/PlaySlider beside controls, and place mo.audio directly beside a 1-sentence listening cue.`,
+  predict: `Quiet prediction reveal: prediction=mo.ui.radio(["Increases","Decreases","Unchanged"],label="When speed doubles, kinetic energy…").form(submit_button_label="Commit prediction"); explore=mo.ui.checkbox(label="Skip prediction and explore"). Display both. Reveal downstream if prediction.value is not None or explore.value, plotting the learner's committed prediction directly inside the chart as a labeled reference marker/ghost instead of a quiz banner. Optional hint: mo.accordion({"Hint":mo.md("Which term is squared?")}); never send the prediction automatically.`,
+  reference: `Pin-current snapshot & baseline comparison: use get_pin, set_pin = mo.state(None) with a quiet "Pin current" button (on_click=lambda _: set_pin(current_params)) and "Clear" button so learners can freeze any state as a dashed reference curve alongside the live curve! On identical axes use the same seed, units and initial conditions; name current (solid) and reference (dashed) via lh_line("Pinned", reference=True). Annotate both values and signed Δ with units on the changed mark; if labels collide, use a text key.`,
   offline: `Native offline example, 2 kg mass (no CDN or extra widget):
 @app.cell
 def _():
@@ -105,7 +110,11 @@ const aliases: Record<string, Recipe> = {
   parallel: "parallelcoordinates", parcoords: "parallelcoordinates",
   kpi: "stat", callout: "stat", readout: "metrics", readouts: "metrics", lhmetrics: "metrics",
   step: "state", button: "state", form: "perf", runbutton: "perf", lhtable: "table",
-  audio: "media", imagecompare: "media", compare: "media", image: "media",
+  audio: "media", imagecompare: "media", compare: "media", image: "media", lhcompare: "comparator",
+  rail: "equationbench", equationrail: "equationbench", livingequation: "equationbench",
+  manipulationtable: "manipulation", transformbench: "transform", opticalcompare: "comparator",
+  microscope: "heatmapselect", fieldmicroscope: "heatmapselect", listeningscore: "scope", crosshair: "scope",
+  pin: "reference", snapshot: "reference", pincurrent: "reference",
   cache: "perf", lazy: "perf", rangeslider: "inputs", dataeditor: "inputs", slider: "inputs", number: "inputs",
 };
 

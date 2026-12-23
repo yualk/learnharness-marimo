@@ -513,6 +513,45 @@ test("Plotly.react wrapper supplies exact managed dimensions before draw and ign
   assert.equal(widget.properties.has("--lh-plot-height"), false);
 });
 
+test("managed plots match a paired visual sibling height in inline and expanded modes", () => {
+  const { win, parent, mountWidget, tick } = inlineNotebook();
+  const seen: Array<Record<string, unknown>> = [];
+  const plot = Object.assign(new EventTarget(), {
+    layout: { autosize: true, height: 340 },
+    _fullLayout: { meta: { lhAutoHeight: true, lhBaseHeight: 340 }, height: 340, width: 520 },
+  });
+  let siblingHeight = 410;
+  const sibling = {
+    querySelector: () => ({ getBoundingClientRect: () => ({ height: siblingHeight }) }),
+    getBoundingClientRect: () => ({ height: siblingHeight }),
+  };
+  const row = { querySelectorAll: () => [sibling] };
+  const widget = mountWidget("marimo-plotly", plot, true);
+  Object.assign(widget, { closest: () => row });
+  Object.assign(plot, { getRootNode: () => ({ host: widget }) });
+  Object.assign(win, {
+    Plotly: {
+      react(_gd: unknown, _data: unknown, layout: Record<string, unknown>) { seen.push(structuredClone(layout)); },
+      relayout() {},
+    },
+  });
+  widget.resize(520);
+  tick(0);
+  const plotly = (win as unknown as { Plotly: { react: (gd: unknown, d: unknown[], l: Record<string, unknown>, c: object) => void } }).Plotly;
+  plotly.react(plot, [], { autosize: true, height: 340, meta: { lhAutoHeight: true, lhBaseHeight: 340 } }, {});
+  assert.equal(seen.at(-1)!.height, 410);
+  assert.equal(widget.properties.get("--lh-plot-height"), "410px");
+
+  // Expanded fullscreen with a taller sibling matches the sibling up to 580px
+  siblingHeight = 536;
+  win.dispatchEvent(Object.assign(new Event("message"), {
+    source: parent, data: { type: "lh-marimo-layout", expanded: true, availableHeight: 920 },
+  }));
+  plotly.react(plot, [], { autosize: true, height: 340, meta: { lhAutoHeight: true, lhBaseHeight: 340 } }, {});
+  assert.equal(seen.at(-1)!.height, 536);
+  assert.equal(widget.properties.get("--lh-plot-height"), "536px");
+});
+
 test("parent theme changes update the iframe's neutral surface, ink and border variables", () => {
   const { win, properties, parent } = inlineNotebook();
   for (const dark of [true, false]) {

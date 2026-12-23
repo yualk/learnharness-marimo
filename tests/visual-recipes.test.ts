@@ -128,3 +128,19 @@ test("learner table is on demand, opt-in and compact by default", () => {
   assert.equal(normalizeNotebookSource(value).code,value);
   assert.doesNotMatch(value,/def lh_dark|def lh_chart_colors/);
 });
+
+test("layout archetypes, lh_compare, pin-current and scope recipes resolve via aliases", () => {
+  for (const [alias, target, needle] of [
+    ["rail", "equationbench", /Living Equation/],
+    ["manipulation-table", "manipulation", /Manipulation Table/],
+    ["transform-bench", "transform", /Transformation Bench.*scaleanchor="x", scaleratio=1/],
+    ["lh_compare", "comparator", /lh_compare\(.*set_after/],
+    ["crosshair", "scope", /hovermode="x unified"/],
+    ["pin-current", "reference", /mo\.state\(None\).*Pin current/],
+  ] as const) {
+    const help = getWidgetHelp([alias]);
+    assert.equal(help, getWidgetHelp([target]), alias);
+    assert.match(help, needle);
+  }
+  assert.match(getWidgetHelp(["media"]), /lh_compare\(.*set_after/);
+});

@@ -236,3 +236,25 @@ test("exported charts execute in standalone marimo with real Plotly, Matplotlib 
   runStandalone(validAfterTwice(fixture));
   runStandalone(validAfterTwice(fixture.replace("return True  # replaced", "return False  # replaced")));
 });
+
+test("standalone lh_compare builds a portable wipe widget and updates after image in place", {
+  skip: process.env.LH_CHART_PYTHON ? false : "set LH_CHART_PYTHON to the plugin's Python interpreter",
+}, () => {
+  const code = validAfterTwice(`@app.cell
+def _():
+    import numpy as np
+    _a = np.full((12, 18, 3), 40, dtype=np.uint8)
+    _b = np.full((12, 18, 3), 200, dtype=np.uint8)
+    _w = lh_compare(_a, _b, before_label="Source", after_label="Rank 2", value=45)
+    assert _w.before_label == "Source" and _w.after_label == "Rank 2"
+    assert _w.before_src.startswith("data:image/png;base64,")
+    assert _w.after_src.startswith("data:image/png;base64,")
+    assert _w.aspect == "18 / 12" and abs(_w.position - 45.0) < 1e-6
+    _prev = _w.after_src
+    _c = np.full((12, 18, 3), 120, dtype=np.uint8)
+    _w.set_after(_c, label="Rank 8")
+    assert _w.after_label == "Rank 8" and _w.after_src != _prev
+    return`);
+  assert.doesNotMatch(code, /def lh_dark|def lh_chart_colors/);
+  runStandalone(code);
+});
