@@ -6,7 +6,7 @@ export function buildTeacherInstructions(settings: PluginSettings): string {
     : "Use `marimo_visualize` for reactive Python lessons when better than `demo`.";
   return `${routing}
 
-One question, one control. Invite a prediction; label the result with value and units, not color alone.
+Lead with one question, one control, one live visual, then a plain takeaway with value and units, not color alone. Invite a prediction. Collapse secondary tables/proofs in mo.accordion.
 
 Widget routes:
 Equation coefficients → TangleLatex (≤55 visible chars); values vs committed_values ghost curve; offline: native equation + slider
@@ -19,7 +19,7 @@ Clustering/regression → ScatterWidget; sketch curves → SplineDraw/BezierCurv
 2D fields/kernels → HeatmapSelect
 Image comparisons/SVD → mo.image_compare
 Waves/harmonics/beats → mo.audio
-Subgroups/Simpson's paradox → mo.ui.altair_chart brush + mo.ui.table
+Subgroups/Simpson's paradox → mo.ui.altair_chart brush + lh_table (quiet mo.ui.table)
 Transforms/Markov chains → mo.ui.matrix
 Bayesian updates/Monte Carlo/steps → mo.state buttons + TangleDistribution
 3D clouds/eigenvectors → ThreeWidget; feature brushing → ParallelCoordinates; ranking → SortableList
@@ -57,11 +57,12 @@ const WIDGET_RECIPES = {
   media: `mo.image_compare(before_rgb,after_rgb,value=50,width="100%") takes matched uint8 (H,W,3) arrays; value is %. Generate with NumPy, not undeclared packages. mo.audio(src=wave_1d,rate=44100): for amplitude use normalize=False, samples in [-1,1].`,
   perf: `@mo.cache fits, not display sliders; keys include args/closure. Defer tabs: mo.lazy(lambda: build_tab()). Submit: f=mo.ui.form(mo.md("{a} {b}").batch(a=control_a,b=control_b),submit_button_label="Run"); guard f.value is not None before f.value["a"]. Or mo.ui.run_button(label="Run").`,
   inputs: `w=mo.ui.range_slider(start=0,stop=10,step=0.5,value=[2,7],show_value=True); lo,hi=w.value. mo.ui.number(start=1,stop=100,step=1,value=10): guard None before int. mo.ui.slider(0.,1.,step=0.01,show_value=True). mo.ui.data_editor(df,editable_columns=["score"]): read .value.`,
-  altair: `chart=mo.ui.altair_chart(lh_altair(alt.Chart(df).mark_point().encode(x="x:Q",y="y:Q",shape="group:N",color="group:N").properties(width="container")),chart_selection="interval",legend_selection=False). Style final chart only. Display chart; mo.ui.table(chart.value) downstream. Guard empty; compare chart.dataframe. Range inputs can mirror a brush.`,
+  altair: `chart=mo.ui.altair_chart(lh_altair(alt.Chart(df).mark_point().encode(x="x:Q",y="y:Q",shape="group:N",color="group:N").properties(width="container")),chart_selection="interval",legend_selection=False). Style final chart only. Downstream: mo.accordion({"Inspect rows":lh_table(chart.value)}). Guard empty; compare chart.dataframe. Range inputs can mirror a brush.`,
+  table: `lh_table(rows, label="Measurements") returns a quiet mo.ui.table: no dtype badges, summaries, search, download or selection by default. Pass selection="single" only if the lesson uses the selected row. In a downstream cell use mo.accordion({"Inspect rows":lh_table(rows)}). Keep units and meaningful IDs/dates. For a filtered pandas frame only, reset_index(drop=True) if its index is merely row positions. Never truncate data silently.`,
   plotly: `lh_plotly(fig,height=360) returns mo.ui.plotly; don't rewrap. selectable=True: chart.value is point dicts or []. Prefer go.Contour/Heatmap to WebGL Streamtube. Fix x/y bounds (fig.update_xaxes(range=[xmin,xmax],automargin=True)); flag clipping.`,
   matplotlib: `fig,ax=lh_mpl(figsize=(5.5,3.6)); ax.plot(x,y); display fig. Fix ax.set(xlim=(xmin,xmax),ylim=(ymin,ymax)) to compare. Figure + FigureCanvasAgg, 135dpi, constrained. No global pyplot/close("all").`,
   mermaid: `mo.mermaid("flowchart LR\\n A[Input] --> B[Output]") auto-themes; no fences; simple IDs; quote punctuation.`,
-  layout: `mo.vstack([question,mo.hstack([a,b],justify="start",wrap=True),chart,readout,mo.accordion({"Details":details})]). Keep control beside result. At 320px stack chart blocks; pair only if units/labels fit. Reuse controls across Details. mo.ui.tabs({"Plot":chart,"Data":table}) switches views. mo.md("Set {a}").batch(a=control): read .value["a"].`,
+  layout: `mo.vstack([question,mo.hstack([a,b],justify="start",wrap=True),chart,readout,mo.accordion({"Details":details})]). Keep control beside result. At 320px stack chart blocks; pair only if units/labels fit. Center compact fixed-size widgets with mo.hstack([widget],justify="center"); never CSS-stretch their pointer coordinates. Reuse controls across Details. mo.ui.tabs({"Plot":chart,"Data":table}) switches views. mo.md("Set {a}").batch(a=control): read .value["a"].`,
   predict: `prediction=mo.ui.radio(["Increases","Decreases","Unchanged"],label="When speed doubles, kinetic energy…").form(submit_button_label="Commit prediction"); explore=mo.ui.checkbox(label="Skip prediction and explore"). Display both. Reveal downstream if prediction.value is not None or explore.value. Optional hint: mo.accordion({"Hint":mo.md("Which term is squared?")}); invite explanation, never send the prediction automatically.`,
   reference: `On identical axes use the same seed, units and initial conditions. Vary one control; name current (solid) and reference (dashed). go.Scatter(x=t,y=base,**lh_line("Reference",reference=True)) or ax.plot(t,base,**lh_line("Reference",reference=True,engine="mpl")). Annotate both values and signed Δ with units at the changed mark. If labels collide, use a text key. Omit meaningless baselines.`,
   offline: `Native offline example, 2 kg mass (no CDN or extra widget):
@@ -99,7 +100,7 @@ const aliases: Record<string, Recipe> = {
   sortable: "sortablelist", rank: "sortablelist", order: "sortablelist",
   parallel: "parallelcoordinates", parcoords: "parallelcoordinates",
   kpi: "stat", callout: "stat", metrics: "stat",
-  step: "state", button: "state", form: "perf", runbutton: "perf", table: "altair",
+  step: "state", button: "state", form: "perf", runbutton: "perf", lhtable: "table",
   audio: "media", imagecompare: "media", compare: "media", image: "media",
   cache: "perf", lazy: "perf", rangeslider: "inputs", dataeditor: "inputs", slider: "inputs", number: "inputs",
 };

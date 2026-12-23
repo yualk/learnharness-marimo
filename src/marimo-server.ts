@@ -208,6 +208,9 @@ marimo-stat, marimo-stat .text-card-foreground, :host(marimo-stat) .text-card-fo
 .admonition.neutral { --admonition-heading-color: var(--lh-muted-fg) !important; }
 .admonition:is(.info,.success,.warning,.danger) { border-inline-start-color: var(--admonition-heading-color) !important; }
 marimo-matrix, marimo-table { display: block; overflow-x: auto; }
+marimo-table { inline-size: 100%; }
+:host(marimo-table) table { min-inline-size: 100%; }
+:host(marimo-anywidget) { display: block; }
 marimo-callout-output, marimo-image-comparison { display: block; }
 marimo-anywidget { max-width: 100%; }
 audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
@@ -234,9 +237,13 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
   --gd-button: var(--lh-bg) !important; --gd-button-hover: var(--lh-border) !important;
   --gd-text: var(--lh-fg) !important; --gd-ink: var(--lh-fg) !important; --gd-grid: var(--lh-border) !important;
 }
-.heatmap-select { --hs-bg: var(--lh-bg) !important; --hs-label: var(--lh-muted-fg) !important; --hs-frame: var(--lh-border) !important; }
+.heatmap-select { --hs-bg: var(--lh-bg) !important; --hs-tick: var(--lh-fg) !important; --hs-label: var(--lh-fg) !important; --hs-frame: var(--lh-border) !important; }
 /* These canvases hit-test in unscaled CSS pixels. Keep their coordinate space local. */
-.heatmap-select, div[style*="inline-block"]:has(> canvas:only-child) { max-width: 100%; box-sizing: border-box; overflow-x: auto; }
+.heatmap-select, div[style*="inline-block"]:has(> canvas:only-child), .griddraw { max-width: 100%; box-sizing: border-box; overflow-x: auto; }
+/* Intrinsic canvas coordinates must not scale. Center compact instruments without stretching them. */
+:host(marimo-anywidget) div:has(> .heatmap-select:only-child, > .griddraw:only-child),
+:host(marimo-anywidget) div:has(> div[style*="inline-block"]:only-child > canvas:only-child) { text-align: center; }
+:host(marimo-anywidget) :is(.heatmap-select,.griddraw) { text-align: start; }
 .tangle-value,.tangle-input,.tangle-choice { color: var(--lh-tangle) !important; border-bottom-color: var(--lh-tangle-border) !important; }
 </style><script>
 (() => {
@@ -252,7 +259,7 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
  const fitPlots = entries => {
    for (const {target, contentRect: {width}} of entries) {
      if (!width) continue;
-     const plot = target.shadowRoot.querySelector('.js-plotly-plot');
+     const plot = target.shadowRoot?.querySelector('.js-plotly-plot');
      const layout = plot?._fullLayout;
      if (!layout?.autosize) continue;
      // Make room for adjacent panels without overriding authored legend or axis positions.
@@ -276,7 +283,7 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
        changes = original;
      }
      // A sibling or scrollbar can change the available space without a window resize.
-     if (changes || Math.abs(layout.width - width) > 1) window.Plotly.relayout(plot, {autosize:true, ...changes});
+     if ((changes || Math.abs(layout.width - width) > 1) && window.Plotly?.relayout) Promise.resolve(window.Plotly.relayout(plot, {autosize:true, ...changes})).catch(report);
    }
  };
  const styleWidget = widget => {
@@ -355,7 +362,7 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
    if (embedded) parent.postMessage({type:'lh-marimo-ready'}, '*');
    let app = document.getElementById('App');
    const inline = root.classList.contains('lh-inline');
-   let painted = false, frame = 0, last = 0;
+   let painted = false, settled = false, frame = 0, last = 0;
    const placeholder = '.animate-spin, .animate-pulse, .spinner, .loading, [role="progressbar"], [aria-busy="true"], [data-testid*="loading"]';
    const visible = el => !el.closest(placeholder) && el.getBoundingClientRect().height >= 16 &&
      el.checkVisibility({visibilityProperty:true, opacityProperty:true});
@@ -398,6 +405,63 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
      }
      return false;
    };
+   // A paint hint is not completion: introductory text and placeholders may paint before
+   // the kernel or a lazy chart module finishes. Check the pinned run-mode DOM for all
+   // visible initial outputs; the parent owns the hard deadline and retry UI.
+   let settleCandidate = 0, settleTimer;
+   const checkSettled = () => {
+     if (!app?.isConnected || !painted) return false;
+     // Explicit cell execution is meaningful even when an output is zero-height.
+     if (app.querySelector('.marimo-cell[aria-busy="true"]')) return false;
+     const busy = document.querySelectorAll('.running-app-icon, [data-testid="loading-indicator"]');
+     if ([...busy].some(el => el.checkVisibility())) return false;
+     if ([...app.querySelectorAll(placeholder)].some(el => el.checkVisibility() && el.getBoundingClientRect().height > 0)) return false;
+     const failed = app.querySelector('.marimo-cell.has-error');
+     if (failed) {
+       report(failed.innerText || 'A notebook cell failed. Retry or review the source.');
+       settled = true; clearInterval(settleTimer); return false;
+     }
+     for (const chart of app.querySelectorAll('marimo-plotly, marimo-vega, marimo-anywidget')) {
+       // Collapsed optional outputs are not required for initial readiness.
+       if (!chart.checkVisibility()) continue;
+       const shadow = chart.shadowRoot;
+       if (!shadow) return false;
+       const selector = chart.localName === 'marimo-plotly' ? '.main-svg' : chart.localName === 'marimo-vega' ? 'canvas, svg' : 'canvas, svg, input, button, select, [role="slider"], img, a, [tabindex]';
+       if ([...shadow.querySelectorAll(selector)].some(el => el.checkVisibility() && el.getBoundingClientRect().height > 0)) continue;
+       // Text-only AnyWidgets (e.g. TangleChoice) render interactive spans, not inputs.
+       if (chart.localName !== 'marimo-anywidget') return false;
+       const text = document.createTreeWalker(shadow, NodeFilter.SHOW_TEXT);
+       let found = false;
+       for (let node; (node = text.nextNode());) {
+         const el = node.parentElement;
+         if (el && !el.closest('style,script,' + placeholder) && visible(el) && node.data.trim() &&
+             !/^(?:loading|running|connecting|initializing)(?:[.…]+)?$/i.test(node.data.trim())) { found = true; break; }
+       }
+       if (!found) return false;
+     }
+     return true;
+   };
+   const checkInitialCompletion = () => {
+     if (settled || !embedded) return;
+     if (checkSettled()) {
+       settleCandidate ||= performance.now();
+       if (performance.now() - settleCandidate >= 250) {
+         settled = true;
+         parent.postMessage({type:'lh-marimo-settled'}, '*');
+         clearInterval(settleTimer);
+         return;
+       }
+     } else settleCandidate = 0;
+   };
+   // Shadow DOM mutations and background iframe rAF throttling can otherwise leave the
+   // initial status stale forever. Poll only during the bounded start phase.
+   if (embedded) {
+     settleTimer = setInterval(() => {
+       if (!painted && app) { if (frame) cancelAnimationFrame(frame); measure(); }
+       checkInitialCompletion();
+     }, 100);
+     setTimeout(() => clearInterval(settleTimer), 45_000);
+   }
    const pointers = new Set();
    let graceUntil = 0, shrinkTimer, candidate, stableAt;
    const cancelShrink = () => {

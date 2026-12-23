@@ -25,6 +25,8 @@ const helpers = {
             p = _lh_colors(dark)
             layout.template = "plotly_dark" if dark else "plotly_white"
             fill(layout, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", colorway=p["series"])
+            if not any(getattr(layout.legend,k) is not None for k in ("orientation","x","y","xanchor","yanchor")):
+                fill(layout.legend, orientation="h", x=0, xanchor="left", y=-0.18, yanchor="top")
             fill(layout.font, family="system-ui, sans-serif", size=13, color=p["fg"])
             fill(layout.hoverlabel, bgcolor=p["stage"])
             fill(layout.hoverlabel.font, color=p["fg"])
@@ -59,12 +61,17 @@ const helpers = {
         defaults = dict(background="transparent", font="system-ui, sans-serif",
             axis=dict(labelColor=p["axis"], titleColor=p["fg"], labelFontSize=13,
                       tickColor=p["outline"], domainColor=p["outline"], gridColor=p["grid"]),
-            legend=dict(labelColor=p["axis"], titleColor=p["fg"], labelFontSize=13),
+            legend=dict(orient="bottom", labelColor=p["axis"], titleColor=p["fg"], labelFontSize=13),
             title=dict(color=p["fg"]), view=dict(stroke=None), mark=dict(color=p["active"]),
             range=dict(category=p["series"]))
         for k,v in (chart.config.to_dict() if chart.config is not Undefined else {}).items():
             defaults[k] = {**defaults[k], **v} if isinstance(defaults.get(k),dict) and isinstance(v,dict) else v
         return chart.configure(**defaults)`,
+  lh_table: `    def lh_table(data, **options):
+        import marimo as mo
+        defaults = dict(show_data_types=False, show_download=False, show_search=False,
+                        show_column_summaries=False, selection=None)
+        return mo.ui.table(data, **(defaults | options))`,
   lh_scatter_xy: `    def lh_scatter_xy(w):
         import numpy as np
         if not w.data:

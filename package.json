@@ -8,7 +8,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test tests/*.test.ts",
+    "test": "node --import tsx --test tests/*.test.ts",
     "install:local": "npm run build && node scripts/install-plugin-local.mjs",
     "pack:release": "npm run build && node scripts/pack-release.mjs"
   },

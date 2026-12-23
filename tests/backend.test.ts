@@ -682,22 +682,28 @@ def _(
       const text = { data: "Loading…", parentElement: {
         closest: () => null, getBoundingClientRect: () => ({ height: 16 }), checkVisibility: () => true,
       } };
-      const app = { querySelectorAll: () => [{ querySelectorAll: () => [] }] };
+      const app = { isConnected: true, querySelectorAll: (selector: string) => selector.includes("marimo-plotly") ? [] : [{ querySelectorAll: () => [] }], querySelector: () => null };
+      let now = 0;
+      let poll: (() => void) | undefined;
       runInNewContext(bridge, {
         window: {}, location: { search: "" }, URLSearchParams, HTMLElement: class {}, NodeFilter: { SHOW_TEXT: 4 },
         parent: { postMessage: ({ type }: { type: string }) => messages.push(type) },
         document: { documentElement: root, body: root, readyState: "complete", getElementById: () => app,
-          createTreeWalker: () => { const nodes = [text]; return { nextNode: () => nodes.pop() }; } },
+          createTreeWalker: () => { const nodes = [text]; return { nextNode: () => nodes.pop() }; }, querySelectorAll: () => [] },
         addEventListener() {}, ResizeObserver: class { observe() {} disconnect() {} }, MutationObserver: class { observe() {} },
         requestAnimationFrame: (callback: () => void) => { measure = callback; return 1; },
         setTimeout: (callback: () => void) => timers.push(callback), clearTimeout() {},
+        setInterval: (callback: () => void) => { poll = callback; return 1; }, clearInterval: () => { poll = undefined; },
+        cancelAnimationFrame() {}, performance: { now: () => now },
       });
       measure();
+      now = 100; poll?.();
       for (const fire of timers) fire();
       assert.deepEqual(messages, ["lh-marimo-ready"]);
       text.data = "42";
       measure();
       assert.deepEqual(messages, ["lh-marimo-ready", "lh-marimo-painted"]);
+      assert.equal(poll, undefined, "bounded initial observation stops after deadline");
     });
     await t.test("parent relayout nudges charts once and native resize replaces pending measurements", () => {
       const bridge = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].find(match => match[0].includes("lh-marimo-ready"))?.[1];
@@ -718,7 +724,10 @@ def _(
         requestAnimationFrame: () => 1, cancelAnimationFrame() {},
         setTimeout: (fire: () => void, ms: number) => { timers.set(++id, { ms, fire }); return id; },
         clearTimeout: (key: number) => timers.delete(key),
+        setInterval: () => 0, clearInterval() {},
       });
+      // Initial completion polling has a separate deadline; inspect relayout timers only.
+      assert.equal(timers.get(1)?.ms, 45_000); timers.clear(); id = 0;
       const relayout = (source: object) => win.dispatchEvent(Object.assign(new Event("message"),
         { source, data: { type: "lh-marimo-relayout" } }));
       relayout({});

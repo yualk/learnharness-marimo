@@ -11,13 +11,14 @@ def _():
     import altair as alt
     import marimo as mo
     import matplotlib as mpl
+    import pandas as pd
     import plotly.graph_objects as go
     import plotly.io as pio
-    return alt, go, mo, mpl, pio
+    return alt, go, mo, mpl, pd, pio
 
 
 @app.cell
-def _(alt, go, mo, mpl, pio):
+def _(alt, go, mo, mpl, pd, pio):
     from math import log10 as _log10
     _p = lh_palette()
     _pair = [lh_line("Trial"), lh_line("Baseline", True)]
@@ -36,6 +37,10 @@ def _(alt, go, mo, mpl, pio):
     assert _fig.layout.margin.l == 41 and _fig.layout.height == 233
     assert _fig.data[0].line.color == "purple" and _fig.layout.xaxis.tickfont.size == 19
     assert _fig.layout.annotations[0].text == "Peak: 2 units" and _fig.layout.annotations[0].x == _log10(2)
+    assert _fig.layout.legend.orientation == "h" and _fig.layout.legend.y < 0
+    _anchored = go.Figure(layout=dict(legend=dict(orientation="v", x=1.1)))
+    lh_plotly(_anchored)
+    assert _anchored.layout.legend.orientation == "v" and _anchored.layout.legend.x == 1.1
     _custom = go.Figure(layout=dict(template="ggplot2",legend=dict(font=dict(color="red"))))
     lh_plotly(_custom)
     assert _custom.layout.template == pio.templates["ggplot2"] and _custom.layout.legend.font.color == "red"
@@ -70,10 +75,30 @@ def _(alt, go, mo, mpl, pio):
     _themed = lh_altair(_chart)
     _spec = _themed.to_dict()
     assert _chart.to_dict() == _before
+    assert _spec["config"]["legend"]["orient"] == "bottom"
+    assert lh_altair(_chart.configure_legend(orient="right")).to_dict()["config"]["legend"]["orient"] == "right"
     assert _spec["config"]["axis"]["labelFontSize"] == 17
     assert _spec["config"]["axis"]["labelColor"] == _p["axis"]
     assert _spec["config"]["legend"]["labelColor"] == "purple"
     assert _spec["layer"][0]["mark"]["strokeDash"] != _spec["layer"][1]["mark"]["strokeDash"]
     assert _spec["layer"][0]["mark"]["description"] == "Trial"
     assert _spec["params"] == _before["params"]
+
+    # Public HTML payload confirms real marimo option plumbing; browser receipt separately checks visibility.
+    from html.parser import HTMLParser as _Parser
+    class _Attrs(_Parser):
+        def handle_starttag(self, tag, attrs):
+            if tag == "marimo-table":
+                self.table = dict(attrs)
+    _df = pd.DataFrame({"Mass (g)":[12,25]}, index=pd.Index(["A","B"], name="Specimen"))
+    _rows = lh_table(_df)
+    _parser = _Attrs()
+    _parser.feed(_rows.text)
+    for _prop in ("show-data-types","show-download","show-search","show-column-summaries"):
+        assert _parser.table["data-"+_prop] == "false"
+    assert _rows.data.index.equals(_df.index) and _rows.data.shape == (2,1)
+    _parser.feed(lh_table(_df,show_search=True,show_data_types=True,selection="single").text)
+    assert _parser.table["data-show-data-types"] == "true" and _parser.table["data-show-search"] == "true"
+    assert "single" in _parser.table["data-selection"]
+    assert "Specimen" in _parser.table["data-row-headers"]
     return

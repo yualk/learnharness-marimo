@@ -41,7 +41,7 @@ Shipping a private Python module would break any `.py` file you download and ope
 
 1. It strips outer Markdown fences and leading BOM bytes.
 2. It adds missing `import marimo`, `app = marimo.App(...)`, and `app.run()` wrappers automatically.
-3. It injects each referenced helper (`lh_dark`, `lh_palette`, `lh_plotly`, `lh_mpl`, `lh_scatter_xy`, or `lh_graph_from`) as a plain `@app.cell` and wires its name into dependent cell arguments.
+3. It injects each referenced helper (`lh_dark`, `lh_palette`, `lh_plotly`, `lh_mpl`, `lh_scatter_xy`, `lh_graph_from`, `lh_line`, `lh_altair`, or `lh_table`) as a plain `@app.cell` and wires its name into dependent cell arguments.
 
 The result stays short during model generation and runs directly in standalone `marimo edit` with zero custom dependencies.
 
@@ -49,7 +49,7 @@ The result stays short during model generation and runs directly in standalone `
 
 Every call to `marimo_visualize` or `marimo_update_visualizer` validates the notebook before LearnHarness shows the card. Validation checks Python syntax, marimo graph rules, and real cell execution. The plugin does not automatically retry validation after a transport failure: the notebook may already have executed and produced side effects. Review the error and source before retrying.
 
-The original Windows measurement of cold Python validation was `1.3` to `1.4` seconds on Plotly notebooks because package imports dominate startup. To cut that wait without sharing state across runs, the host keeps one warm disposable worker pre-imported for the detected library profile. Each validation consumes that worker and spawns a fresh replacement in the background. That baseline measured warm Plotly validation at `132` to `158 ms`, and every check still runs in an isolated process.
+The original Windows measurement of cold Python validation was `1.3` to `1.4` seconds on Plotly notebooks because package imports dominate startup. To cut that wait without sharing state across runs, the host keeps one warm disposable worker pre-imported for the detected library profile. Each validation consumes that worker and spawns a fresh replacement in the background. That baseline measured warm Plotly validation at `132` to `158 ms`, and every check still runs in a separate process (with the same user permissions, not OS sandboxing).
 
 ## Browser caching, theme sync, and resize recovery
 
@@ -61,6 +61,9 @@ Inline iframes pay a frontend hydration cost whenever marimo loads its JavaScrip
 - **Shadow-DOM theme and chrome sync:** Marimo ships sage-tinted card tokens (`--sage-*`, `--card`) that clash with neutral dark surfaces. The embedded bridge overrides those tokens inside light DOM and open shadow roots (`marimo-stat`, `marimo-anywidget`, `marimo-button`, `marimo-callout-output`, `marimo-vega`) so stat cards, formula boxes, neutral buttons, and tables match LearnHarness surfaces while floating Vega action menus stay hidden.
 - **Anti-jitter height stabilization and resize recovery:** Inline cards suppress transient height changes during active slider scrubs, ignore sub-8px oscillation noise, and debounce shrinks by 300 ms with a 350 ms post-release grace window. A `ResizeObserver` on the host card posts width-only relayout messages, and the bridge resizes shadow-DOM Plotly instances directly and adapts narrow subplot headers so charts never stick or overflow after window resizes.
 - **Accidental drag-box and axis-pan guard:** By default, marimo wraps Plotly charts with box-select drag mode enabled, and Plotly also allows dragging along axis edges to pan ranges off-screen. `lh_plotly` sets `dragmode=False`, `scrollZoom=False`, `doubleClick=False`, and `fixedrange=True` on Cartesian axes unless `selectable=True`, and the embedded bridge disables invisible axis drag handles for non-selectable plots so charts cannot be displaced and stuck.
+
+- **Initial render state:** bridge connection, paint hint and initial output settlement are separate. The UI keeps a deadline after fallback reveal; failure leaves an explicit Retry diagnostic rather than an endless loading indicator. Settlement is a bounded DOM heuristic, not a mathematical or interaction oracle. The public multi-card benchmark separately verifies actual marks and updated values.
+- **Learner-first tables:** `lh_table` uses marimo public options; collapse secondary evidence with `mo.accordion`. Fixed-size canvases keep their pointer coordinate map rather than stretching pixel data. Legacy notebooks are preserved; old raw tables need a source revision to adopt quiet defaults.
 
 ## Trade-offs
 

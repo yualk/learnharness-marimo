@@ -16,6 +16,29 @@ export function button(parent: HTMLElement, label: string, signal: AbortSignal, 
   return node;
 }
 
+// Host DOM only. Expanding discloses the full scope; only the explicit button persists trust.
+export function localExecutionChoice(parent: HTMLElement, store: PluginStore, signal: AbortSignal, openSettings?: () => void) {
+  const gate = element(parent, "details", "consent");
+  element(gate, "summary", "caption", "Run notebooks on this computer");
+  element(gate, "p", "caption", "If you allow local Python, all notebooks in this plugin, including saved and future lessons, can run with your permissions. The code can read or change files, use the network and start programs. Turn it off in Marimo Visualizer settings to stop local notebooks.");
+  const allow = button(gate, "Allow local Python for all notebooks", signal, async () => {
+    if (!gate.open || gate.hidden || allow.disabled || store.state.loading || store.state.error || !store.state.loaded || store.state.settings.trustLocalPython) return;
+    allow.disabled = true;
+    result.textContent = "";
+    try { await store.updateSettings({ trustLocalPython: true }, signal); }
+    catch (reason) { if (!signal.aborted) result.textContent = message(reason); }
+    finally { if (!signal.aborted) allow.disabled = false; }
+  });
+  const result = element(gate, "div", "error");
+  result.setAttribute("role", "status");
+  const settings = openSettings && button(parent, "Open Settings", signal, openSettings);
+  store.subscribe(signal, ({ loaded, loading, error, settings: state }) => {
+    gate.hidden = !loaded || loading || !!error || state.trustLocalPython;
+    if (gate.hidden) gate.open = false;
+    if (settings) settings.hidden = !loaded || state.trustLocalPython;
+  });
+}
+
 export function resolveDark(mode: ThemeMode, hostDark: boolean) {
   return mode === "auto" ? hostDark : mode === "dark";
 }
@@ -249,7 +272,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
   banner.hidden = true;
   const summary = element(banner, "div", "info");
   element(summary, "strong", "title", "Notebook couldn't render").setAttribute("role", "alert");
-  element(summary, "div", "muted", "Some output may be unavailable. Retry to reload the notebook.");
+  const feedback = element(summary, "div", "muted");
   const details = element(summary, "details", "details");
   element(details, "summary", "caption", "Technical details");
   const error = element(details, "pre", "diagnostic");
@@ -260,8 +283,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
   const status = element(stage, "div", "status");
   const progress = element(status, "span", "progress");
   progress.setAttribute("role", "status");
-  const settingsButton = options.openSettings && button(status, "Open Settings", signal, options.openSettings);
-  if (settingsButton) settingsButton.hidden = true;
+  localExecutionChoice(status, store, signal, options.openSettings);
   const themes = themeSourceFor(doc);
   let palette = themes.get(store.state.settings.themeMode);
   let syncTheme: (() => void) | undefined;
@@ -271,10 +293,35 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
   let navigation: AbortController | undefined;
   let starting = false;
   let timedOut = false;
+  let settingsTimer: number | undefined;
+  let settingsStalled = false;
+  function clearSettingsWait() {
+    win.clearTimeout(settingsTimer);
+    settingsTimer = undefined;
+    settingsStalled = false;
+  }
+  let startupTimer: number | undefined;
+  let startupStalled = false;
+  function endStartupWait() {
+    win.clearTimeout(startupTimer);
+    startupTimer = undefined;
+    startupStalled = false;
+  }
+  function watchStartup() {
+    if (startupStalled || startupTimer !== undefined) return;
+    startupTimer = win.setTimeout(() => {
+      startupStalled = true;
+      fail("The local Python runtime did not report ready within 60 seconds.", "Python is taking longer than expected. Setup may still be running. Retry to check the runtime.");
+    }, 60_000);
+  }
   let visible = typeof win.IntersectionObserver !== "function";
   let io: IntersectionObserver | undefined;
+  const loadHere = button(status, "Load notebook", signal, () => {
+    if (!trusted() || !io || loadHere.hidden) return;
+    io.disconnect(); io = undefined; visible = true; render();
+  });
+  loadHere.hidden = true;
   if (!visible) {
-    status.hidden = true;
     function containerOf(el: Element): Element | null {
       const tree = el.getRootNode?.();
       return el.assignedSlot || el.parentElement || (tree && "host" in tree ? (tree as ShadowRoot).host : null);
@@ -288,8 +335,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     io = new win.IntersectionObserver(entries => {
       if (!io || !entries.length) return;
       visible = entries[entries.length - 1]!.isIntersecting;
-      status.hidden = !visible && trusted();
-      if (visible) render();
+      render();
     }, { root: scrollRoot && scrollRoot !== doc.documentElement ? scrollRoot : null, rootMargin: "420px 0px" });
     io.observe(root);
   }
@@ -315,7 +361,8 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     banner.hidden = true;
     status.hidden = false;
   }
-  function fail(text: string) {
+  function fail(text: string, action = "Some output may be unavailable. Retry to reload the notebook.") {
+    feedback.textContent = action;
     error.textContent = text.slice(0, 1500);
     details.open = false;
     banner.hidden = false;
@@ -340,25 +387,42 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     const paletteChanged = palette !== next;
     if (paletteChanged) updateTheme(next);
     root.dataset.inactive = String(!live);
-    if (settingsButton) settingsButton.hidden = !loaded || live;
+    loadHere.hidden = !live || visible;
+    if (loaded || error) clearSettingsWait();
     if (!live) {
+      endStartupWait();
+      if (!loaded && settingsStalled && !error) return;
       clearFrame();
-      progress.textContent = !loaded ? (error || "Loading visualizer settings…") :
-        `Live Python is off. You can ${store.state.settings.includeCode ? "view or download" : "download"} the source without running it. To run it, review “Trust local Python execution” in Marimo Visualizer settings.`;
+      if (!loaded && error) { fail(error, "Settings could not be loaded. Retry to check again."); return; }
+      if (!loaded && settingsTimer === undefined) {
+        settingsTimer = win.setTimeout(() => {
+          settingsStalled = true;
+          fail("Settings did not load within 20 seconds. Python has not been started.", "Settings have not loaded. Retry to check again.");
+        }, 20_000);
+      }
+      progress.textContent = !loaded ? "Loading visualizer settings…" :
+        `Live Python is off. You can ${store.state.settings.includeCode ? "view or download" : "download"} the source without running it. Review the option below or open Marimo Visualizer settings.`;
       return;
     }
     if (!visible) {
+      endStartupWait();
+      status.hidden = false;
+      progress.textContent = "This notebook starts when it comes into view. You can also load it now.";
       if (runtime.phase === "ready" && runtime.baseUrl) primeBrowserAssets(doc, runtime.baseUrl);
       return;
     }
     if (runtime.phase !== "ready" || !runtime.baseUrl) {
+      if (error || runtime.phase === "error") {
+        endStartupWait(); clearFrame(); return fail(error || runtime.error || "Runtime unavailable", "Python is not ready. Retry, or check the runtime in Settings.");
+      }
+      if (startupStalled) return;
       clearFrame();
-      if (error) return fail(error);
-      if (runtime.phase === "error") return fail(runtime.error || "Runtime unavailable");
+      watchStartup();
       if (runtime.phase === "idle" && !loading) void start();
       progress.textContent = runtime.progressMessage || "Warming Python & marimo runtime…";
       return;
     }
+    endStartupWait();
     const theme = palette.dark ? "dark" : "light";
     const routeKey = `${runtime.baseUrl}|${options.routeSlug}|${theme}`;
     if (frame && loadedRoute === routeKey) {
@@ -389,7 +453,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     const navigationStart = clock?.now();
     // Diagnostic hints only: neither bridge receipt nor removing opacity proves pixels/input.
     // Bounded buffer per phase; live observers can correlate by this non-identifying navigation id.
-    function note(phase: "bridge-ready" | "paint-hint" | "reveal-after-hint" | "reveal-fallback") {
+    function note(phase: "bridge-ready" | "paint-hint" | "reveal-after-hint" | "reveal-fallback" | "settled") {
       if (navigationStart === undefined) return;
       const name = `lh-marimo:navigation:${phase}`;
       try {
@@ -400,6 +464,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     let painted = false;
     let fallbackElapsed = false;
     let renderFailed = false;
+    let settled = false;
     let fallback: number | undefined;
     let renderWatchdog: number | undefined;
     let sent: string | undefined;
@@ -424,13 +489,18 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
       if (renderFailed) return;
       timedOut = true;
       navigation?.abort();
-      fail(text);
+      fail(text, text);
     }
+    // A bridge handshake, iframe load, or visible introduction is not completion.
+    const completion = win.setTimeout(() => {
+      if (!settled && !renderFailed) timeoutFailure("No completed notebook output was reported in 45 seconds. Retry this notebook or check the Python runtime in Settings.");
+    }, 45_000);
     const timeout = win.setTimeout(() => {
       timeoutFailure("The notebook did not connect within 10 seconds. Check the Python runtime in Settings.");
     }, 10_000);
     nav.addEventListener("abort", () => {
       win.clearTimeout(timeout);
+      win.clearTimeout(completion);
       win.clearTimeout(fallback);
       win.clearTimeout(renderWatchdog);
     }, { once: true });
@@ -464,6 +534,14 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
           painted = true;
           reveal();
           break;
+        case "lh-marimo-settled":
+          if (ready && !settled) {
+            settled = painted = true;
+            win.clearTimeout(completion);
+            note("settled");
+            reveal();
+          }
+          break;
         case "lh-marimo-resize":
           if (Number.isFinite(data.height) && data.height > 0) sizer.autoResize(data.height);
           break;
@@ -479,15 +557,26 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     stage.append(child);
   }
   function reload() {
-    if (signal.aborted || !trusted()) return;
+    if (signal.aborted) return;
+    if (!store.state.loaded) {
+      clearSettingsWait(); void store.resync(); return;
+    }
+    if (!trusted()) return;
+    const stalled = startupStalled;
+    endStartupWait();
     clearFrame();
+    if (stalled) {
+      watchStartup();
+      void store.resync();
+      return;
+    }
     const refreshRuntime = timedOut || store.state.runtime.phase !== "ready";
     if (refreshRuntime) void start();
     if (store.state.error) void store.resync();
     else if (!refreshRuntime) render();
   }
   signal.addEventListener("abort", () => {
-    io?.disconnect(); clearFrame(); root.remove();
+    clearSettingsWait(); endStartupWait(); io?.disconnect(); clearFrame(); root.remove();
   }, { once: true });
   store.subscribe(signal, render);
   return { reload };

@@ -1,6 +1,6 @@
 import type { PluginToolRenderer, PluginToolRenderProps, PluginUi } from "learnharness-plugin-api";
 import { isMarimoToolDetails, type VisualizerRecord } from "./contract.ts";
-import { button, element, followHostScheme, mountMarimoFrame, primeBrowserAssets } from "./ui-frame.ts";
+import { button, element, followHostScheme, localExecutionChoice, mountMarimoFrame, primeBrowserAssets } from "./ui-frame.ts";
 import { message, type PluginStore } from "./ui-state.ts";
 
 type ToolOutput = Pick<PluginToolRenderProps, "state" | "result" | "output" | "errorText">;
@@ -189,10 +189,7 @@ export function toolRenderer(toolName: string, store: PluginStore, ui?: Highligh
       if (busy) element(status, "div", "shimmer");
       // A first create can fail before there's a notebook (and before mountNotebook runs).
       // Preserve its diagnostic. Opening the plugin page never requests execution or retries the call.
-      if (diagnostic && openSettings) {
-        const action = button(root, "Open Settings", tool.signal, openSettings);
-        store.subscribe(tool.signal, ({ loaded, settings }) => { action.hidden = !loaded || settings.trustLocalPython; });
-      }
+      if (diagnostic) localExecutionChoice(root, store, tool.signal, openSettings);
       if (tool.state === "input-streaming") {
         store.subscribe(tool.signal, ({ runtime, settings, loaded }) => {
           dot.dataset.phase = runtime.phase;

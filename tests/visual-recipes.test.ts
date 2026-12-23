@@ -67,3 +67,21 @@ for v,expected in [(speed.value,"Current: 1 J; reference at 1 m/s: 1 J; change: 
   if ((res.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") res = spawnSync("python", args, opts);
   assert.equal(res.status, 0, res.error?.message ?? res.stderr);
 });
+
+test("learner table is on demand, opt-in and compact by default", () => {
+  for (const preferOverDemo of [true,false]) {
+    const prompt=buildTeacherInstructions({...DEFAULT_SETTINGS,preferOverDemo});
+    assert.ok(prompt.length<=2600, `prompt length: ${prompt.length}`);
+    assert.match(prompt,/live visual.*plain takeaway/);
+    assert.match(prompt,/Collapse secondary tables\/proofs in mo.accordion/);
+  }
+  const help=getWidgetHelp(["lh_table"]);
+  assert.equal(getWidgetHelp(["mo.ui.table"]),help);
+  assert.match(help,/Inspect rows.*lh_table\(rows\)/);
+  assert.match(help,/meaningful IDs\/dates/);
+  const explicit='@app.cell\ndef _(mo):\n    t=mo.ui.table([1],show_data_types=True)\n    return (t,)';
+  assert.doesNotMatch(normalizeNotebookSource(explicit).code,/def lh_table/);
+  const value=normalizeNotebookSource('@app.cell\ndef _():\n    t=lh_table([1])\n    return (t,)').code;
+  assert.equal(normalizeNotebookSource(value).code,value);
+  assert.doesNotMatch(value,/def lh_dark|def lh_chart_colors/);
+});

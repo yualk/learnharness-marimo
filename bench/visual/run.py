@@ -21,12 +21,12 @@ def src_hash(repo):
     return h.hexdigest()
 
 @contextlib.contextmanager
-def backend(repo,data,log):
+def backend(repo,data,log,adapter="adapter.mts"):
     # Binding a dedicated repo prevents a candidate check accidentally loading the incumbent's normalizer.
     cli=repo/"node_modules"/"tsx"/"dist"/"cli.mjs"
     if not cli.exists(): raise RuntimeError("Missing repo dev dependencies; install .sdk then npm ci")
     with log.open('w',encoding='utf-8') as err:
-        p=subprocess.Popen(["node","--import","tsx",str(HERE/"adapter.mts"),str(repo),str(data)],cwd=repo,stdin=subprocess.PIPE,
+        p=subprocess.Popen(["node","--import","tsx",str(HERE/adapter),str(repo),str(data)],cwd=repo,stdin=subprocess.PIPE,
                            stdout=subprocess.PIPE,stderr=err,text=True,encoding="utf-8",bufsize=1)
         lines=queue.Queue()
         def reader():

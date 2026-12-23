@@ -2,17 +2,12 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import assert from "node:assert/strict";
-import type { PluginFrontendContext, PluginNotification } from "learnharness-plugin-api";
-import { DEFAULT_SETTINGS, PLUGIN_ID, RPC_OPS, TOPICS, type VisualizerRecord } from "../src/contract.ts";
-import { initialState, hydrate, PluginStore, reduceNotification } from "../src/ui-state.ts";
+import { DEFAULT_SETTINGS, RPC_OPS, TOPICS, type VisualizerRecord } from "../src/contract.ts";
+import { initialState, hydrate, reduceNotification } from "../src/ui-state.ts";
 import { buildHostThemePalette, primeBrowserAssets, resolveDark } from "../src/ui-frame.ts";
 import { extractToolDetails, extractToolDiagnostic, toolRenderer } from "../src/ui-card.ts";
 
-const first: VisualizerRecord = {
-  id: "slope-123", revision: 1, title: "Slope", summary: "Rate of change", slug: "slope",
-  routeSlug: "slope-123-v1", file: "slope-123-v1.py", packages: ["numpy"], sessionId: "lesson",
-  createdAt: "2026-01-01T10:00:00Z", updatedAt: "2026-01-01T10:00:00Z",
-};
+import { bridge, first, mountedCard } from "./loading-ui-fixture.ts";
 const second = { ...first, revision: 2, routeSlug: "slope-123-v2", title: "Tangent" };
 const created = { topic: TOPICS.visualizerCreated, data: first };
 const updated = { topic: TOPICS.visualizerUpdated, data: second };
@@ -141,6 +136,12 @@ function inlineNotebook() {
   let fit!: PlotResize;
   let added!: (records: { addedNodes: Widget[] }[]) => void;
   const timer = (fire: () => void, ms = 0) => { timers.set(++id, { at: now + ms, fire }); return id; };
+  function interval(fire: () => void, ms: number) {
+    const key = ++id;
+    function repeat() { timers.set(key, { at: now + ms, fire: repeat }); fire(); }
+    timers.set(key, { at: now + ms, fire: repeat });
+    return key;
+  }
   runInNewContext(script, {
     window: win, parent, Event, addEventListener: win.addEventListener.bind(win),
     location: { search: "" }, URLSearchParams, HTMLElement: Widget, CSS: { supports: () => true },
@@ -156,7 +157,7 @@ function inlineNotebook() {
     },
     MutationObserver: class { constructor(callback: typeof added) { added = callback; } observe() {} },
     requestAnimationFrame: timer, cancelAnimationFrame: timers.delete.bind(timers),
-    setTimeout: timer, clearTimeout: timers.delete.bind(timers), performance: { now: () => now },
+    setTimeout: timer, clearTimeout: timers.delete.bind(timers), setInterval: interval, clearInterval: timers.delete.bind(timers), performance: { now: () => now },
   });
   tick(0);
   return { app, heights, tick, win, properties, parent,
@@ -257,137 +258,6 @@ test("parent theme changes update the iframe's neutral surface, ink and border v
       "--lh-muted": palette.muted, "--lh-muted-fg": palette.mutedFg, "--lh-border": palette.border });
   }
 });
-
-function bridge() {
-  const activation = new AbortController();
-  const requests: { op: string; input: unknown; resolve(value: unknown): void; reject(error: Error): void }[] = [];
-  let notify: ((event: PluginNotification) => void) | undefined;
-  let resync: (() => void) | undefined;
-  const ctx: Pick<PluginFrontendContext, "call" | "signal" | "onNotification" | "onResync"> = {
-    signal: activation.signal,
-    call<T>(op: string, input?: unknown) { return new Promise<T>((resolve, reject) => requests.push({ op, input, resolve: value => resolve(value as T), reject })); },
-    onNotification(listener) { notify = listener; return () => { notify = undefined; }; },
-    onResync(listener) { resync = listener; return () => { resync = undefined; }; },
-  };
-  const store = new PluginStore(ctx);
-  return { store, activation, requests, emit(event: Pick<PluginNotification, "topic" | "data">) {
-    notify?.({ pluginId: PLUGIN_ID, ...event });
-  }, resync: () => resync?.(), connected: () => !!notify || !!resync };
-}
-
-// Drive the real card subscription and bridge without running a browser or a Python process.
-async function mountedCard(lazy = false, visualizers: VisualizerRecord[] = [first], state = "output-available",
-  trustLocalPython = true, ui?: Parameters<typeof toolRenderer>[2], openSettings?: () => void) {
-  const api = bridge();
-  const host = { dark: false, color: "#fff", width: 720 };
-  let resize: (() => void) | undefined;
-  let changed!: () => void;
-  const timers = new Map<number, () => void>();
-  let intersect!: (entries: { isIntersecting: boolean }[]) => void;
-  let disconnected = false;
-  let animation: (() => void) | undefined;
-  const traces = new Map<string, { start: number; end: number; detail: { id: number } }>();
-  let copied = "";
-  const win = Object.assign(new EventTarget(), {
-    performance: { now: () => 42, clearMeasures: (name: string) => traces.delete(name),
-      measure: (name: string, detail: { start: number; end: number; detail: { id: number } }) => traces.set(name, detail) },
-    navigator: { clipboard: { async writeText(text: string) { copied = text; } } },
-    requestAnimationFrame(callback: () => void) { animation = callback; return 1; },
-    cancelAnimationFrame() { animation = undefined; },
-    IntersectionObserver: lazy ? class {
-      constructor(callback: typeof intersect) { intersect = callback; }
-      observe() {}
-      disconnect() { disconnected = true; }
-    } : undefined,
-    ResizeObserver: class {
-      constructor(private callback: (entries: Array<{ contentRect: { width: number } }>) => void) {}
-      observe(node: NodeElement) {
-        assert.equal(node.className, "lh-marimo-stage");
-        resize = () => this.callback([{ contentRect: { width: host.width } }]);
-      }
-      disconnect() { resize = undefined; }
-    },
-    MutationObserver: class {
-      constructor(callback: () => void) { changed = callback; }
-      observe() {}
-      disconnect() {}
-    },
-    getComputedStyle: () => ({ getPropertyValue: (key: string) => key === "--card" ? host.color : "" }),
-    setTimeout(callback: () => void, ms: number) { timers.set(ms, callback); return ms; },
-    clearTimeout(ms: number) { timers.delete(ms); },
-  });
-  const frames: NodeElement[] = [];
-  const nodes: NodeElement[] = [];
-  const messages: { type: string; bg?: string; origin: string }[] = [];
-  class NodeElement extends EventTarget {
-    ownerDocument = doc;
-    dataset: Record<string, string> = {};
-    style: { colorScheme?: string; color?: string } = {};
-    classList = new Set<string>();
-    className = "";
-    hidden = false;
-    inert = false;
-    src = "";
-    removed = false;
-    contentWindow = { postMessage: (data: { type: string; bg?: string }, origin: string) => messages.push({ ...data, origin }) };
-    textContent = "";
-    title = "";
-    offsetHeight = 28;
-    attributes = new Map<string, string>();
-    value = "";
-    get valueAsNumber() { return this.value === "" ? NaN : Number(this.value); }
-    focused = false;
-    clicked = false;
-    download = "";
-    disabled = false;
-    referrerPolicy = "";
-    focus() { this.focused = true; }
-    click() { this.clicked = true; }
-    children: NodeElement[] = [];
-    replaceChildren(node: NodeElement) {
-      this.children = [node];
-      this.textContent = node.textContent;
-    }
-    append(node: NodeElement | string) {
-      if (typeof node === "string") { this.textContent += node; return; }
-      this.textContent += node.textContent;
-      this.children.push(node);
-      if (node.src) frames.push(node);
-    }
-    getBoundingClientRect() { return { width: host.width }; }
-    setAttribute(key: string, value: string) { this.attributes.set(key, value); }
-    hasPointerCapture() { return true; }
-    remove() { this.removed = true; }
-    send(type: string, height?: number) {
-      win.dispatchEvent(Object.assign(new Event("message"), { source: this.contentWindow,
-        origin: new URL(this.src).origin, data: { type, height, message: "Notebook error" } }));
-    }
-  }
-  const warmups: NodeElement[] = [];
-  const doc = {
-    body: { append(node: NodeElement) { warmups.push(node); } },
-    defaultView: win,
-    documentElement: { classList: { contains: () => host.dark } },
-    createDocumentFragment(): NodeElement { return new NodeElement(); },
-    createElement(): NodeElement {
-      const node = new NodeElement();
-      nodes.push(node);
-      return node;
-    },
-  };
-  const runtime = { ...initialState().runtime, phase: "ready", port: 9000, baseUrl: "http://127.0.0.1:9000" };
-  api.requests[0]!.resolve({ ...initialState(), settings: { ...DEFAULT_SETTINGS, trustLocalPython }, runtime: lazy ? initialState().runtime : runtime, visualizers });
-  await Promise.resolve();
-  const renderer = toolRenderer("visualize", api.store, ui, openSettings);
-  renderer.mount(new NodeElement() as unknown as HTMLElement, {
-    signal: api.activation.signal, state, output: { ...first, visualizerId: first.id },
-  } as Parameters<typeof renderer.mount>[1]);
-  return { ...api, traces, copied: () => copied, host, changed, frames, timers, messages, nodes, runtime, doc: doc as unknown as Document, warmups,
-    resize: () => resize?.(),
-    visible: (isIntersecting: boolean) => { if (!disconnected) intersect([{ isIntersecting }]); },
-    paint: () => animation?.(),
-  };
-}
 
 test("stage width changes request relayout twice, ignoring height-only changes and cancelling stale work", async t => {
   const card = await mountedCard();
