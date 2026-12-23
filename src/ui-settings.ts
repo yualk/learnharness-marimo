@@ -17,7 +17,7 @@ export function renderSettings(container: HTMLElement, signal: AbortSignal, stor
   }
 
   function buildRows(state: PluginStore["state"]): PluginSettingsRow[] {
-    const disabled = state.loading || !!state.error;
+    const disabled = !state.loaded || state.loading || !!state.error;
     const parseNames = (value: string) => normalizePackageList(value.split(",").map(v => v.trim()).filter(Boolean));
     return [
       { key: "trustLocalPython", type: "toggle", label: "Trust local Python execution",
@@ -94,6 +94,8 @@ export function renderSettings(container: HTMLElement, signal: AbortSignal, stor
   }, { signal });
   const progress = element(runtime, "div", "muted");
   progress.setAttribute("role", "status");
+  const actionError = element(runtime, "div", "error");
+  actionError.setAttribute("role", "alert");
   const notice = element(runtime, "div", "muted");
   notice.setAttribute("role", "status");
   const discard = button(runtime, "Discard staged packages", signal, () => void runtimeAction("discard"));
@@ -110,13 +112,14 @@ export function renderSettings(container: HTMLElement, signal: AbortSignal, stor
     if (signal.aborted || busy || !state.loaded || state.loading || state.error) return;
     if (which === "discard" ? !state.runtime.pendingPackages?.length : !state.settings.trustLocalPython) return;
     busy = true;
+    actionError.textContent = "";
     updateRuntimeActions(state);
     try {
       if (which === "discard") await store.discardStagedPackages(signal);
       else if (state.runtime.phase === "error" && !state.runtime.pendingPackages?.length) await store.ensureReady();
       else await store.restart(signal);
     } catch (e) {
-      if (!signal.aborted) { progress.classList.add("lh-marimo-error"); progress.textContent = message(e); }
+      if (!signal.aborted) actionError.textContent = message(e);
     } finally {
       busy = false;
       if (!signal.aborted) updateRuntimeActions(store.state);
@@ -155,7 +158,7 @@ export function renderSettings(container: HTMLElement, signal: AbortSignal, stor
   }
   async function perform(kind: "prune" | "delete") {
     const state = store.state;
-    if (signal.aborted || changing || state.loading || state.error || state.settings.trustLocalPython || state.runtime.phase !== "idle") return;
+    if (signal.aborted || changing || !state.loaded || state.loading || state.error || state.settings.trustLocalPython || state.runtime.phase !== "idle") return;
     const item = state.visualizers.find(v => v.id === choose.value);
     if (kind === "delete" && !item) return;
     const key = kind === "prune" ? "prune" : `${item!.id}/${item!.revision}`;
@@ -189,6 +192,7 @@ export function renderSettings(container: HTMLElement, signal: AbortSignal, stor
       if (state.visualizers.some(v => v.id === selected)) choose.value = selected;
     }
     prune.disabled = changing || !state.loaded || state.loading || !!state.error || state.settings.trustLocalPython || state.runtime.phase !== "idle";
+    choose.disabled = prune.disabled;
     remove.disabled = prune.disabled || !choose.value;
     if (prune.disabled && armed) reset();
   }

@@ -2,19 +2,32 @@
 // requests cleanup, but is NOT evidence for a future activation to release a claim.
 export const OWNER_SHUTDOWN_PY = String.raw`
 def serve_owned(server, validator, control):
+    import os as _lh_os, sys as _lh_sys, time as _lh_time
     requested = threading.Event()
     def listen():
         if control.read(1) == b'Q':
             requested.set()
         server.should_exit = True
+        # Bound waiting on open WebSockets so graceful shutdown completes cleanly.
+        def force():
+            _lh_time.sleep(1.5)
+            server.force_exit = True
+        threading.Thread(target=force, daemon=True).start()
     threading.Thread(target=listen, daemon=True).start()
     server.run()
     validator.shutdown()
+    try:
+        _lh_sys.stdout.flush()
+        _lh_sys.stderr.flush()
+    except Exception:
+        pass
     if not requested.is_set():
-        raise SystemExit(1)
+        _lh_os._exit(1)
     # A dedicated process exit status, not just a PID disappearing. Keep 0 for
     # ordinary/unexpected exits, including a local import that calls sys.exit(0).
-    raise SystemExit(73)
+    # Exit immediately after verified validator cleanup so background marimo/AnyIO
+    # worker threads cannot stall interpreter teardown past the shutdown window.
+    _lh_os._exit(73)
 `;
 
 // Shared with the lifecycle contract test; host supplies subprocess, signal, threading and os.
@@ -28,7 +41,8 @@ def kill_validator(proc):
         return
     try:
         if os.name == 'nt':
-            subprocess.run(['taskkill', '/PID', str(proc.pid), '/T', '/F'], check=True,
+            taskkill = os.path.join(os.environ.get('SystemRoot') or 'C:\\Windows', 'System32', 'taskkill.exe')
+            subprocess.run([taskkill, '/PID', str(proc.pid), '/T', '/F'], check=True,
                 timeout=2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else:
             os.killpg(proc.pid, signal.SIGKILL)

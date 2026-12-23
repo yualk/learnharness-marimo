@@ -1,18 +1,118 @@
 import * as assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { ChildProcess, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { Store } from "../src/store.ts";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { HOST_POLICY_PY } from "../src/runtime/host-policy.ts";
+import { HOST_POLICY_PY, KERNEL_STARTUP_PY } from "../src/runtime/host-policy.ts";
 import { OWNER_SHUTDOWN_PY, VALIDATOR_CLEANUP_PY } from "../src/runtime/owner-shutdown.ts";
 import { childEnvironment, readEnvPointer, renameWithRetry, writeEnvPointer } from "../src/runtime/environment.ts";
+
+test("kernel guard serializes traced startup, permits re-entry, and bounds waits off the host loop", () => {
+  const code = String.raw`
+import asyncio, functools, inspect, sys, threading
+from concurrent.futures import ThreadPoolExecutor
+${KERNEL_STARTUP_PY}
+_serialize_startup(object)
+if sys.argv[1] == 'installed':
+    from marimo._runtime.runtime import Kernel
+    _serialize_startup(Kernel)
+    assert inspect.iscoroutinefunction(Kernel.instantiate)
+
+def trace(fn):
+    @functools.wraps(fn)
+    def wrapped(*args): return fn(*args)
+    return wrapped
+
+started, release = threading.Event(), threading.Event()
+order = []
+class Notebook:
+    @trace
+    async def instantiate(self, mode):
+        if mode == 'block':
+            started.set()
+            assert release.wait(3)
+            order.append('released')
+        elif mode == 'nested':
+            return await self.instantiate('inner')
+        else:
+            order.append(mode)
+        return mode
+
+def run(mode):
+    return asyncio.run(Notebook().instantiate(mode))
+
+_serialize_startup(Notebook, timeout=.5)
+with ThreadPoolExecutor(2) as pool:
+    first = pool.submit(run, 'block')
+    assert started.wait(2)
+    second = pool.submit(run, 'nested')
+    assert run('main') == 'main'
+    assert not second.done()
+    release.set()
+    assert first.result() == 'block' and second.result() == 'inner'
+    assert order == ['main', 'released', 'inner']
+    started.clear()
+    release.clear()
+    first = pool.submit(run, 'block')
+    assert started.wait(2)
+    try:
+        assert pool.submit(run, 'timeout').result(timeout=2) == 'timeout'
+    finally:
+        release.set()
+    first.result()
+
+class Stream:
+    @trace
+    async def instantiate(self, mode):
+        try:
+            yield mode
+        finally:
+            order.append('closed:' + mode)
+
+_serialize_startup(Stream, timeout=.5)
+assert inspect.isasyncgenfunction(Stream.instantiate)
+async def consume(mode):
+    stream = Stream().instantiate(mode)
+    try:
+        assert await anext(stream) == mode
+        if mode == 'first':
+            started.set()
+            assert release.wait(3)
+    finally:
+        await stream.aclose()
+
+started.clear()
+release.clear()
+with ThreadPoolExecutor(2) as pool:
+    first = pool.submit(asyncio.run, consume('first'))
+    assert started.wait(2)
+    second = pool.submit(asyncio.run, consume('second'))
+    release.set()
+    first.result()
+    second.result()
+assert order[-2:] == ['closed:first', 'closed:second']
+`;
+  const python = process.env.LH_CHART_PYTHON;
+  const result = spawnSync(python || (process.platform === "win32" ? "python" : "python3"),
+    ["-I","-c",code,python ? "installed" : "fixture"],{encoding:"utf8",windowsHide:true,timeout:10000});
+  assert.equal(result.error,undefined);
+  assert.equal(result.status,0,result.stderr);
+  const warnings = result.stderr.split(/\r?\n/).filter(line=>line.includes("kernel startup lock timed out"));
+  assert.equal(warnings.length,1);
+  assert.ok(warnings[0]!.length < 120);
+});
 
 test("private ASGI perimeter enforces exact origin on sockets and referrer policy on HTTP", () => {
   // Exercise the actual embedded policy in isolation from optional runtime
   // packages, rather than starting a second full server just for unit tests.
   const code = [
-    "import asyncio, os, threading",
+    "import asyncio, os, sys, threading",
+    "class Response:",
+    "    def __init__(self,status_code): self.status=status_code",
+    "    async def __call__(self,scope,receive,send): await send({'status':self.status})",
     HOST_POLICY_PY.slice(HOST_POLICY_PY.indexOf("class LocalPerimeter:"), HOST_POLICY_PY.indexOf("class _LogTail:")),
     "origin='http://127.0.0.1:8989'",
     "async def fake(scope, receive, send):",
@@ -22,12 +122,13 @@ test("private ASGI perimeter enforces exact origin on sockets and referrer polic
     "async def run(kind, origins):",
     "    messages=[]",
     "    async def send(m): messages.append(m)",
-    "    await app({'type':kind, 'headers':[(b'origin',o.encode()) for o in origins]}, None, send)",
+    "    await app({'type':kind, 'path':'/r/secret-token/nb/example','query_string':b'key=private', 'headers':[(b'origin',o.encode()) for o in origins]}, None, send)",
     "    return messages",
     "assert asyncio.run(run('websocket',[origin]))==[{'type':'websocket.accept'}]",
     "for origins in [[],['null'],['https://example.invalid'],[origin,origin]]:",
     "    assert asyncio.run(run('websocket',origins))[0]['type']=='websocket.close'",
     "assert (b'referrer-policy',b'no-referrer') in asyncio.run(run('http',[]))[0]['headers']",
+    "assert asyncio.run(run('http',['https://private.example']))==[{'status':403}]",
   ].join("\n");
   const options = process.platform === "win32" ? [["py", "-3"], ["python"]] : [["python3"], ["python"]];
   for (const [name, ...prefix] of options) {
@@ -35,6 +136,12 @@ test("private ASGI perimeter enforces exact origin on sockets and referrer polic
     if ((p.error as NodeJS.ErrnoException)?.code==="ENOENT") continue;
     assert.equal(p.error,undefined);
     assert.equal(p.status,0,p.stderr);
+    const lines = p.stderr.trim().split(/\r?\n/);
+    assert.equal(lines.length,5);
+    assert.ok(lines.every(line=>line.length<100 && line.includes("/r/<cap>")));
+    assert.match(lines[0]!,/1008.*origin=missing/);
+    assert.match(lines.at(-1)!,/403.*origin=mismatched/);
+    assert.doesNotMatch(p.stderr,/secret-token|private|example|8989/);
     return;
   }
   assert.fail("A Python 3 interpreter is required for ASGI contract tests");
@@ -63,7 +170,55 @@ test("installer and notebook environments drop unrelated variables and credentia
 });
 
 import { DEFAULT_SETTINGS } from "../src/contract.ts";
-import { MarimoRuntime } from "../src/marimo-server.ts";
+import { killTree, MarimoRuntime } from "../src/marimo-server.ts";
+
+test("synchronous exit finalizes once, after verified tree cleanup", async t=>{
+  const dir = fs.mkdtempSync(join(tmpdir(),"marimo-exit-"));
+  t.after(()=>fs.promises.rm(dir,{recursive:true,force:true,maxRetries:3}));
+  const store = new Store(dir), lease = store.acquireActivationLease();
+  const runtime = new MarimoRuntime(dir,undefined,DEFAULT_SETTINGS,{},lease);
+  if (process.platform === "win32") {
+    const receipt = lease.beforeSpawn("server");
+    const child = runtime["server"] = spawn(process.execPath,["-e","process.stdin.resume()"],{windowsHide:true});
+    t.after(()=>{child.kill();});
+    await once(child,"spawn");
+    receipt(child.pid);
+  }
+  runtime["onExit"]();
+  assert.ok(!process.listeners("exit").includes(runtime["onExit"]));
+  const next = store.acquireActivationLease();
+  await runtime.dispose();
+  assert.throws(()=>store.acquireActivationLease(),/other LearnHarness/);
+  next();
+});
+
+test("an unverified synchronous stop retains the activation and exit listener", async t=>{
+  const dir = fs.mkdtempSync(join(tmpdir(),"marimo-failed-stop-"));
+  t.after(()=>fs.promises.rm(dir,{recursive:true,force:true,maxRetries:3}));
+  const store = new Store(dir), lease = store.acquireActivationLease();
+  const runtime = new MarimoRuntime(dir,undefined,DEFAULT_SETTINGS,{},lease);
+  try {
+    lease.beforeSpawn("installer");
+    runtime["installer"] = new ChildProcess();
+    runtime["onExit"]();
+    runtime["installer"] = undefined;
+    await runtime.dispose();
+    assert.equal(runtime.safeToRelease,false);
+    assert.ok(process.listeners("exit").includes(runtime["onExit"]));
+    assert.throws(()=>store.acquireActivationLease(),/other LearnHarness/);
+  } finally { process.off("exit",runtime["onExit"]); lease(); }
+});
+
+test("killTree distinguishes missing PID from a successful Windows tree kill", async t=>{
+  const missing = killTree(new ChildProcess(),true);
+  assert.equal(missing.status,null);
+  assert.ok(!missing.ok && !missing.exited && !missing.timedOut && missing.error);
+  if (process.platform !== "win32") return;
+  const child = spawn(process.execPath,["-e","process.stdin.resume()"],{windowsHide:true});
+  t.after(()=>{child.kill();});
+  await once(child,"spawn");
+  assert.deepEqual(killTree(child,true), {ok:true,exited:true,timedOut:false,status:0,error:undefined});
+});
 
 test("revoked staged packages cannot stop or replace the active generation", async t => {
   const dir = fs.mkdtempSync(join(tmpdir(),"marimo-promote-"));
@@ -281,8 +436,8 @@ test("private owner shutdown receipt requires the stop byte and completed cleanu
 
 test("Windows validator leader fallback permanently invalidates a clean tree receipt", () => {
   const code = [
-    "import threading, signal, subprocess, types",
-    "os=types.SimpleNamespace(name='nt')",
+    "import threading, signal, subprocess, types, os",
+    "os=types.SimpleNamespace(name='nt',path=os.path,environ={})",
     VALIDATOR_CLEANUP_PY,
     "class Proc:",
     " pid=123",

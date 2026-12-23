@@ -819,6 +819,39 @@ test("bridge checks both sender and origin; sizes and diagnostics are bounded, r
   assert.equal(error.textContent, "x".repeat(1500));
 });
 
+test("only the active notebook can report a disconnect; Reload rechecks Python and fences late messages", async t => {
+  const c = await mountedCard();
+  t.after(() => c.activation.abort());
+  const frame = c.frames[0]!;
+  const banner = c.nodes.find(n => n.className === "lh-marimo-banner")!;
+  const disconnect = (source: unknown, origin: string) => c.doc.defaultView!.dispatchEvent(Object.assign(new Event("message"), {
+    source, origin, data: { type: "lh-marimo-disconnected", reason: "Kernel not found" },
+  }));
+  frame.send("lh-marimo-ready");
+  frame.send("lh-marimo-height", 400);
+  assert.equal(c.nodes.find(n => n.className === "lh-marimo-grip")!.attributes.get("aria-valuenow"), "428");
+  frame.send("lh-marimo-rendered");
+  disconnect({}, c.runtime.baseUrl);
+  disconnect(frame.contentWindow, "http://127.0.0.1:9999");
+  assert.equal(banner.hidden, true);
+  disconnect(frame.contentWindow, c.runtime.baseUrl);
+  frame.send("lh-marimo-rendered");
+  assert.equal(banner.hidden, false);
+  assert.equal(frame.inert, true);
+  assert.ok(c.nodes.some(n => n.className === "lh-marimo-title" && /disconnected/i.test(n.textContent)));
+  assert.equal(c.nodes.find(n => n.className === "lh-marimo-diagnostic")!.textContent, "Kernel not found");
+  c.nodes.find(n => n.textContent === "Reload")!.dispatchEvent(new Event("click"));
+  assert.equal(c.requests[1]!.op, RPC_OPS.ensureReady);
+  c.requests[1]!.resolve(c.runtime);
+  await c.store.ensureReady();
+  assert.equal(frame.removed, true);
+  frame.send("lh-marimo-disconnected");
+  assert.equal(banner.hidden, true);
+  c.frames[1]!.send("lh-marimo-disconnected");
+  assert.equal(banner.hidden, false);
+  assert.match(c.nodes.find(n => n.className === "lh-marimo-diagnostic")!.textContent, /kernel/i);
+});
+
 test("diagnostic timings distinguish bridge/paint hints from a fallback reveal", async t => {
   const card = await mountedCard();
   t.after(() => card.activation.abort());

@@ -57,8 +57,7 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
     if (!disposal) {
       lifetime.abort();
       disposal = runtime.dispose().then(() => {
-        if (!runtime.safeToRelease) throw new Error("Runtime shutdown could not verify child cleanup; activation claim retained. Restart the computer before reopening.");
-        releaseActivation();
+        if (!runtime.safeToRelease) throw new Error("Runtime shutdown could not verify child cleanup; activation claim retained. Close LearnHarness before reopening.");
       });
       for (const off of unregister.reverse()) off();
     }
@@ -226,11 +225,14 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
             throw new Error("Preferences saved, but runtime maintenance failed. Check the pending batch in settings and retry Discard staged packages before restarting.", { cause });
           }
         } finally {
-          try {
-            if (before.preferOverDemo !== settings.preferOverDemo || before.trustLocalPython !== settings.trustLocalPython) {
-              removeInstructions(); removeInstructions = ctx.registerInstructions({ agents, text: agentInstructions() });
-            }
-          } finally { ctx.events.emit(TOPICS.settingsChanged, settings); }
+          if (!active.aborted) {
+            try {
+              if (before.preferOverDemo !== settings.preferOverDemo || before.trustLocalPython !== settings.trustLocalPython) {
+                removeInstructions();
+                if (!active.aborted) removeInstructions = ctx.registerInstructions({ agents, text: agentInstructions() });
+              }
+            } finally { if (!active.aborted) ctx.events.emit(TOPICS.settingsChanged, settings); }
+          }
         }
         return settings;
       });

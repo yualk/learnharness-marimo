@@ -189,7 +189,16 @@ export function toolRenderer(toolName: string, store: PluginStore, ui?: Highligh
       if (busy) element(status, "div", "shimmer");
       // A first create can fail before there's a notebook (and before mountNotebook runs).
       // Preserve its diagnostic. Opening the plugin page never requests execution or retries the call.
-      if (diagnostic) localExecutionChoice(root, store, tool.signal, openSettings);
+      if (diagnostic) {
+        localExecutionChoice(root, store, tool.signal, openSettings);
+        const error = element(root, "div", "error");
+        error.setAttribute("role", "status");
+        const retry = button(root, "Retry", tool.signal, () => void store.resync());
+        store.subscribe(tool.signal, state => {
+          error.textContent = state.error ? `Couldn't refresh settings: ${state.error}` : "";
+          retry.hidden = !state.error;
+        });
+      }
       if (tool.state === "input-streaming") {
         store.subscribe(tool.signal, ({ runtime, settings, loaded }) => {
           dot.dataset.phase = runtime.phase;

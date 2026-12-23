@@ -21,20 +21,25 @@ export function localExecutionChoice(parent: HTMLElement, store: PluginStore, si
   const gate = element(parent, "details", "consent");
   element(gate, "summary", "caption", "Run notebooks on this computer");
   element(gate, "p", "caption", "If you allow local Python, all notebooks in this plugin, including saved and future lessons, can run with your permissions. The code can read or change files, use the network and start programs. Turn it off in Marimo Visualizer settings to stop local notebooks.");
+  let saving = false;
   const allow = button(gate, "Allow local Python for all notebooks", signal, async () => {
     if (!gate.open || gate.hidden || allow.disabled || store.state.loading || store.state.error || !store.state.loaded || store.state.settings.trustLocalPython) return;
-    allow.disabled = true;
+    saving = allow.disabled = true;
     result.textContent = "";
     try { await store.updateSettings({ trustLocalPython: true }, signal); }
     catch (reason) { if (!signal.aborted) result.textContent = message(reason); }
-    finally { if (!signal.aborted) allow.disabled = false; }
+    finally {
+      saving = false;
+      if (!signal.aborted) allow.disabled = store.state.loading || !!store.state.error;
+    }
   });
-  const result = element(gate, "div", "error");
+  const result = element(parent, "div", "error");
   result.setAttribute("role", "status");
   const settings = openSettings && button(parent, "Open Settings", signal, openSettings);
   store.subscribe(signal, ({ loaded, loading, error, settings: state }) => {
-    gate.hidden = !loaded || loading || !!error || state.trustLocalPython;
-    if (gate.hidden) gate.open = false;
+    gate.hidden = !loaded || state.trustLocalPython;
+    allow.disabled = saving || loading || !!error || gate.hidden;
+    if (state.trustLocalPython) { gate.open = false; result.textContent = ""; }
     if (settings) settings.hidden = !loaded || state.trustLocalPython;
   });
 }
@@ -271,14 +276,17 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
   const banner = element(root, "div", "banner");
   banner.hidden = true;
   const summary = element(banner, "div", "info");
-  element(summary, "strong", "title", "Notebook couldn't render").setAttribute("role", "alert");
+  const heading = element(summary, "strong", "title");
+  heading.setAttribute("role", "alert");
   const feedback = element(summary, "div", "muted");
   const details = element(summary, "details", "details");
   element(details, "summary", "caption", "Technical details");
   const error = element(details, "pre", "diagnostic");
   const actions = element(banner, "div", "actions");
-  button(actions, "Retry", signal, reload);
-  button(actions, "Dismiss", signal, () => { banner.hidden = true; });
+  const retry = button(actions, "Retry", signal, reload);
+  const dismiss = button(actions, "Dismiss", signal, () => {
+    if (!dismiss.hidden) banner.hidden = true;
+  });
   const stage = element(root, "div", "stage");
   const status = element(stage, "div", "status");
   const progress = element(status, "span", "progress");
@@ -292,7 +300,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
   let loadedRoute: string | undefined;
   let navigation: AbortController | undefined;
   let starting = false;
-  let timedOut = false;
+  let connection: "waiting" | "timed-out" | "disconnected" | "complete" = "waiting";
   let settingsTimer: number | undefined;
   let settingsStalled = false;
   function clearSettingsWait() {
@@ -358,10 +366,15 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     frame?.remove();
     frame = undefined;
     loadedRoute = undefined;
+    connection = "waiting";
+    stage.dataset.preview = "false";
     banner.hidden = true;
     status.hidden = false;
   }
-  function fail(text: string, action = "Some output may be unavailable. Retry to reload the notebook.") {
+  function fail(text: string, action = "Some output may be unavailable. Retry to reload the notebook.", title = "Notebook couldn't render") {
+    heading.textContent = title;
+    retry.textContent = connection === "disconnected" ? "Reload" : "Retry";
+    dismiss.hidden = connection !== "complete";
     feedback.textContent = action;
     error.textContent = text.slice(0, 1500);
     details.open = false;
@@ -376,7 +389,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     progress.textContent = "Warming Python & marimo runtime…";
     try { await store.ensureReady(); }
     catch (reason) {
-      if (!signal.aborted && trusted() && !frame) fail(message(reason));
+      if (!signal.aborted && trusted() && !frame) { endStartupWait(); fail(message(reason)); }
     } finally { starting = false; }
   }
   function render() {
@@ -393,7 +406,10 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
       endStartupWait();
       if (!loaded && settingsStalled && !error) return;
       clearFrame();
-      if (!loaded && error) { fail(error, "Settings could not be loaded. Retry to check again."); return; }
+      if (error) {
+        fail(error, "Retry to check your local Python permissions.", loaded ? "Couldn't refresh settings" : "Couldn't load settings");
+        return;
+      }
       if (!loaded && settingsTimer === undefined) {
         settingsTimer = win.setTimeout(() => {
           settingsStalled = true;
@@ -440,7 +456,6 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     const nav = navigation.signal;
     const child = frame = doc.createElement("iframe");
     loadedRoute = routeKey;
-    timedOut = false;
     child.title = options.title;
     child.inert = true;
     child.referrerPolicy = "no-referrer";
@@ -476,27 +491,27 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
       sent = key;
     };
     function reveal() {
-      if (revealed || !ready || (!painted && (renderFailed || !fallbackElapsed))) return;
+      if (revealed || connection === "disconnected" || (!ready && !settled) || (!painted && (renderFailed || !fallbackElapsed))) return;
       revealed = true;
       note(painted ? "reveal-after-hint" : "reveal-fallback");
       win.clearTimeout(fallback);
       win.clearTimeout(renderWatchdog);
-      status.hidden = true;
+      stage.dataset.preview = String(!settled);
       child.inert = false;
       child.classList.add("lh-marimo-loaded");
     }
     function timeoutFailure(text: string) {
-      if (renderFailed) return;
-      timedOut = true;
-      navigation?.abort();
-      fail(text, text);
+      if (renderFailed || connection !== "waiting") return;
+      // A deadline is not a navigation boundary: the same notebook can still finish.
+      connection = "timed-out";
+      fail(text, "You can keep waiting or retry to reload the notebook.", "Notebook is taking longer than expected");
     }
     // A bridge handshake, iframe load, or visible introduction is not completion.
     const completion = win.setTimeout(() => {
-      if (!settled && !renderFailed) timeoutFailure("No completed notebook output was reported in 45 seconds. Retry this notebook or check the Python runtime in Settings.");
+      timeoutFailure("No completed notebook output was reported in 45 seconds.");
     }, 45_000);
     const timeout = win.setTimeout(() => {
-      timeoutFailure("The notebook did not connect within 10 seconds. Check the Python runtime in Settings.");
+      timeoutFailure("No bridge handshake within 10 seconds.");
     }, 10_000);
     nav.addEventListener("abort", () => {
       win.clearTimeout(timeout);
@@ -510,7 +525,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     win.addEventListener("message", event => {
       if (!child.contentWindow || event.source !== child.contentWindow || event.origin !== origin) return;
       const data = event.data;
-      if (!data || typeof data !== "object" || Array.isArray(data)) return;
+      if (!data || typeof data !== "object" || Array.isArray(data) || connection === "disconnected") return;
       switch (data.type) {
         case "lh-marimo-ready":
           if (ready) return;
@@ -518,9 +533,10 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
           win.clearTimeout(timeout);
           observeStage(stage, child, origin, nav);
           ready = true;
+          progress.textContent = "Waiting for notebook output…";
           if (!painted && !renderFailed && renderWatchdog === undefined) {
             renderWatchdog = win.setTimeout(() => {
-              if (fallback === undefined) return timeoutFailure("The notebook connected but did not finish loading. Retry to reconnect.");
+              if (fallback === undefined) return timeoutFailure("No iframe load or paint within 4.5 seconds of connecting.");
               fallbackElapsed = true;
               reveal();
             }, 4500);
@@ -528,27 +544,42 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
           syncTheme?.();
           reveal();
           break;
+        case "lh-marimo-paint":
         case "lh-marimo-painted":
           if (painted) return;
           note("paint-hint");
           painted = true;
           reveal();
           break;
+        case "lh-marimo-rendered":
         case "lh-marimo-settled":
-          if (ready && !settled) {
+          if (!settled && (ready || data.type === "lh-marimo-rendered")) {
             settled = painted = true;
+            win.clearTimeout(timeout);
             win.clearTimeout(completion);
             note("settled");
+            connection = "complete";
+            if (!renderFailed) banner.hidden = true;
+            dismiss.hidden = false;
+            status.hidden = true;
             reveal();
+            stage.dataset.preview = "false";
           }
           break;
+        case "lh-marimo-disconnected":
+          connection = "disconnected";
+          child.inert = true;
+          fail(typeof data.reason === "string" && data.reason.trim() ? data.reason : "Connection to the Python kernel lost.",
+            "Reload to start a new Python session.", "Notebook session disconnected");
+          break;
+        case "lh-marimo-height":
         case "lh-marimo-resize":
           if (Number.isFinite(data.height) && data.height > 0) sizer.autoResize(data.height);
           break;
         case "lh-marimo-error":
-          if (typeof data.message === "string" && data.message && !renderFailed) {
+          if (!renderFailed) {
             renderFailed = true;
-            fail(data.message);
+            fail(typeof data.message === "string" && data.message ? data.message : "Notebook reported an error.");
           }
           break;
       }
@@ -558,11 +589,12 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
   }
   function reload() {
     if (signal.aborted) return;
-    if (!store.state.loaded) {
+    if (!store.state.loaded || store.state.error) {
       clearSettingsWait(); void store.resync(); return;
     }
     if (!trusted()) return;
     const stalled = startupStalled;
+    const refreshRuntime = connection === "timed-out" || connection === "disconnected" || store.state.runtime.phase !== "ready";
     endStartupWait();
     clearFrame();
     if (stalled) {
@@ -570,10 +602,8 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
       void store.resync();
       return;
     }
-    const refreshRuntime = timedOut || store.state.runtime.phase !== "ready";
-    if (refreshRuntime) void start();
-    if (store.state.error) void store.resync();
-    else if (!refreshRuntime) render();
+    if (refreshRuntime) { watchStartup(); void start(); }
+    else render();
   }
   signal.addEventListener("abort", () => {
     clearSettingsWait(); endStartupWait(); io?.disconnect(); clearFrame(); root.remove();

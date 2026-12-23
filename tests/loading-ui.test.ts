@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setImmediate as flush } from "node:timers/promises";
 import { DEFAULT_SETTINGS, RPC_OPS, TOPICS } from "../src/contract.ts";
 import { mountedCard, first } from "./loading-ui-fixture.ts";
 
@@ -24,6 +25,56 @@ test("a fallback or painted introduction cannot retire the output deadline; Retr
     assert.equal(c.frames.length, 2);
     assert.equal(c.frames[1]!.src, f.src);
   }
+});
+
+for (const deadline of [10_000, 4500, 45_000]) {
+  test(`a ${deadline}ms timeout keeps Retry until late completion on the same frame`, async t => {
+    const c = await mountedCard();
+    t.after(() => c.activation.abort());
+    const f = c.frames[0]!;
+    const banner = c.nodes.find(n => n.className === "lh-marimo-banner")!;
+    const status = c.nodes.find(n => n.className === "lh-marimo-status")!;
+    if (deadline !== 10_000) f.send("lh-marimo-ready");
+    if (deadline === 45_000) {
+      f.send("lh-marimo-paint");
+      assert.equal(status.hidden, false);
+      assert.match(c.nodes.find(n => n.className === "lh-marimo-progress")!.textContent, /waiting for notebook output/i);
+    }
+    c.timers.get(deadline)!();
+    const dismiss = c.nodes.find(n => n.textContent === "Dismiss")!;
+    assert.equal(dismiss.hidden, true);
+    dismiss.dispatchEvent(new Event("click"));
+    assert.equal(banner.hidden, false);
+    const guidance = c.nodes.find(n => n.className === "lh-marimo-muted")!.textContent;
+    assert.match(guidance, /retry/i);
+    assert.doesNotMatch(c.nodes.find(n => n.className === "lh-marimo-diagnostic")!.textContent, /retry/i);
+    f.send(deadline === 4500 ? "lh-marimo-settled" : "lh-marimo-rendered");
+    assert.equal(f.inert, false);
+    assert.equal(banner.hidden, true);
+    assert.equal(status.hidden, true);
+    assert.equal(c.frames.length, 1);
+    assert.equal(c.timers.has(45_000), false);
+    f.send("lh-marimo-error");
+    assert.equal(dismiss.hidden, false);
+    dismiss.dispatchEvent(new Event("click"));
+    assert.equal(banner.hidden, true);
+  });
+}
+
+test("an early error cannot be dismissed into a blank frame; a disconnect supersedes it", async t => {
+  const c = await mountedCard();
+  t.after(() => c.activation.abort());
+  const f = c.frames[0]!;
+  f.send("lh-marimo-ready");
+  f.send("lh-marimo-error");
+  const dismiss = c.nodes.find(n => n.textContent === "Dismiss")!;
+  assert.equal(dismiss.hidden, true);
+  dismiss.dispatchEvent(new Event("click"));
+  assert.equal(c.nodes.find(n => n.className === "lh-marimo-banner")!.hidden, false);
+  f.send("lh-marimo-disconnected");
+  c.timers.get(45_000)!();
+  assert.ok(c.nodes.some(n => n.textContent === "Reload" && !n.hidden));
+  assert.equal(f.inert, true);
 });
 
 test("only settled from this ready child completes the watchdog; unmount cancels stale timers", async t => {
@@ -93,6 +144,46 @@ test("trust disclosure and dismiss never authorize Python; only explicit global 
     assert.equal(c.frames.length, state === "output-available" ? 1 : 0);
   }
 });
+
+for (const state of ["output-available", "output-error"]) {
+  test(`${state}: consent survives refresh, reports save failure outside details and retries failed refresh`, async t => {
+    const c = await mountedCard(false, [first], state, false);
+    t.after(() => c.activation.abort());
+    const gate = c.nodes.find(n => n.className === "lh-marimo-consent")!;
+    const allow = gate.children.find(n => n.textContent.startsWith("Allow local"))!;
+    gate.open = true;
+    const snapshot = c.store.state;
+    const refresh = c.store.resync();
+    assert.equal(gate.open, true);
+    assert.equal(gate.hidden, false);
+    assert.equal(allow.disabled, true);
+    c.requests[1]!.resolve(snapshot);
+    await refresh;
+    assert.equal(gate.open, true);
+    assert.equal(allow.disabled, false);
+    allow.dispatchEvent(new Event("click"));
+    gate.open = false;
+    c.requests[2]!.reject(new Error("Permission denied"));
+    await flush();
+    const result = c.nodes.find(n => n.textContent === "Permission denied")!;
+    assert.ok(c.nodes.some(n => n.children.includes(result) && n.children.includes(gate)));
+    gate.open = true;
+    const failed = c.store.resync();
+    c.requests[3]!.reject(new Error("offline"));
+    await failed;
+    assert.ok(c.nodes.some(n => /couldn't refresh settings/i.test(n.textContent)));
+    assert.equal(allow.disabled, true);
+    const retry = c.nodes.find(n => n.textContent === "Retry")!;
+    assert.equal(retry.hidden, false);
+    retry.dispatchEvent(new Event("click"));
+    assert.equal(c.requests[4]!.op, RPC_OPS.getState);
+    c.requests[4]!.resolve(snapshot);
+    await flush();
+    assert.equal(allow.disabled, false);
+    assert.equal(gate.open, true);
+    assert.equal(c.frames.length + c.warmups.length, 0);
+  });
+}
 
 test("offscreen cards defer until visible but have a trusted manual recovery without an observer callback", async t => {
   const c = await mountedCard(true);

@@ -434,6 +434,31 @@ test("activation, validation retry, update, read, sample, instructions and idemp
   assert.equal(instructions, "");
 });
 
+test("a settings transition finishing after disposal cannot restore instructions or emit settings", async t => {
+  let registered = 0, notifications = 0;
+  let update!: (value: unknown) => unknown;
+  const ctx = {
+    dataDirectory: temp(t), signal: new AbortController().signal, cleanup() {},
+    registerInstructions() { registered++; return () => { registered--; }; },
+    registerTools() { return () => {}; },
+    handle(name, handler) { if (name === RPC_OPS.updateSettings) update = handler; return () => {}; },
+    events: { emit(topic: string) { if (topic === TOPICS.settingsChanged) notifications++; }, on() { return () => {}; } },
+  } satisfies Partial<PluginBackendContext>;
+  let begin!: () => void, finish!: () => void;
+  const started = new Promise<void>(resolve=>{begin=resolve;});
+  const gate = new Promise<void>(resolve=>{finish=resolve;});
+  t.mock.method(MarimoRuntime.prototype,"updateSettings",async()=>{begin(); await gate;});
+  const dispose = activate(ctx as Partial<PluginBackendContext> as PluginBackendContext);
+  const transition = update({patch:{trustLocalPython:true}});
+  await started;
+  await dispose();
+  finish();
+  await transition;
+  assert.equal(registered,0);
+  assert.equal(notifications,0);
+  new Store(ctx.dataDirectory).acquireActivationLease()();
+});
+
 test("real uv environment, single-flight ASGI, protected validation, sample route and restart", async t => {
   const dir = temp(t);
   const store = new Store(dir);
@@ -678,19 +703,23 @@ def _(
       const messages: string[] = [];
       const timers: Array<() => void> = [];
       let measure!: () => void;
+      let changed!: (records: unknown[]) => void;
+      let disconnected = false;
       const root = { classList: { toggle() {}, contains() { return false; } }, dataset: {}, style: { removeProperty() {} } };
       const text = { data: "Loading…", parentElement: {
         closest: () => null, getBoundingClientRect: () => ({ height: 16 }), checkVisibility: () => true,
       } };
-      const app = { isConnected: true, querySelectorAll: (selector: string) => selector.includes("marimo-plotly") ? [] : [{ querySelectorAll: () => [] }], querySelector: () => null };
+      const app = { isConnected: true, querySelectorAll: (selector: string) => selector.startsWith(".marimo-cell") ? [{ querySelectorAll: () => [] }] : [], querySelector: () => null };
       let now = 0;
       let poll: (() => void) | undefined;
       runInNewContext(bridge, {
         window: {}, location: { search: "" }, URLSearchParams, HTMLElement: class {}, NodeFilter: { SHOW_TEXT: 4 },
         parent: { postMessage: ({ type }: { type: string }) => messages.push(type) },
         document: { documentElement: root, body: root, readyState: "complete", getElementById: () => app,
-          createTreeWalker: () => { const nodes = [text]; return { nextNode: () => nodes.pop() }; }, querySelectorAll: () => [] },
-        addEventListener() {}, ResizeObserver: class { observe() {} disconnect() {} }, MutationObserver: class { observe() {} },
+          createTreeWalker: () => { const nodes = [text]; return { nextNode: () => nodes.pop() }; }, querySelectorAll: () => [],
+          querySelector: (selector: string) => disconnected && selector.includes("disconnected-indicator") },
+        addEventListener() {}, ResizeObserver: class { observe() {} disconnect() {} },
+        MutationObserver: class { constructor(callback: typeof changed) { changed=callback; } observe() {} },
         requestAnimationFrame: (callback: () => void) => { measure = callback; return 1; },
         setTimeout: (callback: () => void) => timers.push(callback), clearTimeout() {},
         setInterval: (callback: () => void) => { poll = callback; return 1; }, clearInterval: () => { poll = undefined; },
@@ -698,12 +727,27 @@ def _(
       });
       measure();
       now = 100; poll?.();
-      for (const fire of timers) fire();
+      now = 45_000;
+      for (const fire of timers.splice(0)) fire();
+      timers.shift()!(); // final check across the polling-to-mutation handoff
       assert.deepEqual(messages, ["lh-marimo-ready"]);
+      for (const value of ["", "⏳", "Connecting…", "Running..."]) {
+        text.data = value; measure();
+        assert.deepEqual(messages, ["lh-marimo-ready"]);
+      }
       text.data = "42";
-      measure();
+      changed([]); changed([]);
+      assert.equal(timers.length,1);
+      timers.shift()!();
       assert.deepEqual(messages, ["lh-marimo-ready", "lh-marimo-painted"]);
       assert.equal(poll, undefined, "bounded initial observation stops after deadline");
+      now += 250;
+      timers.shift()!();
+      changed([]);
+      assert.equal(timers.length,0);
+      assert.deepEqual(messages, ["lh-marimo-ready", "lh-marimo-painted", "lh-marimo-settled"]);
+      disconnected = true; changed([]); changed([]);
+      assert.deepEqual(messages, ["lh-marimo-ready", "lh-marimo-painted", "lh-marimo-settled", "lh-marimo-disconnected"]);
     });
     await t.test("parent relayout nudges charts once and native resize replaces pending measurements", () => {
       const bridge = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].find(match => match[0].includes("lh-marimo-ready"))?.[1];
@@ -760,10 +804,18 @@ def _(
     await t.test("unexpected host exit invalidates ready and the next validation recovers", async () => {
       const { pid } = await health(next.baseUrl!);
       const exited = once(runtime["server"]!, "exit", { signal: AbortSignal.timeout(5000) });
+      const stderr = runtime["server"]!.stderr!, cap = next.baseUrl!.split("/").at(-1)!, secret = runtime["secret"];
+      stderr.emit("data", "x".repeat(2000) + "/r/abc123");
+      stderr.emit("data", "def456/nb token=" + cap.slice(0,20));
+      stderr.emit("data", cap.slice(20) + " secret=" + secret + " url=" + next.baseUrl);
       process.kill(pid, "SIGKILL");
       await exited;
       assert.equal(runtime.status.phase, "error");
       assert.equal(runtime.status.baseUrl, null);
+      const log = runtime.status.error!;
+      assert.ok(log.length <= 1800);
+      assert.match(log,/\/r\/<cap>\/nb token=<redacted> secret=<redacted>/);
+      assert.ok(!log.includes(cap) && !log.includes(secret) && !log.includes("abc123") && !log.includes("def456"));
       const result = await runtime.validateCode(header + cell("x", "", "42"));
       assert.ok(result.ok, result.error);
       const recovered = await runtime.ensureStarted();

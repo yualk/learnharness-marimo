@@ -1,9 +1,59 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setImmediate as flush } from "node:timers/promises";
 import type { PluginUi } from "learnharness-plugin-api";
 import { RPC_OPS, TOPICS } from "../src/contract.ts";
 import { renderSettings } from "../src/ui-settings.ts";
 import { initialState, PluginStore } from "../src/ui-state.ts";
+import { bridge } from "./loading-ui-fixture.ts";
+
+test("unloaded rows stay disabled and runtime failures survive notifications until retry", async t => {
+  const c = bridge();
+  t.after(() => c.activation.abort());
+  const nodes: Stub[] = [];
+  class Stub extends EventTarget {
+    ownerDocument = { createElement: () => { const node = new Stub(); nodes.push(node); return node; } };
+    classList = { toggle() {} };
+    textContent = ""; disabled = false;
+    append() {} remove() {} replaceChildren() {} setAttribute() {}
+  }
+  let rows: { disabled?: boolean }[] = [];
+  let restart!: () => void;
+  const component = { update() {} };
+  const ui = {
+    mountBadge: () => component, mountDisclosure: () => component,
+    mountSettingsRows(_: unknown, props: { rows: typeof rows }) {
+      rows = props.rows;
+      return { update(next: typeof props) { rows = next.rows; } };
+    },
+    mountButton(_: unknown, props: { onClick(): void }) { restart = props.onClick; return component; },
+  };
+  // A host can mount between store creation and the first snapshot request.
+  c.store.state.loading = false;
+  renderSettings(new Stub() as unknown as HTMLElement, c.activation.signal, c.store, ui as unknown as PluginUi);
+  assert.ok(rows.length && rows.every(row => row.disabled));
+  const snapshot = initialState();
+  snapshot.settings = { ...snapshot.settings, trustLocalPython: true };
+  snapshot.runtime.pendingPackages = ["pending"];
+  c.requests[0]!.resolve(snapshot);
+  await flush();
+  assert.ok(rows.every(row => !row.disabled));
+  const discard = nodes.find(n => n.textContent === "Discard staged packages")!;
+  for (const action of [restart, () => discard.dispatchEvent(new Event("click"))]) {
+    action();
+    const request = c.requests.at(-1)!;
+    assert.equal(request.op, action === restart ? RPC_OPS.restart : RPC_OPS.discardStagedPackages);
+    request.reject(new Error("Runtime action failed"));
+    await flush();
+    c.emit({ topic: TOPICS.runtimeStatus, data: { ...snapshot.runtime, progressMessage: "Checking packages" } });
+    assert.ok(nodes.some(n => n.textContent === "Runtime action failed"));
+    assert.ok(nodes.some(n => n.textContent === "Checking packages"));
+    action();
+    c.requests.at(-1)!.resolve(snapshot.runtime);
+    await flush();
+    assert.ok(!nodes.some(n => n.textContent === "Runtime action failed"));
+  }
+});
 
 test("settings show pending names and restart drift independently, and discard never grants trust or restarts", async () => {
   const controller = new AbortController();

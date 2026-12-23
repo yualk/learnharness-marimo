@@ -9,9 +9,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { DEFAULT_ML_PACKAGES, DEFAULT_SETTINGS, MAX_CODE_BYTES, normalizePackageList,
   type PluginSettings, type RuntimeStatus, type ValidationResult } from "./contract.ts";
 
-import type { ActivationLease } from "./storage/claims.ts";
+import { processState, system32, type ActivationLease } from "./storage/claims.ts";
 import { OWNER_SHUTDOWN_PY, VALIDATOR_CLEANUP_PY } from "./runtime/owner-shutdown.ts";
-import { HOST_POLICY_PY } from "./runtime/host-policy.ts";
+import { HOST_POLICY_PY, KERNEL_STARTUP_PY } from "./runtime/host-policy.ts";
 import { NORMALIZER_PY } from "./source/normalizer.ts";
 import { childEnvironment, envPython, readEnvPointer, writeEnvPointer, type EnvPointer } from "./runtime/environment.ts";
 
@@ -363,54 +363,84 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
    let app = document.getElementById('App');
    const inline = root.classList.contains('lh-inline');
    let painted = false, settled = false, frame = 0, last = 0;
-   const placeholder = '.animate-spin, .animate-pulse, .spinner, .loading, [role="progressbar"], [aria-busy="true"], [data-testid*="loading"]';
-   const visible = el => !el.closest(placeholder) && el.getBoundingClientRect().height >= 16 &&
+   const placeholder = '.animate-spin, .animate-pulse, .spinner, .loading, .running-app-icon, .lucide-hourglass, [role="progressbar"], [aria-busy="true"], [data-testid*="loading"]';
+   const visible = el => !el.closest('style, script, ' + placeholder) && el.getBoundingClientRect().height >= 16 &&
      el.checkVisibility({visibilityProperty:true, opacityProperty:true});
+   let disconnected = false;
+   const checkConnection = records => {
+     if (!embedded || disconnected) return;
+     const indicator = document.querySelector?.('[data-testid="disconnected-indicator"], .disconnected-gradient, [aria-label="App disconnected"], [aria-label="Reconnect to app"]');
+     const missing = !indicator && ([...(document.querySelectorAll?.('[role="alert"], [role="dialog"], [role="status"], .marimo-error, h1, h2') ?? [])]
+       .some(el => !el.closest('.marimo-cell') && el.checkVisibility() && /kernel not found/i.test(el.textContent)) ||
+       records?.some(record => {
+         const el = record.target?.nodeType === 3 ? record.target.parentElement : record.target;
+         return el && el.childElementCount < 3 && !el.closest('.marimo-cell') &&
+           /^kernel not found[.!]?$/i.test(el.textContent.trim()) && el.checkVisibility();
+       }));
+     if (!indicator && !missing) return;
+     disconnected = true;
+     stopChecking();
+     parent.postMessage({type:'lh-marimo-disconnected', reason:missing ? 'Kernel not found' : 'App disconnected'}, '*');
+   };
+   const hasText = container => {
+     const text = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+     for (let node; (node = text.nextNode());) {
+       const value = node.data.trim();
+       if (value && !/^(?:loading|running|connecting|initializing|kernel not found|app disconnected|[⌛⏳]\uFE0F?)(?:[.…]+)?$/i.test(value) &&
+           node.parentElement && visible(node.parentElement)) return true;
+     }
+     return false;
+   };
+   const hydrated = chart => {
+     const shadow = chart.shadowRoot;
+     if (!shadow) return false;
+     const selector = chart.localName === 'marimo-plotly' ? '.main-svg' : chart.localName === 'marimo-vega' ? 'canvas, svg' : 'canvas, svg, input, button, select, [role="slider"], img, a, [tabindex]';
+     return [...shadow.querySelectorAll(selector)].some(visible) || (chart.localName === 'marimo-anywidget' && hasText(shadow));
+   };
    let chartChanges;
+   const watchChart = chart => {
+     const shadow = chart.shadowRoot;
+     if (shadow) {
+       // Body mutations do not include lazy hydration in shadow roots.
+       chartChanges ??= new MutationObserver(schedule);
+       chartChanges.observe(shadow, {childList:true, subtree:true, characterData:true, attributes:true});
+     } else if (!customElements.get(chart.localName)) {
+       customElements.whenDefined(chart.localName).then(schedule);
+     } else resize.observe(chart);
+   };
    const checkPainted = () => {
+     if (disconnected || app.getBoundingClientRect?.().height < 16 || document.querySelector?.('.running-app-icon, [data-testid="loading-indicator"]')) return false;
      const cells = app.querySelectorAll('.marimo-cell, [id^="cell-"]');
-     let pendingPlotly = false;
+     let pendingChart = false;
      for (const cell of cells) {
-       for (const chart of cell.querySelectorAll('marimo-plotly, marimo-vega')) {
-         if (chart.localName === 'marimo-vega') {
-           if (visible(chart)) return true;
-           continue;
-         }
-         // A host can reserve full height before its shadow SVG hydrates.
-         const shadow = chart.shadowRoot;
-         const svg = shadow?.querySelector('.main-svg');
-         if (svg && visible(svg)) return true;
-         pendingPlotly = true;
-         if (shadow) {
-           // The body observer cannot see mutations inside a shadow root.
-           chartChanges ??= new MutationObserver(schedule);
-           chartChanges.observe(shadow, {childList:true, subtree:true});
-         } else if (!customElements.get('marimo-plotly')) {
-           customElements.whenDefined('marimo-plotly').then(schedule);
-         } else resize.observe(chart);
+       for (const chart of cell.querySelectorAll('marimo-plotly, marimo-vega, marimo-anywidget')) {
+         if (!chart.checkVisibility()) continue;
+         if (hydrated(chart)) return true;
+         pendingChart = true;
+         watchChart(chart);
        }
      }
      // Introductory text can mount while the chart cell is still running.
-     if (pendingPlotly || document.querySelector?.('.running-app-icon')) return false;
+     if (pendingChart) return false;
      for (const cell of cells) {
-       for (const el of cell.querySelectorAll('.js-plotly-plot, canvas, svg, img, table, marimo-anywidget, input, select, button, .katex, .markdown')) {
-         if (visible(el)) return true;
+       for (const el of cell.querySelectorAll('canvas, svg:not(.lucide), img, table, input, select, button')) {
+         if (visible(el) && !el.querySelector(placeholder)) return true;
        }
-       const text = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
-       for (let node; (node = text.nextNode());) {
-         const value = node.data.trim();
-         if (value && !/^(?:loading|running|connecting|initializing)(?:[.…]+)?$/i.test(value) &&
-             visible(node.parentElement)) return true;
-       }
+       if (hasText(cell)) return true;
      }
      return false;
    };
    // A paint hint is not completion: introductory text and placeholders may paint before
    // the kernel or a lazy chart module finishes. Check the pinned run-mode DOM for all
    // visible initial outputs; the parent owns the hard deadline and retry UI.
-   let settleCandidate = 0, settleTimer;
+   let settleCandidate, settleTimer, lateTimer, late = false;
+   const stopChecking = () => {
+     clearInterval(settleTimer);
+     clearTimeout(lateTimer);
+     chartChanges?.disconnect();
+   };
    const checkSettled = () => {
-     if (!app?.isConnected || !painted) return false;
+     if (!app?.isConnected || !painted || disconnected) return false;
      // Explicit cell execution is meaningful even when an output is zero-height.
      if (app.querySelector('.marimo-cell[aria-busy="true"]')) return false;
      const busy = document.querySelectorAll('.running-app-icon, [data-testid="loading-indicator"]');
@@ -419,39 +449,37 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
      const failed = app.querySelector('.marimo-cell.has-error');
      if (failed) {
        report(failed.innerText || 'A notebook cell failed. Retry or review the source.');
-       settled = true; clearInterval(settleTimer); return false;
+       settled = true; stopChecking(); return false;
      }
      for (const chart of app.querySelectorAll('marimo-plotly, marimo-vega, marimo-anywidget')) {
        // Collapsed optional outputs are not required for initial readiness.
        if (!chart.checkVisibility()) continue;
-       const shadow = chart.shadowRoot;
-       if (!shadow) return false;
-       const selector = chart.localName === 'marimo-plotly' ? '.main-svg' : chart.localName === 'marimo-vega' ? 'canvas, svg' : 'canvas, svg, input, button, select, [role="slider"], img, a, [tabindex]';
-       if ([...shadow.querySelectorAll(selector)].some(el => el.checkVisibility() && el.getBoundingClientRect().height > 0)) continue;
-       // Text-only AnyWidgets (e.g. TangleChoice) render interactive spans, not inputs.
-       if (chart.localName !== 'marimo-anywidget') return false;
-       const text = document.createTreeWalker(shadow, NodeFilter.SHOW_TEXT);
-       let found = false;
-       for (let node; (node = text.nextNode());) {
-         const el = node.parentElement;
-         if (el && !el.closest('style,script,' + placeholder) && visible(el) && node.data.trim() &&
-             !/^(?:loading|running|connecting|initializing)(?:[.…]+)?$/i.test(node.data.trim())) { found = true; break; }
-       }
-       if (!found) return false;
+       if (!hydrated(chart)) { watchChart(chart); return false; }
      }
-     return true;
+     return checkPainted();
    };
    const checkInitialCompletion = () => {
-     if (settled || !embedded) return;
+     if (settled || disconnected || !embedded) return;
      if (checkSettled()) {
-       settleCandidate ||= performance.now();
+       settleCandidate ??= performance.now();
        if (performance.now() - settleCandidate >= 250) {
          settled = true;
          parent.postMessage({type:'lh-marimo-settled'}, '*');
-         clearInterval(settleTimer);
+         stopChecking();
          return;
        }
-     } else settleCandidate = 0;
+       if (late) scheduleLateCheck(250);
+     } else settleCandidate = undefined;
+   };
+   // After the polling budget, coalesce DOM/resize notifications and schedule
+   // one stability check even if the final output never mutates again.
+   const scheduleLateCheck = (ms = 100) => {
+     if (!late || settled || disconnected || lateTimer !== undefined) return;
+     lateTimer = setTimeout(() => {
+       if (!painted && app) measure();
+       lateTimer = undefined;
+       checkInitialCompletion();
+     }, ms);
    };
    // Shadow DOM mutations and background iframe rAF throttling can otherwise leave the
    // initial status stale forever. Poll only during the bounded start phase.
@@ -460,7 +488,11 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
        if (!painted && app) { if (frame) cancelAnimationFrame(frame); measure(); }
        checkInitialCompletion();
      }, 100);
-     setTimeout(() => clearInterval(settleTimer), 45_000);
+     setTimeout(() => {
+       clearInterval(settleTimer);
+       late = true;
+       scheduleLateCheck();
+     }, 45_000);
    }
    const pointers = new Set();
    let graceUntil = 0, shrinkTimer, candidate, stableAt;
@@ -494,7 +526,7 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
      if (!app) return;
      if (!painted && checkPainted()) {
        painted = true;
-       chartChanges?.disconnect();
+       scheduleLateCheck();
        parent.postMessage({type:'lh-marimo-painted'}, '*');
        if (!inline) resize.disconnect();
      }
@@ -528,6 +560,7 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
      parent.postMessage({type:'lh-marimo-resize', height}, '*');
    };
    const schedule = () => {
+     scheduleLateCheck();
      if (embedded && !frame && (!painted || inline)) frame = requestAnimationFrame(() => measure());
    };
    const resize = new ResizeObserver(schedule);
@@ -541,7 +574,10 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
        if (app && embedded && (inline || !painted)) resize.observe(app);
        schedule();
      } else if (!painted) schedule();
-   }).observe(document.body, {childList:true, subtree:true});
+     checkConnection(records);
+     scheduleLateCheck();
+   }).observe(document.body, {childList:true, subtree:true, characterData:true, attributeFilter:['aria-busy','hidden','class']});
+   checkConnection();
    inspect(document.body);
    if (!embedded) return;
    let relayouting = false, timers = [];
@@ -735,8 +771,25 @@ if __name__ == '__main__':
     atexit.register(VALIDATOR.shutdown)
     VALIDATOR.warm_async()
 
+${KERNEL_STARTUP_PY}
+if sys.platform == 'win32':
+    import importlib.util
+    for _mod in ('numpy', 'numpy.fft', 'scipy', 'scipy.special', 'scipy.linalg',
+                 'scipy.sparse', 'scipy.integrate', 'scipy.stats', 'pandas', 'plotly',
+                 'altair', 'matplotlib', 'wigglystuff'):
+        try:
+            if importlib.util.find_spec(_mod) is not None:
+                importlib.import_module(_mod)
+        except Exception:
+            sys.stderr.write(f'[lh-marimo] prewarm {_mod} skipped\n')
+
+    try:
+        from marimo._runtime.runtime import Kernel
+        _serialize_startup(Kernel)
+    except (ImportError, AttributeError, TypeError):
+        sys.stderr.write('[lh-marimo] kernel startup guard unavailable\n')
+
 # Finish formatter-sensitive imports before threaded kernels inspect sys.modules.
-# Leave other libraries to normal notebook imports, never a background importer.
 for _mod in (
     'IPython.display',
     'anywidget',
@@ -937,16 +990,25 @@ async function freePort() {
   return address.port;
 }
 
-function killTree(child: ChildProcess, force: boolean) {
-  if (!child.pid) return;
-  if (windows) {
-    const result = spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"],
-      { windowsHide: true, stdio: "ignore", timeout: 2000 });
-    if (result.status !== 0) child.kill("SIGKILL");
-  } else {
-    try { process.kill(-child.pid, force ? "SIGKILL" : "SIGTERM"); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
-  }
+export function killTree(child: ChildProcess, force: boolean) {
+  let status: number | null = null, error: Error | undefined;
+  const pid = child.pid;
+  if (!pid) return { ok: false, exited: false, status, timedOut: false, error: new Error("Child PID unavailable") };
+  try {
+    if (windows) {
+      const result = spawnSync(join(system32, "taskkill.exe"), ["/PID", String(pid), "/T", "/F"],
+        { windowsHide: true, stdio: "ignore", timeout: 2500 });
+      status = result.status;
+      error = result.error;
+      if (status !== 0) child.kill("SIGKILL"); // fallback is not a tree-cleanup receipt
+    } else {
+      process.kill(-pid, force ? "SIGKILL" : "SIGTERM");
+      status = 0;
+    }
+  } catch (cause) { error ??= cause as Error; }
+  const timedOut = (error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
+  const exited = processState(pid) === "dead";
+  return { ok: !error && status === 0 && exited, exited, timedOut, status, error };
 }
 
 export class MarimoRuntime {
@@ -967,10 +1029,31 @@ export class MarimoRuntime {
   private queue: Promise<void> = Promise.resolve();
   private starting?: Promise<RuntimeStatus>;
   private state: RuntimeStatus;
+  private finalized = false;
   private readonly onExit = () => {
-    if (this.server) killTree(this.server, true);
-    if (this.installer) this.forceStop(this.installer);
+    this.disposed = true;
+    let killed = false;
+    for (const role of ["server", "installer"] as const) {
+      const child = this[role];
+      if (!child) continue;
+      const result = killTree(child, true);
+      if (!result.ok) this.uncertainDescendants = true;
+      if (result.exited) this[role] = undefined;
+      killed = true;
+    }
+    this.state.phase = "idle";
+    try {
+      if (killed) this.activationLease?.verifyChildren();
+      this.finalize();
+    } catch { this.uncertainDescendants = true; } // retain for verified recovery
   };
+
+  private finalize() {
+    if (this.finalized || (this.activationLease && !this.safeToRelease)) return;
+    this.activationLease?.();
+    this.finalized = true;
+    process.off("exit", this.onExit);
+  }
 
   constructor(private readonly directory: string, private readonly onStatusChange?: (status: RuntimeStatus) => void,
     private settings: PluginSettings = DEFAULT_SETTINGS, private readonly installerOptions: InstallerProbeOptions = {},
@@ -1053,7 +1136,7 @@ export class MarimoRuntime {
   private async runCommand(executable: string, args: string[], label: string, signal?: AbortSignal) {
     this.checkAlive();
     signal?.throwIfAborted();
-    const spawned = this.activationLease?.beforeSpawn();
+    const spawned = this.activationLease?.beforeSpawn("installer");
     const child = this.installer = spawn(executable, args, { cwd: this.directory, windowsHide: true,
       detached: !windows, env: childEnvironment(process.env, true), stdio: ["ignore", "pipe", "pipe"] });
     const abort = () => this.forceStop(child);
@@ -1073,6 +1156,7 @@ export class MarimoRuntime {
       this.recordSpawn(child, spawned);
       const [code, terminationSignal] = await once(child, "close");
       if (terminationSignal) this.uncertainDescendants = true;
+      if (!this.uncertainDescendants) spawned?.clear();
       signal?.throwIfAborted();
       if (code !== 0) throw new Error(`${label} failed: ${tail}`);
       this.checkAlive();
@@ -1117,10 +1201,10 @@ export class MarimoRuntime {
     });
     if (!fs.existsSync(this.python)) {
       if (installer.kind === "uv") {
-        try { await this.runCommand(installer.executable, ["venv", "--python", "3.13", this.env.active], "uv venv", signal); }
-        catch { await this.runCommand(installer.executable, ["venv", this.env.active], "uv venv", signal); }
+        try { await this.runCommand(installer.executable, ["venv", "--python", "3.13", join(this.directory, this.env.active)], "uv venv", signal); }
+        catch { await this.runCommand(installer.executable, ["venv", join(this.directory, this.env.active)], "uv venv", signal); }
       } else {
-        await this.runCommand(installer.executable, [...installer.prefixArgs, "-m", "venv", this.env.active], "python -m venv", signal);
+        await this.runCommand(installer.executable, [...installer.prefixArgs, "-m", "venv", join(this.directory, this.env.active)], "python -m venv", signal);
       }
     }
     // The embedded linter uses marimo's version-specific internal API.
@@ -1166,8 +1250,8 @@ export class MarimoRuntime {
     fs.mkdirSync(dir);
     try {
       if (installer.kind === "uv") {
-        await this.runCommand(installer.executable, ["venv", "--python", this.python, "--allow-existing", name], "uv venv", signal);
-      } else await this.runCommand(this.python, ["-I", "-m", "venv", name], "python -m venv", signal);
+        await this.runCommand(installer.executable, ["venv", "--python", this.python, "--allow-existing", dir], "uv venv", signal);
+      } else await this.runCommand(this.python, ["-I", "-m", "venv", dir], "python -m venv", signal);
       const freeze = [
         "from importlib.metadata import distributions",
         "from pathlib import Path",
@@ -1290,6 +1374,13 @@ export class MarimoRuntime {
     const capability = randomBytes(32).toString("hex");
     const baseUrl = `http://127.0.0.1:${port}/r/${capability}`;
     let log = "";
+    // Scrub before truncation so a token split across stderr writes cannot
+    // survive in the published tail. Consume continuations of redacted paths.
+    const credentials = new RegExp(`${capability}|${this.secret}`, "gi");
+    const appendLog = (data: string) => {
+      log = (log + data).replace(/\/r\/(?:<cap>)?[a-f0-9]+/gi, "/r/<cap>")
+        .replace(credentials, "<redacted>").slice(-1800);
+    };
     {
       const script = join(this.directory, "_lh_marimo_host.py");
       fs.mkdirSync(join(this.directory, "notebooks"), { recursive: true });
@@ -1298,7 +1389,7 @@ export class MarimoRuntime {
       this.launchedWith = launch;
       this.publish({ phase: "starting", port, baseUrl: null, progressMessage: "Starting marimo…", error: null });
       const env = childEnvironment(process.env);
-      const spawned = this.activationLease?.beforeSpawn();
+      const spawned = this.activationLease?.beforeSpawn("server");
       const child = this.server = spawn(envPython(this.directory, generation), [script, String(port), String(launch.includeCode),
         String(launch.sessionTtlSeconds)], { cwd: this.directory, windowsHide: true, detached: !windows,
         stdio: ["pipe", "ignore", "pipe"], env: {
@@ -1307,11 +1398,15 @@ export class MarimoRuntime {
         } });
       child.stdin.on("error", () => {}); // a stop racing process exit may see EPIPE
       this.runningGeneration = generation;
-      child.stderr.on("data", data => { log = (log + data).slice(-1800); });
-      child.once("error", error => { log = error.message; });
+      child.stderr.setEncoding("utf8").on("data", appendLog);
+      child.once("error", error => appendLog(error.message));
       const exited = (code: number | null, signal: NodeJS.Signals | null) => {
         if (this.server !== child) return;
         this.recordHostExit(child, code, signal);
+        if (!this.uncertainDescendants) {
+          try { spawned?.clear(); }
+          catch { this.uncertainDescendants = true; }
+        }
         this.server = undefined;
         this.runningGeneration = undefined;
         this.launchedWith = undefined;
@@ -1443,8 +1538,10 @@ export class MarimoRuntime {
     try {
       await this.stop();
       await this.queue;
-    } finally {
-      process.off("exit", this.onExit);
+      this.finalize();
+    } catch (error) {
+      if (!this.activationLease && !this.server && !this.installer) this.finalize();
+      throw error;
     }
   }
 }

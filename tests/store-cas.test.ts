@@ -73,6 +73,26 @@ test("two independent processes cannot both win with expected revision one", asy
   assert.equal(store.readRevisionSource(id, 1).code, "# v1");
   assert.equal(store.getVisualizer(id).revision, 2);
 });
+test("installer completion and stale callbacks cannot erase an active server or newer installer", t => {
+  const dir = home(t), store = new Store(dir), release = store.acquireActivationLease();
+  const claims = join(dir, ".visualizer-claims");
+  const file = join(claims, fs.readdirSync(claims).find(name=>name.startsWith("host-"))!);
+  const server = release.beforeSpawn("server");
+  server(process.pid);
+  const installer = release.beforeSpawn("installer");
+  installer(process.pid); installer.clear();
+  const rec = JSON.parse(fs.readFileSync(file,"utf8"));
+  assert.equal(rec.version,2);
+  assert.equal(rec.server.pid,process.pid);
+  assert.equal(rec.installer.state,"none");
+  const next = release.beforeSpawn("installer");
+  installer.clear(); installer(process.pid);
+  const active = JSON.parse(fs.readFileSync(file,"utf8"));
+  assert.equal(active.installer.state,"launching");
+  assert.equal(active.installer.generation,2);
+  assert.throws(()=>release.verifyChildren(),/live orphaned Python/);
+  next.clear(); server.clear(); release();
+});
 test("stale activation fails closed; prior release cannot remove next activation", t => {
   const dir = home(t), a = new Store(dir), b = new Store(dir);
   const r1 = a.acquireActivationLease();

@@ -1,3 +1,48 @@
+// RUN kernels have separate threads and asyncio loops, but share CPython's
+// extension loader. Never lock arbitrary Python imports or the uvicorn thread.
+export const KERNEL_STARTUP_PY = String.raw`
+def _serialize_startup(kernel, timeout=15):
+    import functools, inspect, sys
+    from contextlib import aclosing, contextmanager
+    instantiate = getattr(kernel, 'instantiate', None)
+    # marimo's kernel_tracer wraps this coroutine in a synchronous function.
+    target = inspect.unwrap(instantiate)
+    gate = threading.RLock()
+
+    @contextmanager
+    def startup():
+        if threading.current_thread() is threading.main_thread():
+            yield
+            return
+        acquired = gate.acquire(timeout=timeout)
+        if not acquired:
+            try:
+                sys.stderr.write('[lh-marimo] kernel startup lock timed out; continuing without serialization\n')
+            except (OSError, ValueError):
+                pass
+        try:
+            yield
+        finally:
+            if acquired:
+                gate.release()
+
+    if inspect.isasyncgenfunction(target):
+        @functools.wraps(instantiate)
+        async def guarded(*args, **kwargs):
+            with startup():
+                async with aclosing(instantiate(*args, **kwargs)) as stream:
+                    async for item in stream:
+                        yield item
+    elif inspect.iscoroutinefunction(target):
+        @functools.wraps(instantiate)
+        async def guarded(*args, **kwargs):
+            with startup():
+                return await instantiate(*args, **kwargs)
+    else:
+        return
+    kernel.instantiate = guarded
+`;
+
 // Trusted local Python: limits protect host resources; they do not isolate OS access.
 export const HOST_POLICY_PY = String.raw`
 from starlette.responses import Response
@@ -12,6 +57,14 @@ class LocalPerimeter:
             return await self.app(scope,receive,send)
         origins = [v for k,v in scope['headers'] if k == b'origin']
         if (origins and origins != [self.origin]) or (kind == 'websocket' and not origins):
+            # Never echo request-controlled bytes (including path, query or Origin).
+            origin = 'missing' if not origins else 'same-origin' if origins == [self.origin] else 'mismatched'
+            route = '/r/<cap>' if scope.get('path', '').startswith('/r/') else '<other>'
+            status = 1008 if kind == 'websocket' else 403
+            try:
+                sys.stderr.write(f'[lh-marimo] denied {kind} {status} route={route} origin={origin}\n')
+            except (OSError, ValueError):
+                pass
             if kind == 'websocket':
                 return await send({'type':'websocket.close','code':1008})
             return await Response(status_code=403)(scope,receive,send)

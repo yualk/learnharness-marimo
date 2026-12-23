@@ -113,6 +113,8 @@
   border: 0; opacity: 0; transition: opacity 35ms ease-out;
 }
 .lh-marimo-stage .lh-marimo-loaded { opacity: 1; }
+.lh-marimo-stage[data-preview="true"] { display: flex; flex-direction: column; }
+.lh-marimo-stage[data-preview="true"] .lh-marimo-status { position: static; padding: .5rem .875rem; flex: none; }
 .lh-marimo-status {
   display: flex;
   flex-direction: column;
@@ -149,7 +151,7 @@
 }
 .lh-marimo-banner .lh-marimo-info { flex-basis: 15rem; }
 .lh-marimo-banner .lh-marimo-title { margin-bottom: .125rem; }
-.lh-marimo-card > .lh-marimo-consent { margin: 0 .875rem .875rem; }
+.lh-marimo-card > :is(.lh-marimo-consent, .lh-marimo-error) { margin: 0 .875rem .875rem; }
 .lh-marimo-consent p { margin-block: .5rem; }
 .lh-marimo-consent summary, .lh-marimo-details summary { cursor: pointer; font-size: .8125rem; }
 .lh-marimo-banner .lh-marimo-details, .lh-marimo-details .lh-marimo-packages { margin-top: .5rem; }
