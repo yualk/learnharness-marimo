@@ -207,7 +207,6 @@ test("exported charts execute in standalone marimo with real Plotly, Matplotlib 
     _fixed = go.Figure(layout=dict(title="Title", margin=dict(r=31, b=16), meta=dict(lhAutoHeight=False)))
     lh_plotly(_fixed)
     assert _fixed.layout.meta["lhAutoHeight"] is False
-    assert _fixed.layout.uirevision == "lh-lock"
     assert _fixed.layout.margin.to_plotly_json() == dict(l=56, r=31, t=72, b=16)
     _hover = _fig.layout.hoverlabel
     assert (_hover.bgcolor, _hover.bordercolor, _hover.font.color) == (_p["deck"], _p["outline"], _p["fg"])
@@ -257,5 +256,25 @@ def _():
     assert _w.after_label == "Rank 8" and _w.after_src != _prev
     return`);
   assert.doesNotMatch(code, /def lh_dark|def lh_chart_colors/);
+  runStandalone(code);
+});
+
+test("standalone lh_pane and lh_plotly self-healing enforce constrain=domain, margin floor, and side attributes", {
+  skip: process.env.LH_CHART_PYTHON ? false : "set LH_CHART_PYTHON to the plugin's Python interpreter",
+}, () => {
+  const code = validAfterTwice(`@app.cell
+def _():
+    import marimo as mo
+    import plotly.graph_objects as go
+    _p = lh_pane(mo.md("Left"), "left", width="340px")
+    assert 'data-lh-pane="left"' in _p.text and "width:340px" in _p.text
+    _fig = go.Figure([go.Scatter(x=[0, 1], y=[0, 1], name="A"), go.Scatter(x=[0, 1], y=[1, 0], name="B")])
+    _fig.update_layout(title="Tight", margin=dict(l=40, r=10, t=44, b=30))
+    _fig.update_xaxes(range=[0, 1])
+    _fig.update_yaxes(range=[0, 1], scaleanchor="x", scaleratio=1)
+    lh_plotly(_fig)
+    assert _fig.layout.margin.t == 72 and _fig.layout.margin.autoexpand is False
+    assert _fig.layout.xaxis.constrain == "domain" and _fig.layout.yaxis.constrain == "domain"
+    return`);
   runStandalone(code);
 });

@@ -33,15 +33,25 @@ const helpers = {
             fill(layout.transition, duration=0)
             fill(layout.hoverlabel, bgcolor=p["deck"], bordercolor=p["outline"])
             fill(layout.hoverlabel.font, color=p["fg"])
-            fill(layout, autosize=True, height=height, uirevision="lh-lock")
+            fill(layout, autosize=True, height=height)
             if layout.meta is None or isinstance(layout.meta, dict):
                 meta = dict(layout.meta or {})
                 meta.setdefault("lhAutoHeight", True)
                 meta.setdefault("lhBaseHeight", layout.height or height)
                 layout.meta = meta
+            has_legend = layout.showlegend is not False and (len(fig.data) > 1 or any(getattr(t, "showlegend", None) is True for t in fig.data))
+            if layout.margin.t is not None and layout.title.text and has_legend and layout.margin.t < 70:
+                layout.margin.t = 72
             fill(layout.margin, l=56, r=18, t=72 if layout.title.text else (38 if layout.annotations or layout.showlegend is not False else 12), b=48)
-            for axis in (*fig.select_xaxes(), *fig.select_yaxes()):
-                fill(axis, automargin=True, fixedrange=not selectable, gridcolor=p["grid"], zerolinecolor=p["grid"])
+            axes = (*fig.select_xaxes(), *fig.select_yaxes())
+            fixed_both = any(getattr(ax, "range", None) is not None for ax in fig.select_xaxes()) and any(getattr(ax, "range", None) is not None for ax in fig.select_yaxes())
+            if fixed_both:
+                fill(layout.margin, autoexpand=False)
+            equal_aspect = any(getattr(ax, "scaleanchor", None) is not None for ax in axes)
+            for axis in axes:
+                fill(axis, automargin=not fixed_both, fixedrange=not selectable, gridcolor=p["grid"], zerolinecolor=p["grid"])
+                if equal_aspect:
+                    fill(axis, constrain="domain")
         if selectable:
             layout.dragmode = "select"
         else:
@@ -87,7 +97,7 @@ const helpers = {
         for item in items:
             label, value, *details = (escape(str(field)) for field in item)
             unit = f' <span style="font-size:0.85rem;font-weight:400;opacity:0.72">{details[0]}</span>' if details else ""
-            note = f'<span style="display:block;font-size:0.78rem;font-weight:400;opacity:0.70">{details[1]}</span>' if len(details) > 1 else ""
+            note = f'<span style="display:block;font-size:0.78rem;font-weight:400;opacity:0.70;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{details[1]}</span>' if len(details) > 1 else ""
             rows.append(
                 '<div style="min-width:0;overflow-wrap:anywhere">'
                 f'<dt style="font-size:0.78rem;opacity:0.72;font-weight:500">{label}</dt>'
@@ -113,6 +123,12 @@ const helpers = {
             except TypeError:
                 pass
         return mo.ui.table(data, **(defaults | options))`,
+  lh_pane: `    def lh_pane(el, side="left", *, width=None):
+        import marimo as mo
+        if side not in ("left", "right"):
+            raise ValueError("side must be 'left' or 'right'")
+        limit = f"width:{width};max-width:100%;" if width else ""
+        return mo.Html(f'<div data-lh-pane="{side}" style="min-width:0;max-width:100%;{limit}">{mo.as_html(el).text}</div>')`,
   lh_compare: `    def lh_compare(before, after, *, before_label="Original", after_label="After", value=50.0):
         import base64, io, anywidget, marimo as mo, numpy as np, traitlets
         from PIL import Image

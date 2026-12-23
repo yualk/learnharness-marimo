@@ -139,7 +139,10 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
       const details: MarimoToolDetails = { visualizerId: record.id, revision: record.revision, title: record.title,
         summary: record.summary, file: record.file, routeSlug: record.routeSlug, packages: record.packages,
         sessionId: chatId, validationMs: validation.durationMs, warnings: validation.warnings };
-      return result(`${update ? "Updated" : "Created"} “${record.title}” (ID ${record.id}, revision ${record.revision}).`, details);
+      const warnText = validation.warnings.length
+        ? `\nQuality checks (consider fixing via ${TOOL_NAMES.update}):\n- ${validation.warnings.join("\n- ")}`
+        : "";
+      return result(`${update ? "Updated" : "Created"} “${record.title}” (ID ${record.id}, revision ${record.revision}).${warnText}`, details);
     };
     return [
       { name: TOOL_NAMES.visualize, label: "Interactive marimo visualizer",

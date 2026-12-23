@@ -202,6 +202,28 @@ html.lh-embed, .lh-embed body, .lh-embed #root, .lh-embed #App {
 .lh-embed marimo-button[data-kind*="neutral"] button:hover,
 .lh-embed button[data-kind*="neutral"]:hover { background: color-mix(in srgb, var(--lh-muted), var(--lh-fg) 8%) !important; }
 .lh-embed .output-area { overflow-x: auto; }
+@media (min-width: 780px) {
+  .lh-embed #App .flex.flex-col:has(> .marimo-cell [data-lh-pane="left"]):has(> .marimo-cell [data-lh-pane="right"]) {
+    display: grid !important;
+    grid-template-columns: minmax(min-content, max-content) minmax(0, 1fr);
+    column-gap: 1.25rem;
+    row-gap: 0.45rem;
+    align-items: center;
+  }
+  .lh-embed #App .flex.flex-col:has(> .marimo-cell [data-lh-pane="left"]):has(> .marimo-cell [data-lh-pane="right"]) > .marimo-cell {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+  .lh-embed #App .flex.flex-col:has(> .marimo-cell [data-lh-pane="left"]):has(> .marimo-cell [data-lh-pane="right"]) > .marimo-cell:has([data-lh-pane="left"]) {
+    grid-column: 1;
+    width: auto;
+    max-width: 100%;
+  }
+  .lh-embed #App .flex.flex-col:has(> .marimo-cell [data-lh-pane="left"]):has(> .marimo-cell [data-lh-pane="right"]) > .marimo-cell:has([data-lh-pane="right"]) {
+    grid-column: 2;
+    min-width: 0;
+  }
+}
 html.lh-inline { min-height: 0 !important; height: auto !important; overflow-y: auto !important; scrollbar-gutter: stable; }
 .lh-inline body, .lh-inline #root, .lh-inline #App { min-height: 0 !important; height: auto !important; overflow: visible !important; }
 </style><style id="lh-widget-styles">
@@ -1181,6 +1203,69 @@ async def source_request(request):
     finally:
         ADMISSION.release()
 
+def audit_layout_quality(tree):
+    issues = []
+    widget_ctors = {'GridDraw', 'EdgeDraw', 'ScatterWidget', 'HeatmapSelect', 'ChartPuck', 'TangleLatex', 'TangleDistribution', 'BezierCurve', 'SplineDraw'}
+    widget_reads = {'value', 'values', 'dots', 'lines', 'links', 'data_as_X_y', 'points', 'pinned_cell', 'params'}
+    widget_vars = set()
+    has_left_pane = False
+    has_right_pane = False
+    has_plotly = False
+    cells = [n for n in tree.body if isinstance(n, ast.FunctionDef) and any(
+        isinstance(d, ast.Attribute) and d.attr == 'cell' or (isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and d.func.attr == 'cell')
+        for d in n.decorator_list
+    )]
+    for fn in cells:
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Assign):
+                is_widget = False
+                for sub in ast.walk(node.value):
+                    if isinstance(sub, ast.Call):
+                        name = sub.func.id if isinstance(sub.func, ast.Name) else (sub.func.attr if isinstance(sub.func, ast.Attribute) else '')
+                        if name in widget_ctors or (isinstance(sub.func, ast.Attribute) and sub.func.attr == 'matrix'):
+                            is_widget = True
+                            break
+                if is_widget:
+                    for tgt in node.targets:
+                        if isinstance(tgt, ast.Name):
+                            widget_vars.add(tgt.id)
+            if isinstance(node, ast.Call):
+                cname = node.func.id if isinstance(node.func, ast.Name) else (node.func.attr if isinstance(node.func, ast.Attribute) else '')
+                if cname == 'lh_pane':
+                    side = next((a.value for a in node.args[1:2] if isinstance(a, ast.Constant)), None) or next((k.value.value for k in node.keywords if k.arg == 'side' and isinstance(k.value, ast.Constant)), 'left')
+                    if side == 'left': has_left_pane = True
+                    elif side == 'right': has_right_pane = True
+                elif cname == 'lh_plotly':
+                    has_plotly = True
+                elif cname == 'accordion':
+                    if any(isinstance(sub, ast.Name) and sub.id == 'FormulaAnimation' or (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == 'FormulaAnimation') for sub in ast.walk(node)):
+                        issues.append('Keep FormulaAnimation derivations expanded below the fold instead of hiding them in mo.accordion.')
+                elif cname in ('update_xaxes', 'update_yaxes'):
+                    for kw in node.keywords:
+                        if kw.arg == 'range' and any(isinstance(sub, ast.Call) and ((isinstance(sub.func, ast.Name) and sub.func.id in ('max', 'min')) or (isinstance(sub.func, ast.Attribute) and sub.func.attr in ('max', 'min'))) for sub in ast.walk(kw.value)):
+                            issues.append(f'Dynamic axis range in {cname}(range=...) causes scrubbing jitter; lock fixed numeric bounds.')
+    for fn in cells:
+        params = {a.arg for a in fn.args.args}
+        used_widgets = params & widget_vars
+        if not used_widgets:
+            continue
+        read_in_cell = {node.value.id for node in ast.walk(fn) if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in used_widgets and node.attr in widget_reads}
+        display_stmts = [s for s in fn.body if isinstance(s, ast.Expr)]
+        for wname in sorted(read_in_cell):
+            if any(isinstance(sub, ast.Name) and sub.id == wname and not isinstance(getattr(sub, '_parent', None), ast.Attribute) for s in display_stmts for sub in ast.walk(s)):
+                # Only warn if the bare widget name appears inside a layout call (hstack/vstack/tabs) in the display expression
+                if any(isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr in ('hstack', 'vstack', 'style') and any(isinstance(sub, ast.Name) and sub.id == wname for sub in ast.walk(call)) for s in display_stmts for call in ast.walk(s)):
+                    issues.append(f"Widget '{wname}' is read and re-displayed in the same cell (causes remount jitter); display it upstream with lh_pane(..., 'left') and put reactive output in a downstream lh_pane(..., 'right') cell.")
+    if widget_vars and has_plotly and not (has_left_pane and has_right_pane):
+        # Check if an upstream widget cell displays a widget without side-by-side pane pairing
+        for fn in cells:
+            defs = {t.id for s in fn.body if isinstance(s, ast.Assign) for t in s.targets if isinstance(t, ast.Name) and t.id in widget_vars}
+            if defs and any(isinstance(s, ast.Expr) for s in fn.body):
+                if not any(isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == 'lh_plotly' for c in ast.walk(fn)):
+                    issues.append("Interactive widget cell and downstream chart cell are stacked vertically; pair them with lh_pane(..., 'left', width='...') and lh_pane(..., 'right') to eliminate dead space and vertical scroll.")
+                    break
+    return issues[:4]
+
 async def validate(request,data):
     start = time.perf_counter()
     warnings = []
@@ -1213,6 +1298,7 @@ async def validate(request,data):
         error = await run_connected(request, code, timeout, validation_profile(tree))
         if error:
             return reply(ok=False, stage=stage, error=error)
+        warnings.extend(audit_layout_quality(tree))
         return reply(ok=True)
     except Exception as exc:
         return reply(ok=False, stage=stage, error=str(exc)[-1500:])
