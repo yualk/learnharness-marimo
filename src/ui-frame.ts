@@ -203,7 +203,7 @@ function addResizeGrip(root: HTMLElement, initial: number, signal: AbortSignal) 
   let manual = false;
   const resize = (px: number, user = false) => {
     if (user) manual = true;
-    height = Math.max(240, Math.min(user ? 1400 : 1200, Math.round(px)));
+    height = Math.max(240, Math.min(user ? 1400 : 1360, Math.round(px)));
     const cssHeight = `${height}px`;
     if (root.style.height !== cssHeight) root.style.height = cssHeight;
     if (user) field.value = String(height);
@@ -256,7 +256,7 @@ function addResizeGrip(root: HTMLElement, initial: number, signal: AbortSignal) 
   }, { signal });
   return {
     autoResize(px: number) {
-      lastAuto = Math.min(1200, px + footer.offsetHeight);
+      lastAuto = Math.min(1360, px + footer.offsetHeight);
       if (!manual) resize(lastAuto, false);
     },
   };

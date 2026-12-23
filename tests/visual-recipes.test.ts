@@ -67,7 +67,10 @@ test("media and equation recipes reserve space during updates", () => {
   const media = getWidgetHelp(["media"]);
   assert.match(media, /matched uint8.*300–420px.*mo\.style\(mo\.image_compare\(.*\), width="100%", aspect_ratio=/);
   assert.match(media, /mo\.audio.*2–3s.*fade-in\/out.*Chrome.*0:00.*sub-second/);
-  assert.match(getWidgetHelp(["TangleLatex"]), /mo\.hstack\(\[mo\.style\(eq, flex="1 1 28rem"\), dial\].*wrap=True/);
+  const tangle = getWidgetHelp(["TangleLatex"]);
+  assert.match(tangle, /mo\.hstack\(\[mo\.style\(eq, flex="0 1 38rem".*\), dial\].*wrap=True/);
+  assert.match(tangle, /"digits":2.*"pixels_per_step":3.*Match digits to step/);
+  assert.match(getWidgetHelp(["FormulaAnimation"]), /spotlight=False/);
 });
 
 test("heatmap lookup offers a native equivalent independent of canvas tick contrast", () => {

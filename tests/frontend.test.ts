@@ -140,6 +140,7 @@ function inlineNotebook() {
     classes = new Set<string>();
     classList = {
       add: this.classes.add.bind(this.classes), contains: this.classes.has.bind(this.classes),
+      remove: (...names: string[]) => names.forEach(name => this.classes.delete(name)),
       toggle: (name: string, on: boolean) => on ? this.classes.add(name) : this.classes.delete(name),
     };
     properties = new Map<string, string>();
@@ -325,7 +326,7 @@ test("afterplot re-locks a reused plot after React resets it, without reacting t
     Object.assign(plot.layout, changes);
     Object.assign(plot._fullLayout, changes);
   } } });
-  const locked = { autosize: false, height: 420, width: 1000 };
+  const locked = { autosize: false, height: 401, width: 1000 };
   widget.resize(1000);
   tick(0);
   await flush();
@@ -336,7 +337,7 @@ test("afterplot re-locks a reused plot after React resets it, without reacting t
   tick(0);
   await flush();
   assert.deepEqual(updates, [locked, locked]);
-  assert.equal(plot._fullLayout.height, 420);
+  assert.equal(plot._fullLayout.height, 401);
   plot._fullLayout.height = 340;
   plot.dispatchEvent(new Event("plotly_afterplot"));
   tick(0);
@@ -381,7 +382,7 @@ test("single plot dimensions use the post-toggle width and expanded budget", () 
   layout(true, 1200);
   assert.deepEqual(updates.at(-1), { ...inline, width: 1400, height: 680 });
   layout(false);
-  for (const [width, height] of [[759, 395], [240, 260], [760, 380]] as const) {
+  for (const [width, height] of [[759, 395], [240, 240], [760, 380]] as const) {
     widget.resize(width);
     tick(0);
     assert.deepEqual(updates.at(-1), { autosize: false, width, height });
@@ -458,18 +459,58 @@ test("release commits genuine growth even without another layout notification", 
   assert.deepEqual(heights, [400, 560]);
 });
 
-test("inline height ignores sub-8px changes and height-only resize feedback, but honors width changes", () => {
+test("inline height ignores sub-8px shrink and 1px noise, honors >=2px positive growth and width changes", () => {
   const { heights, measure, win, tick } = inlineNotebook();
   measure(393);
   tick(500);
-  measure(407);
+  measure(401);
   win.dispatchEvent(new Event("resize"));
   tick(500);
   assert.deepEqual(heights, [400]);
+  measure(407);
+  tick(0);
+  assert.deepEqual(heights, [400, 407]);
   win.innerWidth = 360;
   win.dispatchEvent(new Event("resize"));
   tick(0);
   assert.deepEqual(heights, [400, 407]);
+});
+
+test("Plotly.react wrapper supplies exact managed dimensions before draw and ignores unmanaged/opted-out plots", () => {
+  const { win, mountWidget, tick } = inlineNotebook();
+  const seen: Array<Record<string, unknown>> = [];
+  const relayouts: unknown[] = [];
+  const plot = Object.assign(new EventTarget(), {
+    layout: { autosize: true, height: 380 },
+    _fullLayout: { meta: { lhAutoHeight: true, lhBaseHeight: 380 }, height: 380, width: 548 },
+  });
+  const widget = mountWidget("marimo-plotly", plot, true);
+  Object.assign(plot, { getRootNode: () => ({ host: widget }) });
+  Object.assign(win, {
+    Plotly: {
+      react(_gd: unknown, _data: unknown, layout: Record<string, unknown>) { seen.push(structuredClone(layout)); },
+      relayout(_gd: unknown, update: unknown) { relayouts.push(update); },
+    },
+  });
+  widget.resize(548);
+  tick(0);
+  relayouts.length = 0;
+  const plotly = (win as unknown as { Plotly: { react: (gd: unknown, d: unknown[], l: Record<string, unknown>, c: object) => void } }).Plotly;
+  plotly.react(plot, [], { autosize: true, height: 380, meta: { lhAutoHeight: true, lhBaseHeight: 380 } }, {});
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0]!.autosize, false);
+  assert.equal(seen[0]!.width, 548);
+  assert.equal(seen[0]!.height, 380);
+  assert.equal(widget.properties.get("--lh-plot-height"), "380px");
+  assert.equal(widget.classes.has("lh-managed"), true);
+  assert.equal(relayouts.length, 0);
+
+  // Explicit opt-out clears managed state and passes through untouched
+  plotly.react(plot, [], { autosize: true, height: 220, meta: { lhAutoHeight: false } }, {});
+  assert.equal(seen[1]!.autosize, true);
+  assert.equal(seen[1]!.height, 220);
+  assert.equal(widget.classes.has("lh-managed"), false);
+  assert.equal(widget.properties.has("--lh-plot-height"), false);
 });
 
 test("parent theme changes update the iframe's neutral surface, ink and border variables", () => {
@@ -1150,7 +1191,7 @@ test("bridge checks both sender and origin; sizes and diagnostics are bounded, r
   for (const h of [NaN, -1, Infinity, "300"]) send({ ...size, height: h });
   assert.equal(grip.attributes.get("aria-valuenow"), "540");
   send({ ...size, height: 1e100 });
-  assert.equal(grip.attributes.get("aria-valuenow"), "1200");
+  assert.equal(grip.attributes.get("aria-valuenow"), "1360");
   send({ type: "lh-marimo-error", message: "x".repeat(1600) });
   send({ type: "lh-marimo-error", message: "second error" });
   assert.equal(error.textContent, "x".repeat(1500));

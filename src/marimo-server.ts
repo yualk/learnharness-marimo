@@ -150,7 +150,7 @@ html.lh-embed, .lh-embed body, .lh-embed #root, .lh-embed #App {
   font-family: var(--lh-body); font-variant-numeric: tabular-nums;
 }
 .lh-embed, .lh-embed * { scrollbar-width: thin; scrollbar-color: var(--lh-border) transparent; }
-.lh-embed #App { padding: 0.8rem 1rem 0.75rem !important; max-width: 100% !important; }
+.lh-embed #App { padding: 0.8rem 1rem 1rem !important; max-width: 100% !important; }
 .lh-embed #App > div { padding: 0 !important; min-width: 0; }
 .lh-embed #App > div > .pb-24 { padding-bottom: 0 !important; }
 .lh-embed #App .marimo-cell { background: transparent !important; }
@@ -316,7 +316,62 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
  const sizeChanged = (plot, {width, height}) => plot.layout.autosize !== false ||
    Math.abs((plot.layout.height || 0) - height) >= 2 || Math.abs((plot.layout.width || 0) - width) >= 2 ||
    Math.abs((plot._fullLayout.height || 0) - height) >= 2 || Math.abs((plot._fullLayout.width || 0) - width) >= 2;
+ const computeManagedHeight = (layout, width) => {
+   const {expanded, availableHeight} = layoutState;
+   const expandedBudget = expanded && availableHeight > 450
+     ? Math.round(Math.max(420, Math.min(680, availableHeight * 0.64))) : 0;
+   const base = Number(layout?.meta?.lhBaseHeight) || Number(layout?.height) || 360;
+   const inlineCap = Math.min(440, Math.round(base * 1.18));
+   const inlineTarget = width < 440
+     ? Math.max(240, Math.min(base, Math.round(width * 0.85)))
+     : Math.max(base, Math.min(inlineCap, Math.round(width * (width < 760 ? 0.52 : 0.42))));
+   return expandedBudget
+     ? Math.max(inlineTarget, Math.min(expandedBudget, Math.round(Math.max(400, width * 0.65))))
+     : inlineTarget;
+ };
+ const isSinglePlot = target => !layoutState.expanded &&
+   !target.closest?.(':is([style*="flex-flow: wrap"], [style*="flex-direction: row"], [style*="flex-direction:row"]):has(> :nth-child(2))');
+ const wrapPlotlyReact = () => {
+   const P = window.Plotly;
+   if (!P || typeof P.react !== 'function' || P.react.__lhWrapped) return;
+   const origReact = P.react;
+   const wrapped = function(gd, data, layout, config) {
+     try {
+       const host = gd?.getRootNode?.()?.host;
+       if (host?.localName === 'marimo-plotly' && layout && typeof layout === 'object') {
+         if (layout.meta?.lhAutoHeight === false) {
+           if (host.classList.contains('lh-managed')) {
+             host.classList.remove('lh-managed', 'lh-single-plot');
+             host.style.removeProperty('--lh-plot-height');
+           }
+         } else if (layout.meta?.lhAutoHeight) {
+           const single = isSinglePlot(host);
+           if (host.classList.contains('lh-single-plot') !== single) host.classList.toggle('lh-single-plot', single);
+           const width = Math.round(host.getBoundingClientRect().width);
+           if (width > 0) {
+             const height = computeManagedHeight(layout, width);
+             host.classList.add('lh-managed');
+             host.style.setProperty('--lh-plot-height', height + 'px');
+             expectedSizes.set(gd, {width, height});
+             relayoutingPlots.add(gd);
+             const result = origReact.call(this, gd, data, {...layout, autosize:false, width, height}, config);
+             Promise.resolve(result).finally(() => {
+               relayoutingPlots.delete(gd);
+               const nowW = Math.round(host.getBoundingClientRect().width);
+               if (host.isConnected && nowW > 0 && Math.abs(nowW - width) >= 2) queuePlot(host, nowW);
+             });
+             return result;
+           }
+         }
+       }
+     } catch { /* Fall back to unmanaged Plotly.react on unexpected inputs. */ }
+     return origReact.apply(this, arguments);
+   };
+   wrapped.__lhWrapped = true;
+   P.react = wrapped;
+ };
  const checkPlot = (target, plot) => {
+   wrapPlotlyReact();
    if (!plot?._fullLayout || relayoutingPlots.has(plot) || pendingPlots.has(target)) return;
    const expected = expectedSizes.get(plot);
    if (expected ? sizeChanged(plot, expected) : plot._fullLayout.meta?.lhAutoHeight) {
@@ -324,6 +379,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    }
  };
  const bindPlot = target => {
+   wrapPlotlyReact();
    const plot = target.shadowRoot?.querySelector('.js-plotly-plot');
    if (plot?._fullLayout && !boundPlots.has(plot)) {
      const afterPlot = () => checkPlot(target, plot);
@@ -334,9 +390,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    return plot;
  };
  const fitPlots = () => {
-   const {expanded, availableHeight} = layoutState;
-   const expandedBudget = expanded && availableHeight > 450
-     ? Math.round(Math.max(420, Math.min(680, availableHeight * 0.64))) : 0;
+   wrapPlotlyReact();
    for (const [target, measuredWidth] of pendingPlots) {
      if (!target.isConnected) continue;
      const plot = bindPlot(target);
@@ -349,8 +403,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      }
      const managed = !optedOut && (!!layout.meta?.lhAutoHeight || target.classList.contains('lh-managed'));
      if (!managed && !layout.autosize) continue;
-     const single = managed && !expanded &&
-       !target.closest(':is([style*="flex-flow: wrap"], [style*="flex-direction: row"], [style*="flex-direction:row"]):has(> :nth-child(2))');
+     const single = managed && isSinglePlot(target);
      let width = measuredWidth;
      if (target.classList.contains('lh-single-plot') !== single) {
        target.classList.toggle('lh-single-plot', single);
@@ -378,13 +431,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
        changes = original;
      }
      if (managed) {
-       const base = Number(layout.meta?.lhBaseHeight) || Number(layout.height) || 360;
-       const inlineTarget = width < 440
-         ? Math.max(260, Math.min(base, Math.round(width * 0.85)))
-         : Math.max(base, Math.min(440, Math.round(width * (width < 760 ? 0.52 : 0.42))));
-       const height = expandedBudget
-         ? Math.max(inlineTarget, Math.min(expandedBudget, Math.round(Math.max(400, width * 0.65))))
-         : inlineTarget;
+       const height = computeManagedHeight(layout, width);
        target.classList.add('lh-managed');
        target.style.setProperty('--lh-plot-height', height + 'px');
        const expected = {width:Math.round(width), height};
@@ -703,7 +750,8 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      }
      if (!inline || layoutState.expanded || restoringInline) return;
      const height = Math.ceil(Math.max(app.scrollHeight, app.getBoundingClientRect().height));
-     if ((!painted && height < 60) || height === last || (!force && Math.abs(height - last) < 8)) {
+     const delta = height - last;
+     if ((!painted && height < 60) || height === last || (!force && (delta > 0 ? delta < 2 : -delta < 8))) {
        if (height !== candidate) cancelShrink();
        return;
      }
