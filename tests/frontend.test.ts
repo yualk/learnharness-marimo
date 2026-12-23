@@ -108,7 +108,12 @@ function inlineNotebook() {
   const script = source.match(/<script>([\s\S]*?lh-marimo-ready[\s\S]*?)<\/script>/)![1]!;
   const win = Object.assign(new EventTarget(), { innerWidth: 720 });
   const heights: number[] = [];
-  const parent = { postMessage: (msg: { height?: number }) => { if (msg.height) heights.push(msg.height); } };
+  const messages: string[] = [];
+  const parent = { postMessage: (msg: { type: string; height?: number }) => {
+    messages.push(msg.type);
+    if (msg.height) heights.push(msg.height);
+  } };
+  const capture = new EventTarget();
   const properties = new Map<string, string>();
   const root = { classList: { toggle() {}, contains: () => true }, dataset: {},
     style: { setProperty: properties.set.bind(properties), removeProperty: properties.delete.bind(properties) } };
@@ -127,16 +132,41 @@ function inlineNotebook() {
     now = end;
   }
   let observe!: () => void;
+  const widgets: Widget[] = [];
   class Widget {
-    localName = "marimo-plotly";
     isConnected = true;
-    classList = { toggle() {} };
-    constructor(readonly shadowRoot: { querySelector: () => object; adoptedStyleSheets: unknown[] }) {}
+    width = 0;
+    height = 0;
+    classes = new Set<string>();
+    classList = {
+      add: this.classes.add.bind(this.classes), contains: this.classes.has.bind(this.classes),
+      toggle: (name: string, on: boolean) => on ? this.classes.add(name) : this.classes.delete(name),
+    };
+    properties = new Map<string, string>();
+    style = { minHeight: "", setProperty: this.properties.set.bind(this.properties), removeProperty: this.properties.delete.bind(this.properties) };
+    shadowRoot = { querySelector: () => this.plot, adoptedStyleSheets: [] };
+    constructor(readonly localName: string, public plot?: object, readonly paired = false) {}
     matches(selector: string) { return selector.includes(this.localName); }
+    closest() { return this.paired ? this : null; }
+    getBoundingClientRect() {
+      return { width: this.classes.has("lh-single-plot") ? Math.min(this.width, 1056) : this.width, height: this.height };
+    }
+    resize(width: number, height = 0) {
+      this.width = width;
+      this.height = height;
+      observers.get(this)!([{ target: this, contentRect: { width, height } }]);
+    }
+    sizeChanged() {
+      mutations.get(this.shadowRoot)!([{ type: "attributes", addedNodes: [] }]);
+    }
+    figureChanged() {
+      mutations.get(this.shadowRoot)!([{ addedNodes: [{ matches: selector => selector.includes(".main-svg") }] }]);
+    }
   }
-  type PlotResize = (entries: { target: Widget; contentRect: { width: number } }[]) => void;
-  let fit!: PlotResize;
-  let added!: (records: { addedNodes: Widget[] }[]) => void;
+  type PlotResize = (entries: { target: Widget; contentRect: { width: number; height: number } }[]) => void;
+  type Mutation = (records: { type?: string; addedNodes: Pick<Widget, "matches">[] }[]) => void;
+  const observers = new Map<Widget, PlotResize>();
+  const mutations = new Map<object, Mutation>();
   const timer = (fire: () => void, ms = 0) => { timers.set(++id, { at: now + ms, fire }); return id; };
   function interval(fire: () => void, ms: number) {
     const key = ++id;
@@ -145,34 +175,56 @@ function inlineNotebook() {
     return key;
   }
   runInNewContext(script, {
-    window: win, parent, Event, addEventListener: win.addEventListener.bind(win),
+    window: win, parent, Event,
+    addEventListener(type: string, handler: EventListener, useCapture: boolean) {
+      (type === "keydown" && useCapture ? capture : win).addEventListener(type, handler);
+    },
     location: { search: "" }, URLSearchParams, HTMLElement: Widget, CSS: { supports: () => true },
     CSSStyleSheet: class { replaceSync() {} },
     document: { documentElement: root, body: root, readyState: "complete", getElementById: () => app,
-      querySelector: (selector: string) => app.busy && selector.includes(app.busy) },
+      querySelector: (selector: string) => app.busy && selector.includes(app.busy),
+      querySelectorAll: (selector: string) => widgets.filter(widget => widget.matches(selector)) },
     ResizeObserver: class {
       constructor(private callback: PlotResize & (() => void)) {}
       observe(node: object) {
         if (node === app) observe = this.callback;
-        else if (node instanceof Widget) fit = this.callback;
+        else if (node instanceof Widget) observers.set(node, this.callback);
       }
     },
-    MutationObserver: class { constructor(callback: typeof added) { added = callback; } observe() {} },
+    MutationObserver: class {
+      constructor(private callback: Mutation) {}
+      observe(node: object) { mutations.set(node, this.callback); }
+    },
     requestAnimationFrame: timer, cancelAnimationFrame: timers.delete.bind(timers),
     setTimeout: timer, clearTimeout: timers.delete.bind(timers), setInterval: interval, clearInterval: timers.delete.bind(timers), performance: { now: () => now },
   });
   tick(0);
-  return { app, heights, tick, win, properties, parent,
-    mountPlot(plot: object) {
-      const target = new Widget({ querySelector: () => plot, adoptedStyleSheets: [] });
-      added([{ addedNodes: [target] }]);
-      return (width: number) => fit([{ target, contentRect: { width } }]);
+  return { app, heights, tick, win, properties, parent, messages,
+    escape(selector: string, prevented = false) {
+      const event = Object.assign(new Event("keydown", { cancelable: true }), {
+        key: "Escape", composedPath: () => [{ matches: (css: string) => css.split(", ").includes(selector) }],
+      });
+      if (prevented) event.preventDefault();
+      capture.dispatchEvent(event);
+      win.dispatchEvent(event);
+    },
+    mountWidget(name: string, plot?: object, paired = false) {
+      const target = new Widget(name, plot, paired);
+      widgets.push(target);
+      mutations.get(root)!([{ addedNodes: [target] }]);
+      return target;
+    },
+    layout(expanded: boolean, availableHeight = 0) {
+      win.dispatchEvent(Object.assign(new Event("message"), {
+        source: parent, data: { type: "lh-marimo-layout", expanded, availableHeight },
+      }));
+      tick(0);
     },
     measure(height: number) { app.scrollHeight = height; observe(); tick(0); } };
 }
 
 test("shadow plots follow their container without resetting ranges or overriding explicit sizing", () => {
-  const { win, mountPlot, tick } = inlineNotebook();
+  const { win, mountWidget, tick } = inlineNotebook();
   const layout = { width: 956, autosize: true, xaxis: { domain: [0, .6] }, xaxis2: { domain: [.7, 1] }, showlegend: true };
   const plot = { _fullLayout: layout, layout: { yaxis2: { title: { text: "Magnitude" } } } };
   const updates: object[] = [];
@@ -180,7 +232,8 @@ test("shadow plots follow their container without resetting ranges or overriding
     assert.equal(target, plot);
     updates.push(structuredClone(changes));
   } } });
-  const resize = mountPlot(plot);
+  const widget = mountWidget("marimo-plotly", plot);
+  const resize = (width: number) => widget.resize(width);
   resize(956.25);
   tick(0);
   resize(0);
@@ -201,6 +254,166 @@ test("shadow plots follow their container without resetting ranges or overriding
     { autosize: true, legend: { orientation: "h", y: -.4 }, "yaxis2.side": "right" },
     { autosize: true, legend: null, "yaxis2.side": null },
   ]);
+});
+
+test("managed plots reserve authored height, re-lock React updates and restore inline sizing after Exit", async () => {
+  const { win, parent, mountWidget, layout, tick, heights, app, measure } = inlineNotebook();
+  const meta = { lhAutoHeight: true, lhBaseHeight: 380 };
+  const plot = { layout: { autosize: true, height: 380 }, _fullLayout: { meta, autosize: true, height: 380 } };
+  const widget = mountWidget("marimo-plotly", undefined, true);
+  const updates: object[] = [];
+  let nudges = 0;
+  win.addEventListener("resize", () => nudges++);
+  Object.assign(win, { Plotly: { relayout(target: typeof plot, changes: { height: number }) {
+    assert.equal(widget.classes.has("lh-managed"), true);
+    assert.equal(widget.properties.get("--lh-plot-height"), `${changes.height}px`);
+    updates.push(structuredClone(changes));
+    Object.assign(target.layout, changes);
+    Object.assign(target._fullLayout, changes);
+    app.scrollHeight = changes.height + 40;
+  } } });
+  widget.resize(548);
+  tick(0);
+  widget.plot = plot;
+  widget.figureChanged();
+  tick(0);
+  const inline = { autosize: false, width: 548, height: 380 };
+  assert.deepEqual(updates, [inline]);
+  await flush();
+  plot.layout = { autosize: true, height: 380 };
+  widget.resize(548, 380);
+  tick(0);
+  assert.equal(updates.length, 1, "height-only notifications must not trigger Plotly");
+  widget.figureChanged();
+  tick(0);
+  assert.deepEqual(updates, [inline, inline]);
+  win.dispatchEvent(Object.assign(new Event("message"), { source: parent, data: { type: "lh-marimo-relayout" } }));
+  tick(0);
+  assert.equal(updates.length, 2, "already locked");
+  assert.equal(nudges, 0);
+  layout(true, 900);
+  assert.deepEqual(updates.at(-1), { ...inline, height: 400 });
+  measure(910);
+  tick(300);
+  assert.deepEqual(heights, [400, 420]);
+  layout(false);
+  assert.deepEqual(updates.at(-1), inline);
+  assert.deepEqual(heights, [400, 420]);
+  // Cross the breakpoint with real resizes; one-pixel observer jitter is ignored.
+  for (const [width, height] of [[439, 373], [320, 272], [440, 380]] as const) {
+    widget.resize(width);
+    tick(0);
+    assert.deepEqual(updates.at(-1), { autosize: false, width, height });
+  }
+});
+
+test("afterplot re-locks a reused plot after React resets it, without reacting to our own relayout", async () => {
+  const { win, mountWidget, tick } = inlineNotebook();
+  const listeners: Array<() => void> = [];
+  const plot = Object.assign(new EventTarget(), {
+    layout: { autosize: true, height: 340 },
+    _fullLayout: { meta: { lhAutoHeight: true, lhBaseHeight: 340 }, height: 340, width: 1000 },
+    on(type: string, listener: () => void) { if (type === "plotly_afterplot") listeners.push(listener); },
+  });
+  const widget = mountWidget("marimo-plotly", plot);
+  const updates: object[] = [];
+  Object.assign(win, { Plotly: { async relayout(_: object, changes: object) {
+    updates.push(structuredClone(changes));
+    await Promise.resolve();
+    if (updates.length <= 4) listeners.forEach(listener => listener());
+    tick(0);
+    Object.assign(plot.layout, changes);
+    Object.assign(plot._fullLayout, changes);
+  } } });
+  const locked = { autosize: false, height: 420, width: 1000 };
+  widget.resize(1000);
+  tick(0);
+  await flush();
+  assert.deepEqual(updates, [locked]);
+  plot.layout = { autosize: true, height: 340 };
+  plot._fullLayout.height = 340;
+  listeners.forEach(listener => listener());
+  tick(0);
+  await flush();
+  assert.deepEqual(updates, [locked, locked]);
+  assert.equal(plot._fullLayout.height, 420);
+  plot._fullLayout.height = 340;
+  plot.dispatchEvent(new Event("plotly_afterplot"));
+  tick(0);
+  await flush();
+  assert.deepEqual(updates, [locked, locked, locked]);
+  plot._fullLayout.width = 980;
+  widget.sizeChanged();
+  tick(0);
+  await flush();
+  assert.deepEqual(updates, [locked, locked, locked, locked]);
+  assert.equal(listeners.length, 1);
+});
+
+test("expanded Escape reaches the host before a slider consumes it but respects popup controls", () => {
+  const { win, messages, layout, escape } = inlineNotebook();
+  layout(true, 900);
+  messages.length = 0;
+  win.addEventListener("keydown", event => { event.preventDefault(); messages.push("bubble"); });
+  escape("marimo-slider");
+  escape("marimo-slider", true);
+  escape('[role="dialog"]');
+  escape("select");
+  assert.deepEqual(messages, ["lh-marimo-escape", "bubble", "lh-marimo-escape", "bubble", "bubble", "bubble"]);
+  layout(false);
+  messages.length = 0;
+  escape("marimo-slider", true);
+  assert.deepEqual(messages, ["bubble"]);
+});
+
+test("single plot dimensions use the post-toggle width and expanded budget", () => {
+  const { win, mountWidget, layout, tick } = inlineNotebook();
+  const plot = { layout: { autosize: false }, _fullLayout: { autosize: false, meta: { lhAutoHeight: true, lhBaseHeight: 380 } } };
+  const updates: object[] = [];
+  Object.assign(win, { Plotly: { relayout(_: object, changes: object) { updates.push(structuredClone(changes)); } } });
+  const widget = mountWidget("marimo-plotly", plot);
+  widget.resize(1400);
+  tick(0);
+  layout(true, 900);
+  layout(false);
+  const inline = { autosize: false, width: 1056, height: 440 };
+  assert.deepEqual(updates, [inline, { autosize: false, width: 1400, height: 576 }, inline]);
+  layout(true, 1200);
+  assert.deepEqual(updates.at(-1), { ...inline, width: 1400, height: 680 });
+  layout(false);
+  for (const [width, height] of [[759, 395], [240, 260], [760, 380]] as const) {
+    widget.resize(width);
+    tick(0);
+    assert.deepEqual(updates.at(-1), { autosize: false, width, height });
+  }
+});
+
+test("comparison images reserve decoded height through reloads but release it on width changes", () => {
+  const { mountWidget, tick } = inlineNotebook();
+  const widget = mountWidget("marimo-image-comparison");
+  widget.resize(320, 160);
+  widget.resize(320, 29);
+  assert.equal(widget.style.minHeight, "160px");
+  assert.equal(widget.properties.get("--lh-img-compare-height"), "160px");
+  widget.resize(320, 160);
+  widget.resize(440, 160);
+  assert.equal(widget.style.minHeight, "");
+  assert.equal(widget.properties.has("--lh-img-compare-height"), false);
+  widget.resize(440, 220);
+  tick(0);
+  assert.equal(widget.style.minHeight, "220px");
+  assert.equal(widget.properties.get("--lh-img-compare-height"), "220px");
+});
+
+test("formula widgets keep intrinsic width and comparison sliders fill the host", () => {
+  const source = readFileSync(new URL("../src/marimo-server.ts", import.meta.url), "utf8");
+  const css = source.match(/<style id="lh-widget-styles">([\s\S]*?)<\/style>/)![1]!;
+  const formulas = css.match(/\.latex-tangle,\s*\.formula-animation\s*\{([^}]*)\}/)![1]!;
+  assert.doesNotMatch(formulas, /container-type:\s*inline-size/);
+  assert.match(formulas, /min-width:\s*min\(100%, 260px\)/);
+  const comparison = css.match(/:host\(marimo-image-comparison\) img-comparison-slider\s*\{([^}]*)\}/)![1]!;
+  assert.match(comparison, /display:\s*block !important/);
+  assert.match(comparison, /width:\s*100% !important/);
 });
 
 test("inline height ignores transient growth and shrink during scrubs, then settles after release", () => {
@@ -571,10 +784,7 @@ test("top-layer Exit, trusted notebook Escape and backdrop restore focus and man
     assert.equal(card.attributes.has("popover"), false);
     assert.equal(card.dataset.expanded, undefined);
     assert.equal(field.focused, true);
-    assert.deepEqual(c.messages.slice(-2), [
-      { type: "lh-marimo-layout", expanded: false, availableHeight: 0, origin },
-      { type: "lh-marimo-relayout", origin },
-    ]);
+    assert.deepEqual(c.messages.at(-1), { type: "lh-marimo-layout", expanded: false, availableHeight: 0, origin });
     frame.send("lh-marimo-height", 510);
     assert.equal(field.value, "416");
     assert.equal(c.frames.length, 1);

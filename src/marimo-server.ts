@@ -41,52 +41,68 @@ ${HOST_POLICY_PY}
 ${NORMALIZER_PY}
 SENSITIVE = re.compile(r'${sensitive.source}', re.I)
 
-# Defer eviction of virtual .js/.css widget bundles briefly so in-flight browser
-# ES-module imports never race reactive cell re-runs (prevents ERR_INCOMPLETE_CHUNKED_ENCODING).
+# Reactive reruns can retire a virtual file before the browser finishes fetching it.
 try:
     from marimo._runtime.virtual_file.storage import InMemoryStorage as _LHVirtualStorage
     _orig_vf_store = _LHVirtualStorage.store
     _orig_vf_remove = _LHVirtualStorage.remove
-    _vf_pending: dict[tuple[int, str], tuple[float, object, object]] = {}
+    MAX_PENDING_MEDIA = 32
+    MAX_PENDING_MEDIA_BYTES = 16 * 1024 * 1024
+    _vf_media_extensions = ('.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.wav', '.mp3', '.ogg')
+    _vf_pending = {}
+    _vf_media = {}
     _vf_changed = threading.Condition(threading.Lock())
+
+    def _vf_queue(key):
+        return _vf_media if key.endswith(_vf_media_extensions) else _vf_pending
+
+    def _evict_oldest(queue):
+        token = next(iter(queue))
+        _, storage, buf = queue.pop(token)
+        if storage._storage.get(token[1]) is buf:
+            _orig_vf_remove(storage, token[1])
+        return len(buf)
 
     def _evict_files():
         with _vf_changed:
             while True:
-                if not _vf_pending:
+                if not _vf_pending and not _vf_media:
                     _vf_changed.wait()
                     continue
-                # Deadlines are inserted in monotonic order, including renewals.
-                token = next(iter(_vf_pending))
-                remaining = _vf_pending[token][0] - time.monotonic()
+                # Each TTL has its own deadline-ordered queue; compare both heads.
+                queue = min((q for q in (_vf_pending, _vf_media) if q),
+                            key=lambda q: next(iter(q.values()))[0])
+                remaining = next(iter(queue.values()))[0] - time.monotonic()
                 if remaining > 0:
                     _vf_changed.wait(remaining)
-                    continue
-                _, storage, buf = _vf_pending.pop(token)
-                if storage._storage.get(token[1]) is buf:
-                    storage._storage.pop(token[1], None)
-                del storage, buf
+                else:
+                    _evict_oldest(queue)
 
     def _lh_vf_store(self, key, buffer):
         with _vf_changed:
-            _vf_pending.pop((id(self), key), None)
+            _vf_queue(key).pop((id(self), key), None)
             return _orig_vf_store(self, key, buffer)
 
     def _lh_deferred_vf_remove(self, key):
         with _vf_changed:
-            if key.endswith(('.js', '.css')) and key in self._storage:
-                token = (id(self), key)
-                _vf_pending.pop(token, None)
-                _vf_pending[token] = (time.monotonic() + 15, self, self._storage[key])
-                if len(_vf_pending) == 1:
-                    _vf_changed.notify()
-            else:
-                _orig_vf_remove(self, key)
+            queue = _vf_queue(key)
+            if key not in self._storage or (queue is _vf_pending and not key.endswith(('.js', '.css'))):
+                return _orig_vf_remove(self, key)
+            token = (id(self), key)
+            queue.pop(token, None)
+            ttl = 5 if queue is _vf_media else 15
+            queue[token] = (time.monotonic() + ttl, self, self._storage[key])
+            if queue is _vf_media:
+                total = sum(len(entry[2]) for entry in queue.values())
+                while len(queue) > MAX_PENDING_MEDIA or total > MAX_PENDING_MEDIA_BYTES:
+                    total -= _evict_oldest(queue)
+            if len(queue) == 1:
+                _vf_changed.notify()
 
     def _lh_vf_shutdown(self, keys=None):
         with _vf_changed:
             for key in list(self._storage if keys is None else keys):
-                _vf_pending.pop((id(self), key), None)
+                _vf_queue(key).pop((id(self), key), None)
                 _orig_vf_remove(self, key)
             _vf_changed.notify()
 
@@ -174,10 +190,10 @@ html.lh-embed, .lh-embed body, .lh-embed .marimo, :host, :host .marimo {
   --sage-10: var(--lh-muted-fg); --sage-11: var(--lh-muted-fg); --sage-12: var(--lh-fg);
 }
 :is(marimo-stat, marimo-callout-output, marimo-image-comparison, marimo-matrix, marimo-table, marimo-anywidget),
-:is(.latex-tangle, .formula-animation, .latex-tangle__stage, .latex-tangle__formula, .formula-animation__stage,
+:is(.latex-tangle__stage, .latex-tangle__formula, .formula-animation__stage,
     .formula-animation__slot, .formula-animation__formula, .formula-animation__controls, .circular-slider-wrapper,
     .griddraw, .gd-toolbar, .heatmap-select, .admonition, audio, img-comparison-slider),
-[style*="flex-direction: row"] > *, [style*="flex-direction:row"] > * {
+:is([style*="flex-direction: row"], [style*="flex-direction:row"]) > :not(.latex-tangle, .formula-animation) {
   min-width: 0 !important; max-width: 100%; box-sizing: border-box;
 }
 /* Marimo serializes hstack as flex-flow: wrap; an SVG's old width must not set the next flex minimum. */
@@ -189,7 +205,13 @@ html.lh-embed, .lh-embed body, .lh-embed .marimo, :host, :host .marimo {
   [style*="flex-direction: row"]:has(> div > marimo-ui-element > marimo-plotly, > marimo-ui-element > marimo-plotly) { flex-wrap: wrap !important; }
 }
 marimo-plotly { display: block !important; width: 100%; min-width: 0; container-type: inline-size; }
-marimo-plotly.lh-single-plot { max-width: 68rem; margin-inline: auto; }
+marimo-plotly.lh-single-plot { max-width: 66rem; margin-inline: auto; }
+marimo-plotly.lh-managed {
+  height: var(--lh-plot-height) !important; min-height: var(--lh-plot-height) !important; flex-shrink: 0;
+}
+:host(marimo-plotly.lh-managed) .js-plotly-plot,
+:host(marimo-plotly.lh-managed) .plot-container,
+:host(marimo-plotly.lh-managed) .svg-container { height: var(--lh-plot-height) !important; }
 /* Keep hover and box selection in the plot, not invisible axis drags on toolbar-free charts. */
 .js-plotly-plot:not(:has(.modebar)) .draglayer .drag:not(.nsewdrag) { pointer-events: none !important; }
 @container (max-width: 480px) {
@@ -215,9 +237,9 @@ marimo-matrix, marimo-table { display: block; overflow-x: auto; }
 marimo-table { inline-size: 100%; }
 :host(marimo-slider) .text-xs.text-muted-foreground,
 :host(marimo-range-slider) .text-xs.text-muted-foreground {
-  min-width: 6.5ch; text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; flex: 0 0 auto;
+  min-width: 4.5ch; text-align: start; font-variant-numeric: tabular-nums; white-space: nowrap; flex: 0 0 auto;
 }
-:host(marimo-range-slider) .text-xs.text-muted-foreground { min-width: 12ch; }
+:host(marimo-range-slider) .text-xs.text-muted-foreground { min-width: 9ch; }
 :host(marimo-table) table { min-inline-size: 100%; font-size: 0.875rem; font-variant-numeric: tabular-nums; }
 :host(marimo-table) th {
   font-size: 0.8125rem; font-weight: 600; color: var(--lh-fg);
@@ -228,15 +250,26 @@ marimo-table { inline-size: 100%; }
   border-bottom: 1px solid color-mix(in srgb, var(--lh-fg) 10%, transparent);
 }
 :host(marimo-table) tbody tr:hover { background: color-mix(in srgb, var(--lh-fg) 4%, transparent); }
-:host(marimo-anywidget) { display: block; }
-marimo-callout-output, marimo-image-comparison { display: block; }
-marimo-anywidget { max-width: 100%; }
+:host(marimo-anywidget) { display: block; max-width: 100%; }
+marimo-callout-output, marimo-image-comparison, marimo-anywidget { display: block; max-width: 100%; }
+marimo-ui-element:has(> marimo-anywidget) { display: block; max-width: 100%; min-width: 0; }
 audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
-img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider-svg {
+:host(marimo-image-comparison) img-comparison-slider {
+  display: block !important; width: 100% !important; max-width: 100%;
+}
+:host(marimo-image-comparison) > div,
+:host(marimo-image-comparison) img-comparison-slider {
+  min-height: var(--lh-img-compare-height, 0px);
+}
+:host(marimo-image-comparison) img-comparison-slider > img {
+  display: block; width: 100%; max-width: 100%; height: auto !important; object-fit: contain;
+}
+.gd-canvas, .circular-slider-svg {
   box-sizing: border-box; max-width: 100%; height: auto !important;
 }
 .latex-tangle, .formula-animation {
-  container-type: inline-size; color-scheme: inherit !important; font-family: var(--lh-body) !important;
+  min-width: min(100%, 260px); max-width: 100%; box-sizing: border-box;
+  color-scheme: inherit !important; font-family: var(--lh-body) !important;
   --lt-stage: var(--lh-muted) !important; --lt-surface: var(--lh-bg) !important;
   --lt-line: var(--lh-border) !important; --lt-ink: var(--lh-fg) !important; --lt-muted: var(--lh-muted-fg) !important;
   --fa-stage: var(--lh-muted) !important; --fa-surface: var(--lh-bg) !important;
@@ -244,9 +277,9 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
   --fa-box-bg: var(--lh-bg) !important; --fa-box-ink: var(--lh-fg) !important;
   --fa-btn-bg: var(--lh-bg) !important; --fa-btn-hover: var(--lh-border) !important;
 }
-.latex-tangle__stage { grid-template-columns: minmax(0, 1fr); padding-inline: clamp(6px, 3cqi, 18px) !important; }
-.latex-tangle__formula { font-size: clamp(.875rem, 4cqi, 1.42rem) !important; }
-.formula-animation__formula { font-size: clamp(1rem, 4.5cqi, 1.9rem) !important; }
+.latex-tangle__stage { grid-template-columns: minmax(0, 1fr); padding-inline: clamp(8px, 1.5vw, 18px) !important; }
+.latex-tangle__formula { font-size: clamp(.95rem, 1.7vw, 1.38rem) !important; }
+.formula-animation__formula { font-size: clamp(1.05rem, 2.2vw, 1.8rem) !important; }
 .formula-animation__controls { flex-wrap: wrap; }
 .circular-slider-wrapper { --cs-track: var(--lh-border) !important; --cs-text: var(--lh-fg) !important; --cs-handle: var(--lh-bg) !important; }
 .circular-slider-wrapper :is(.circular-slider-title,.circular-slider-label) { white-space: normal; overflow-wrap: anywhere; }
@@ -275,18 +308,57 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
  let plots;
  let layoutState = {expanded:false, availableHeight:0};
  const compactPlots = new WeakMap();
+ const lastPlotWidth = new WeakMap();
+ const relayoutingPlots = new WeakSet();
+ const boundPlots = new WeakSet();
+ const expectedSizes = new WeakMap();
  const pendingPlots = new Map();
+ const sizeChanged = (plot, {width, height}) => plot.layout.autosize !== false ||
+   Math.abs((plot.layout.height || 0) - height) >= 2 || Math.abs((plot.layout.width || 0) - width) >= 2 ||
+   Math.abs((plot._fullLayout.height || 0) - height) >= 2 || Math.abs((plot._fullLayout.width || 0) - width) >= 2;
+ const checkPlot = (target, plot) => {
+   if (!plot?._fullLayout || relayoutingPlots.has(plot) || pendingPlots.has(target)) return;
+   const expected = expectedSizes.get(plot);
+   if (expected ? sizeChanged(plot, expected) : plot._fullLayout.meta?.lhAutoHeight) {
+     queuePlot(target, target.getBoundingClientRect().width);
+   }
+ };
+ const bindPlot = target => {
+   const plot = target.shadowRoot?.querySelector('.js-plotly-plot');
+   if (plot?._fullLayout && !boundPlots.has(plot)) {
+     const afterPlot = () => checkPlot(target, plot);
+     plot.on?.('plotly_afterplot', afterPlot);
+     plot.addEventListener?.('plotly_afterplot', afterPlot);
+     boundPlots.add(plot);
+   }
+   return plot;
+ };
  const fitPlots = () => {
    const {expanded, availableHeight} = layoutState;
    const expandedBudget = expanded && availableHeight > 450
-     ? Math.round(Math.max(380, Math.min(680, availableHeight * 0.62))) : 0;
-   for (const [target, width] of pendingPlots) {
-     if (!target.isConnected || !width) continue;
-     const plot = target.shadowRoot?.querySelector('.js-plotly-plot');
+     ? Math.round(Math.max(420, Math.min(680, availableHeight * 0.64))) : 0;
+   for (const [target, measuredWidth] of pendingPlots) {
+     if (!target.isConnected) continue;
+     const plot = bindPlot(target);
      const layout = plot?._fullLayout;
-     if (!layout?.autosize) continue;
+     if (!layout) continue;
+     const optedOut = layout.meta?.lhAutoHeight === false;
+     if (optedOut && target.classList.contains('lh-managed')) {
+       target.classList.remove('lh-managed', 'lh-single-plot');
+       target.style.removeProperty('--lh-plot-height');
+     }
+     const managed = !optedOut && (!!layout.meta?.lhAutoHeight || target.classList.contains('lh-managed'));
+     if (!managed && !layout.autosize) continue;
+     const single = managed && !expanded &&
+       !target.closest(':is([style*="flex-flow: wrap"], [style*="flex-direction: row"], [style*="flex-direction:row"]):has(> :nth-child(2))');
+     let width = measuredWidth;
+     if (target.classList.contains('lh-single-plot') !== single) {
+       target.classList.toggle('lh-single-plot', single);
+       width = target.getBoundingClientRect().width;
+     }
+     if (!width) continue;
      // Make room for adjacent panels without overriding authored legend or axis positions.
-     const original = compactPlots.get(plot.layout);
+     const original = compactPlots.get(plot);
      let changes;
      if (width <= 480 && !original && layout.xaxis2?.domain[0] >= layout.xaxis?.domain[1]) {
        const {legend, yaxis2} = plot.layout;
@@ -300,28 +372,30 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
          restore['yaxis2.side'] = null;
          (changes ??= {})['yaxis2.side'] = 'right';
        }
-       if (changes) compactPlots.set(plot.layout, restore);
+       if (changes) compactPlots.set(plot, restore);
      } else if (width > 480 && original) {
-       compactPlots.delete(plot.layout);
+       compactPlots.delete(plot);
        changes = original;
      }
-     const auto = layout.meta?.lhAutoHeight;
-     target.classList.toggle('lh-single-plot', !!auto && !expanded &&
-       !target.closest(':is([style*="flex-flow: wrap"], [style*="flex-direction: row"], [style*="flex-direction:row"]):has(> :nth-child(2))'));
-     if (auto) {
-       const base = Number(layout.meta?.lhBaseHeight) || 360;
-       const minInline = Math.min(320, base);
-       const inlineTarget = Math.max(minInline, Math.min(Math.max(480, base), Math.round(width * 0.56)));
+     if (managed) {
+       const base = Number(layout.meta?.lhBaseHeight) || Number(layout.height) || 360;
+       const inlineTarget = width < 440
+         ? Math.max(260, Math.min(base, Math.round(width * 0.85)))
+         : Math.max(base, Math.min(440, Math.round(width * (width < 760 ? 0.52 : 0.42))));
        const height = expandedBudget
-         ? Math.max(inlineTarget, Math.min(expandedBudget, Math.round(Math.max(360, width * 0.66))))
+         ? Math.max(inlineTarget, Math.min(expandedBudget, Math.round(Math.max(400, width * 0.65))))
          : inlineTarget;
-       if (Math.abs((layout.height || 0) - height) >= 3) (changes ??= {}).height = height;
-       // Plotly clears explicit height on an autosize-only update. Supply the measured width instead.
-       if (Math.abs(layout.width - width) >= 2) (changes ??= {}).width = Math.round(width);
+       target.classList.add('lh-managed');
+       target.style.setProperty('--lh-plot-height', height + 'px');
+       const expected = {width:Math.round(width), height};
+       expectedSizes.set(plot, expected);
+       if (changes || sizeChanged(plot, expected)) changes = {...changes, autosize:false, ...expected};
+     } else if (changes || Math.abs(layout.width - width) >= 2) {
+       changes = {autosize:true, ...changes};
      }
-     // A sibling or scrollbar can change the available space without a window resize.
-     if ((changes || Math.abs(layout.width - width) >= 2) && window.Plotly?.relayout) {
-       Promise.resolve(window.Plotly.relayout(plot, {autosize:true, ...changes})).catch(report);
+     if (changes && window.Plotly?.relayout) {
+       relayoutingPlots.add(plot);
+       Promise.resolve(window.Plotly.relayout(plot, changes)).catch(report).finally(() => relayoutingPlots.delete(plot));
      }
    }
    pendingPlots.clear();
@@ -341,9 +415,51 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
    shadow.adoptedStyleSheets.push(widgetSheet);
    if (widget.localName === 'marimo-plotly') {
      plots ??= new ResizeObserver(entries => {
-       for (const {target, contentRect} of entries) queuePlot(target, contentRect.width);
+       for (const {target, contentRect} of entries) {
+         if (Math.abs(contentRect.width - (lastPlotWidth.get(target) ?? -1)) < 2) continue;
+         lastPlotWidth.set(target, contentRect.width);
+         queuePlot(target, contentRect.width);
+       }
      });
      plots.observe(widget);
+     bindPlot(widget);
+     new MutationObserver(records => {
+       const plot = bindPlot(widget);
+       if (!plot || relayoutingPlots.has(plot) || pendingPlots.has(widget)) return;
+       checkPlot(widget, plot);
+       if (pendingPlots.has(widget)) return;
+       const figure = '.js-plotly-plot, .main-svg';
+       for (const record of records) {
+         if (record.type === 'attributes') continue;
+         for (const node of record.addedNodes) {
+           if (node.matches?.(figure) || node.querySelector?.(figure)) {
+             queuePlot(widget, widget.getBoundingClientRect().width);
+             return;
+           }
+         }
+       }
+     }).observe(shadow, {childList:true, subtree:true, attributes:true, attributeFilter:['style','height','width']});
+   }
+   if (widget.localName === 'marimo-image-comparison') {
+     let lastWidth;
+     const reserve = height => {
+       widget.style.minHeight = Math.round(height) + 'px';
+       widget.style.setProperty('--lh-img-compare-height', widget.style.minHeight);
+     };
+     new ResizeObserver(([{contentRect:{width, height}}]) => {
+       if (lastWidth !== undefined && Math.abs(width - lastWidth) >= 2) {
+         lastWidth = width;
+         widget.style.minHeight = '';
+         widget.style.removeProperty('--lh-img-compare-height');
+         requestAnimationFrame(() => {
+           const current = widget.getBoundingClientRect();
+           if (current.height >= 64 && Math.abs(current.width - lastWidth) < 2) reserve(current.height);
+         });
+       } else if (height >= 64) {
+         lastWidth ??= width;
+         reserve(height);
+       }
+     }).observe(widget);
    }
    if (widget.localName === 'marimo-vega' || widget.localName === 'marimo-button') {
      const style = document.createElement('style');
@@ -575,6 +691,7 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
      addEventListener('pointermove', e => { if (pointers.size && e.buttons === 0) clearPointers(); }, true);
      addEventListener('blur', clearPointers);
    }
+   let restoringInline = false;
    const measure = (force = false) => {
      frame = 0;
      if (!app) return;
@@ -584,7 +701,7 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
        parent.postMessage({type:'lh-marimo-painted'}, '*');
        if (!inline) resize.disconnect();
      }
-     if (!inline) return;
+     if (!inline || layoutState.expanded || restoringInline) return;
      const height = Math.ceil(Math.max(app.scrollHeight, app.getBoundingClientRect().height));
      if ((!painted && height < 60) || height === last || (!force && Math.abs(height - last) < 8)) {
        if (height !== candidate) cancelShrink();
@@ -635,11 +752,12 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
    inspect(document.body);
    if (!embedded) return;
    addEventListener('keydown', event => {
-     if (event.key !== 'Escape' || event.defaultPrevented) return;
+     if (event.key !== 'Escape') return;
+     if (!layoutState.expanded && event.defaultPrevented) return;
      const popup = 'dialog[open], [role="dialog"], [role="listbox"], select, [aria-expanded="true"], input[list], input[aria-haspopup], [contenteditable][aria-haspopup]';
      if (event.composedPath().some(node => node.matches?.(popup))) return;
      parent.postMessage({type:'lh-marimo-escape'}, '*');
-   });
+   }, true);
    let relayouting = false, timers = [];
    const remeasure = () => {
      if (relayouting || (!inline && painted)) return;
@@ -659,24 +777,29 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
    addEventListener('message', e => {
      if (!fromParent(e) || relayouting) return;
      const data = e.data;
-     if (data?.type === 'lh-marimo-layout') {
-       const collapsing = layoutState.expanded && !data.expanded;
+     if (data?.type !== 'lh-marimo-layout' && data?.type !== 'lh-marimo-relayout') return;
+     const collapsing = data.type === 'lh-marimo-layout' && layoutState.expanded && !data.expanded;
+     if (data.type === 'lh-marimo-layout') {
        layoutState = {expanded:!!data.expanded, availableHeight:Number(data.availableHeight) || 0};
-       for (const target of document.querySelectorAll('marimo-plotly')) {
-         if (styled.has(target.shadowRoot)) queuePlot(target, target.getBoundingClientRect().width);
-       }
-       if (collapsing) {
-         last = 0;
-         requestAnimationFrame(remeasure);
-       }
-       return;
+       if (layoutState.expanded) cancelShrink();
      }
-     if (data?.type !== 'lh-marimo-relayout') return;
-     // Plotly's responsive handler listens on window even inside its shadow root.
-     relayouting = true;
-     try { window.dispatchEvent(new Event('resize')); }
-     finally { relayouting = false; }
-     remeasure();
+     for (const target of document.querySelectorAll('marimo-plotly')) {
+       queuePlot(target, target.getBoundingClientRect().width);
+     }
+     if (document.querySelector('marimo-vega')) {
+       relayouting = true;
+       try { window.dispatchEvent(new Event('resize')); }
+       finally { relayouting = false; }
+     }
+     if (collapsing) {
+       restoringInline = true;
+       // The queued plot pass restores the inline reservation before we read the app height.
+       requestAnimationFrame(() => requestAnimationFrame(() => {
+         restoringInline = false;
+         if (frame) cancelAnimationFrame(frame);
+         measure(true);
+       }));
+     } else if (data.type === 'lh-marimo-relayout') remeasure();
    });
    if (app) resize.observe(app);
    schedule();

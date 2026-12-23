@@ -34,10 +34,11 @@ const helpers = {
             fill(layout.hoverlabel, bgcolor=p["deck"], bordercolor=p["outline"])
             fill(layout.hoverlabel.font, color=p["fg"])
             fill(layout, autosize=True, height=height)
-            meta = dict(layout.meta) if isinstance(layout.meta, dict) else {}
-            meta.setdefault("lhAutoHeight", True)
-            meta.setdefault("lhBaseHeight", height)
-            layout.meta = meta
+            if layout.meta is None or isinstance(layout.meta, dict):
+                meta = dict(layout.meta or {})
+                meta.setdefault("lhAutoHeight", True)
+                meta.setdefault("lhBaseHeight", layout.height or height)
+                layout.meta = meta
             fill(layout.margin, l=56, r=18, t=62 if layout.title.text else (38 if layout.annotations or layout.showlegend is not False else 12), b=48)
             for axis in (*fig.select_xaxes(), *fig.select_yaxes()):
                 fill(axis, automargin=True, fixedrange=not selectable, gridcolor=p["grid"], zerolinecolor=p["grid"])

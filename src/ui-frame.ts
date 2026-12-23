@@ -506,10 +506,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
       lastHeight = availableHeight;
       child.contentWindow?.postMessage({ type: "lh-marimo-layout", expanded, availableHeight }, origin);
     }
-    postLayout = () => {
-      sendLayout();
-      if (!expanded) child.contentWindow?.postMessage({ type: "lh-marimo-relayout" }, origin);
-    };
+    postLayout = sendLayout;
     syncTheme = () => {
       if (!ready || !child.contentWindow) return;
       const key = JSON.stringify(palette);

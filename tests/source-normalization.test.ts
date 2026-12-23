@@ -172,6 +172,24 @@ def _():
   runStandalone(code);
 });
 
+test("standalone Plotly respects authored height, auto-height opt-out and non-dict metadata", {
+  skip: process.env.LH_CHART_PYTHON ? false : "set LH_CHART_PYTHON to the plugin's Python interpreter",
+}, () => {
+  runStandalone(validAfterTwice(`@app.cell
+def _():
+    import plotly.graph_objects as go
+    _fig = go.Figure()
+    _fig.update_layout(height=460)
+    lh_plotly(_fig)
+    assert _fig.layout.autosize and _fig.layout.height == 460
+    assert _fig.layout.meta == dict(lhAutoHeight=True, lhBaseHeight=460)
+    for _meta in (dict(lhAutoHeight=False, lhBaseHeight=420), "source", ["a", "b"]):
+        _chart = go.Figure(layout=dict(meta=_meta))
+        lh_plotly(_chart)
+        assert _chart.layout.to_plotly_json()["meta"] == _meta
+    return`));
+});
+
 test("exported charts execute in standalone marimo with real Plotly, Matplotlib and Altair", {
   skip: process.env.LH_CHART_PYTHON ? false : "set LH_CHART_PYTHON to the Python interpreter with the plugin's public packages",
 }, () => {
@@ -179,7 +197,7 @@ test("exported charts execute in standalone marimo with real Plotly, Matplotlib 
     .replace("    assert _fig.layout.legend.orientation == \"h\" and _fig.layout.legend.y < 0", `    _legend = _fig.layout.legend
     assert (_legend.orientation, _legend.x, _legend.xanchor, _legend.y, _legend.yanchor) == ("h", 0, "left", 1.02, "bottom")
     assert _fig.layout.transition.duration == 0
-    assert _fig.layout.meta == {"lhAutoHeight": True, "lhBaseHeight": 360}
+    assert _fig.layout.meta == {"lhAutoHeight": True, "lhBaseHeight": 233}
     assert _fig.layout.margin.to_plotly_json() == dict(l=41, r=18, t=38, b=48)
     _plain = go.Figure(layout=dict(showlegend=False, meta=dict(source="raw")))
     lh_plotly(_plain, height=395)

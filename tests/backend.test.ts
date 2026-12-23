@@ -30,6 +30,74 @@ function temp(t: TestContext) {
 
 const draft = { title: "Loss & Learning", summary: "Tune a rate", code: SAMPLE_ML_NOTEBOOK, packages: [], sessionId: "chat" };
 
+test("virtual-file grace honors mixed media and module deadlines and bounds retired media", async () => {
+  const source = fs.readFileSync(new URL("../src/marimo-server.ts", import.meta.url), "utf8");
+  const patch = source.slice(source.indexOf("    _orig_vf_store ="), source.indexOf("except Exception as _vf_err:"));
+  const code = String.raw`
+import sys, threading, time
+from unittest.mock import patch
+
+if sys.argv[1] == 'installed':
+    from marimo._runtime.virtual_file.storage import InMemoryStorage as _LHVirtualStorage
+else:
+    class _LHVirtualStorage:
+        def __init__(self): self._storage = {}
+        def store(self, key, buffer): self._storage[key] = buffer
+        def remove(self, key): self._storage.pop(key, None)
+
+with patch.object(threading.Thread, 'start'):
+${patch}
+storage = _LHVirtualStorage()
+files = storage._storage
+now = 0
+def retire(key, data=b'content'):
+    storage.store(key, data)
+    storage.remove(key)
+
+# Stop at the next sleep so mixed deadlines can be exercised without wall-clock races.
+class Sleeping(Exception): pass
+def sleep_for(seconds=None): raise Sleeping(seconds)
+def next_wait():
+    try: _evict_files()
+    except Sleeping as wait: return wait.args[0]
+
+with patch.object(time, 'monotonic', lambda: now), patch.object(_vf_changed, 'wait', sleep_for):
+    retire('bundle.js')
+    retire('theme.css')
+    assert next_wait() == 15
+    now = 1
+    retire('old.png')
+    retire('old.wav')
+    retire('temp.bin')
+    assert next_wait() == 5
+    now = 5.99
+    next_wait()
+    assert set(files) == {'bundle.js', 'theme.css', 'old.png', 'old.wav'}
+    now = 6
+    assert next_wait() == 9
+    assert set(files) == {'bundle.js', 'theme.css'}
+    for i in range(33): retire(f'{i}.png')
+    assert set(files) == {'bundle.js', 'theme.css'} | {f'{i}.png' for i in range(1, 33)}
+    storage.shutdown([f'{i}.png' for i in range(1, 33)])
+    block = bytes(8 * 1024 * 1024)
+    retire('first.wav', block)
+    retire('second.wav', block)
+    assert 'first.wav' in files
+    retire('third.png', b'x')
+    assert set(files) == {'bundle.js', 'theme.css', 'second.wav', 'third.png'}
+    storage.store('third.png', b'new')
+    now = 11
+    assert next_wait() == 4
+    assert set(files) == {'bundle.js', 'theme.css', 'third.png'}
+    now = 15
+    assert next_wait() is None
+    assert files == {'third.png': b'new'}
+`;
+  const python = process.env.LH_CHART_PYTHON;
+  await promisify(execFile)(python || (process.platform === "win32" ? "python" : "python3"),
+    ["-I", "-c", code, python ? "installed" : "fixture"], { timeout: 10_000, windowsHide: true });
+});
+
 test("teacher prompt stays compact and routes concepts to specific widgets", () => {
   const routes = [
     /coefficients.*TangleLatex.*55 visible chars.*committed_values ghost curve/,
@@ -749,7 +817,7 @@ def _(
       disconnected = true; changed([]); changed([]);
       assert.deepEqual(messages, ["lh-marimo-ready", "lh-marimo-painted", "lh-marimo-settled", "lh-marimo-disconnected"]);
     });
-    await t.test("parent relayout nudges charts once and native resize replaces pending measurements", () => {
+    await t.test("parent relayout nudges Vega charts once without synthetic resize on Plotly-only pages", () => {
       const bridge = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].find(match => match[0].includes("lh-marimo-ready"))?.[1];
       assert.ok(bridge);
       const win = new EventTarget();
@@ -758,12 +826,16 @@ def _(
       const root = { classList: { toggle() {}, contains: () => true }, dataset: {}, style: { removeProperty() {} } };
       const app = { querySelectorAll: () => [], scrollHeight: 200, getBoundingClientRect: () => ({ height: 200 }) };
       const timers = new Map<number, { ms: number; fire: () => void }>();
-      let id = 0, nudges = 0;
+      let id = 0, nudges = 0, hasVega = false;
       win.addEventListener("resize", () => nudges++);
       runInNewContext(bridge, {
         window: win, parent, Event, addEventListener: win.addEventListener.bind(win),
         location: { search: "" }, URLSearchParams, HTMLElement: class {},
-        document: { documentElement: root, body: root, readyState: "complete", getElementById: () => app },
+        document: {
+          documentElement: root, body: root, readyState: "complete", getElementById: () => app,
+          querySelector: (sel: string) => (sel === "marimo-vega" && hasVega ? {} : null),
+          querySelectorAll: () => [],
+        },
         ResizeObserver: class { observe() {} }, MutationObserver: class { observe() {} },
         requestAnimationFrame: () => 1, cancelAnimationFrame() {},
         setTimeout: (fire: () => void, ms: number) => { timers.set(++id, { ms, fire }); return id; },
@@ -777,8 +849,11 @@ def _(
       relayout({});
       assert.equal(nudges, 0);
       relayout(parent);
-      assert.equal(nudges, 1);
+      assert.equal(nudges, 0, "Plotly-only pages must not receive synthetic window resize nudges");
       assert.equal(id, 3);
+      hasVega = true;
+      relayout(parent);
+      assert.equal(nudges, 1, "Vega pages receive one synthetic resize nudge");
       win.dispatchEvent(new Event("resize"));
       assert.equal(nudges, 2);
       assert.deepEqual([...timers.values()].map(timer => timer.ms), [0, 100, 280]);

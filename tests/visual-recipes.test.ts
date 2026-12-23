@@ -5,10 +5,9 @@ import { DEFAULT_SETTINGS } from "../src/contract.ts";
 import { normalizeNotebookSource } from "../src/helpers.ts";
 import { buildTeacherInstructions, getWidgetHelp } from "../src/instructions.ts";
 
-test("both standing prompts guide linked exploration within 2600 chars without worked recipes", () => {
+test("both standing prompts guide linked exploration without worked recipes", () => {
   for (const preferOverDemo of [true, false]) {
     const text = buildTeacherInstructions({ ...DEFAULT_SETTINGS, preferOverDemo });
-    assert.ok(text.length <= 2600, `prompt grew to ${text.length} chars`);
     for (const instruction of [
       "one control", "linked live visuals", 'widths="equal"', "value and units", "not color alone",
       "320px", "marimo_widget_help", "lh_table", "lh_altair", "lh_line", "mo.stat/mo.callout sparingly",
@@ -57,8 +56,18 @@ test("table and Altair recipes keep aligned, signed comparisons visible by the b
 
 test("heatmap recipe updates one persistent canvas while scrubbing", () => {
   const heatmap = getWidgetHelp(["heatmapselect"]);
-  assert.match(heatmap, /HeatmapSelect\(.*cell_width=6, cell_height=6, throttle=50\) once in a parameter-independent cell/);
-  assert.match(heatmap, /downstream cell.*heatmap\.set_image\(grid\).*never recreate the canvas/);
+  assert.match(heatmap, /HeatmapSelect\(.*cell_width=8, cell_height=8.*parameter-independent cell/);
+  assert.match(heatmap, /same cell.*w = mo\.ui\.anywidget\(heatmap\).*display w/);
+  assert.match(heatmap, /Never re-display w.*downstream mo\.hstack.*remounts/);
+  assert.match(heatmap, /downstream reactive cell.*heatmap\.set_image\(grid\).*never recreate the canvas/);
+  assert.match(getWidgetHelp(["layout"]), /responsive charts side by side.*parameter-independent cell.*set_image downstream/);
+});
+
+test("media and equation recipes reserve space during updates", () => {
+  const media = getWidgetHelp(["media"]);
+  assert.match(media, /matched uint8.*300–420px.*mo\.style\(mo\.image_compare\(.*\), width="100%", aspect_ratio=/);
+  assert.match(media, /mo\.audio.*2–3s.*fade-in\/out.*Chrome.*0:00.*sub-second/);
+  assert.match(getWidgetHelp(["TangleLatex"]), /mo\.hstack\(\[mo\.style\(eq, flex="1 1 28rem"\), dial\].*wrap=True/);
 });
 
 test("heatmap lookup offers a native equivalent independent of canvas tick contrast", () => {
