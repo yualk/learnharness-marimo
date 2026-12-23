@@ -95,3 +95,62 @@ assert not _lh_apps(_lh_ast.parse(raw)) and normalize_source(raw)[0] == raw
     proc = spawnSync("python", args.slice(1), { encoding: "utf8", windowsHide: true });
   assert.equal(proc.status, 0, proc.stderr);
 });
+
+test("portable chart helpers keep author-defined helpers and add only the dependencies they need", () => {
+  const custom = '@app.cell\ndef _():\n    def lh_palette():\n        return {"custom": True}\n    return (lh_palette,)';
+  const code = validAfterTwice(custom+'\n\n@app.cell\ndef _():\n    _a = lh_line("baseline", True)\n    _b = lh_palette()\n    return');
+  assert.equal(code.match(/def lh_palette\(/g)?.length,1);
+  assert.equal(code.match(/def _lh_colors\(/g)?.length,1);
+  assert.doesNotMatch(code,/def lh_(plotly|mpl|altair)\(/);
+  assert.doesNotMatch(validAfterTwice('@app.cell\ndef _():\n    _f = lh_graph_from\n    return'),/def (?:lh_dark|_lh_colors)\(/);
+});
+
+test("all essential chart colors contrast against both actual surfaces in both themes", () => {
+  // Exercise the generated Python rather than an independently duplicated palette table.
+  const source = NORMALIZER_PY + '\n' + String.raw`
+import textwrap
+code = normalize_source('@app.cell\ndef _():\n    _x = lh_palette()\n    return')[0]
+cell = next(n for n in _lh_ast.parse(code).body if _lh_cell(n) and any(getattr(c,'name',None)=='lh_palette' for c in n.body))
+namespace = {}
+for fn in cell.body:
+    if getattr(fn, 'name', None) in ('_lh_colors','lh_palette'):
+        exec(textwrap.dedent(_lh_ast.get_source_segment(code,fn)),namespace)
+def luminance(rgb):
+    c=[int(rgb[i:i+2],16)/255 for i in (1,3,5)]
+    return sum((x/12.92 if x <= .04045 else ((x+.055)/1.055)**2.4)*w for x,w in zip(c,(.2126,.7152,.0722)))
+for dark in (True,False):
+    namespace['lh_dark']=lambda:dark
+    p=namespace['lh_palette']()
+    assert p['blue']==p['active']==p['text_blue'] and p['amber']==p['reference']==p['text_amber']
+    for bg in ('stage','deck'):
+        for key in ('fg','axis','outline','active','reference','green','purple','coral'):
+            a,b=sorted((luminance(p[key]),luminance(p[bg])))
+            assert (b+.05)/(a+.05) >= 4.5, (key,bg,p)
+`;
+  const py = process.platform === "win32" ? "py" : "python3";
+  let proc = spawnSync(py, [...(py === "py"?["-3"]:[]),"-I","-S","-"], {input:source,encoding:"utf8"});
+  if (py === "py" && (proc.error as NodeJS.ErrnoException)?.code === "ENOENT")
+    proc=spawnSync("python",["-I","-S","-"],{input:source,encoding:"utf8"});
+  assert.equal(proc.status,0,proc.stderr);
+});
+
+test("exported charts execute in standalone marimo with real Plotly, Matplotlib and Altair", {
+  skip: process.env.LH_CHART_PYTHON ? false : "set LH_CHART_PYTHON to the Python interpreter with the plugin's public packages",
+}, async () => {
+  const { readFileSync, writeFileSync, mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const fixture = readFileSync(new URL("./fixtures/visual-charts/semantics.py",import.meta.url),"utf8");
+  const dir = mkdtempSync(join(tmpdir(),"marimo-chart-semantics-"));
+  try {
+    for (const dark of [true,false]) {
+      const code=validAfterTwice(dark?fixture:fixture.replace("return True  # replaced","return False  # replaced"));
+      const file=join(dir,dark?"dark.py":"light.py");
+      writeFileSync(file,code);
+      const r = spawnSync(process.env.LH_CHART_PYTHON!, ["-I",file], {
+        encoding:"utf8",timeout:90_000,windowsHide:true,env:{...process.env,MPLBACKEND:"Agg",MPLCONFIGDIR:dir},
+      });
+      assert.equal(r.status,0,r.stderr||r.error?.message);
+    }
+  } finally { rmSync(dir,{recursive:true,force:true}); }
+});

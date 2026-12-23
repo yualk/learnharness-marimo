@@ -1,0 +1,69 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import test from "node:test";
+import { DEFAULT_SETTINGS } from "../src/contract.ts";
+import { normalizeNotebookSource } from "../src/helpers.ts";
+import { buildTeacherInstructions, getWidgetHelp } from "../src/instructions.ts";
+
+test("route to visual guidance without embedding worked recipes or increasing either standing prompt", () => {
+  for (const [preferOverDemo, previous] of [[true, 2693], [false, 2627]] as const) {
+    const text = buildTeacherInstructions({ ...DEFAULT_SETTINGS, preferOverDemo });
+    assert.ok(text.length <= previous, `prompt grew to ${text.length} chars`);
+    for (const instruction of ["one control", "value and units", "not color alone", "320px", "marimo_widget_help"]) {
+      assert.ok(text.includes(instruction), instruction);
+    }
+    assert.doesNotMatch(text, /What happens to kinetic energy|TangleFunction|ui\.openSurface/);
+  }
+});
+
+test("on-demand visual recipes stay distinct, retrievable by aliases, and color independent", () => {
+  const ref = getWidgetHelp(["reference"]);
+  assert.equal(getWidgetHelp(["ghost","causal","reference"]), ref);
+  for (const cue of ["same seed", "initial conditions", "signed Δ", "solid", "dashed", "collide"]) assert.ok(ref.includes(cue), cue);
+  const layout = getWidgetHelp(["control-deck"]);
+  for (const cue of ["320px", "wrap=True", "mo.accordion", "Reuse controls"]) assert.ok(layout.includes(cue), cue);
+  assert.match(getWidgetHelp(["hint"]), /Skip prediction and explore.*Hint.*never send the prediction automatically/);
+  const alt = getWidgetHelp(["mo.ui.altair_chart"]);
+  assert.match(alt,/mo\.ui\.altair_chart\(lh_altair\(alt\.Chart\(/);
+  assert.match(alt,/shape="group:N",color="group:N"/);
+  for (const h of [ref, layout, alt]) assert.doesNotMatch(h,/Import the class from wigglystuff|Available widgets:/);
+});
+
+test("heatmap lookup offers a native equivalent independent of canvas tick contrast", () => {
+  const h = getWidgetHelp(["HeatmapSelect"]);
+  for (const cue of ["axis ranges", "color scale", "native labeled row/column", "x, y and value with units", "without hover or color"]) assert.ok(h.includes(cue), cue);
+});
+
+test("offline fallback is a standalone notebook, not a CDN recovery instruction", () => {
+  const recipe = getWidgetHelp(["native-equation"]);
+  assert.equal(recipe, getWidgetHelp(["offline"]));
+  const cells = recipe.slice(recipe.indexOf("@app.cell"));
+  const { code } = normalizeNotebookSource(cells);
+  assert.equal(normalizeNotebookSource(code).code, code);
+  assert.doesNotMatch(code, /https?:|wigglystuff|lh_|TangleLatex/);
+  assert.match(code, /mo\.ui\.slider\(1, 4.*label="Speed \(m\/s\)".*show_value=True/);
+  assert.match(getWidgetHelp(["TangleLatex"]), /CDN.*offline recipe/);
+  // Execute the exact authored cell bodies with a local readout recorder, not copied math.
+  // This checks both visible values, units and signed delta, not notebook frontend behavior.
+  const harness = `import ast,sys
+import types
+src=sys.stdin.buffer.read()
+tree=ast.parse(src)
+cells=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="_"]
+assert len(cells)==3
+out=[]
+mo=types.SimpleNamespace(md=lambda s:out.append(s),vstack=lambda _:None,ui=types.SimpleNamespace(slider=lambda start,stop,**k:types.SimpleNamespace(value=k["value"])))
+env={"mo":mo}
+for name,node in zip(["control","respond"],cells[1:]):
+    node.name=name; node.decorator_list=[]
+    exec(compile(ast.Module(body=[node],type_ignores=[]),"<recipe>","exec"),env)
+speed,=env["control"](mo)
+for v,expected in [(speed.value,"Current: 1 J; reference at 1 m/s: 1 J; change: +0 J."),(2,"Current: 4 J; reference at 1 m/s: 1 J; change: +3 J.")]:
+    speed.value=v; env["respond"](mo,speed); assert out[-1]==expected,out[-1]
+`;
+  const args = ["-I", "-S", "-c", harness];
+  const opts = { input: code, encoding: "utf8" as const, windowsHide: true, timeout: 5000 };
+  let res = process.platform === "win32" ? spawnSync("py", ["-3",...args], opts) : spawnSync("python3", args, opts);
+  if ((res.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") res = spawnSync("python", args, opts);
+  assert.equal(res.status, 0, res.error?.message ?? res.stderr);
+});

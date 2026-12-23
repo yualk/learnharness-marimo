@@ -3,52 +3,68 @@ const helpers = {
         import marimo as _mo
         return (_mo.query_params().get("theme") or _mo.app_meta().theme) == "dark"`,
   lh_palette: `    def lh_palette():
-        if lh_dark():
-            return dict(blue="#38bdf8", amber="#f59e0b", green="#34d399", coral="#fb7185",
-                        purple="#a78bfa", fg="#e8eaed", grid="rgba(255,255,255,0.08)",
-                        heatmap=[[0, "#1a1f28"], [0.35, "#0e4f6e"], [0.7, "#0284c7"], [1, "#38bdf8"]],
-                        text_blue="#38bdf8", text_amber="#f59e0b", text_green="#34d399")
-        return dict(blue="#0284c7", amber="#d97706", green="#059669", coral="#e11d48",
-                    purple="#6d28d9", fg="#18181b", grid="rgba(15,23,42,0.08)", heatmap="Blues",
-                    text_blue="#0369a1", text_amber="#92400e", text_green="#047857")`,
+        return _lh_colors(lh_dark())`,
+  lh_line: `    def lh_line(label, reference=False, *, engine="plotly"):
+        p = _lh_colors(lh_dark())
+        color = p["reference" if reference else "active"]
+        if engine == "mpl":
+            return dict(label=label, color=color, linestyle="--" if reference else "-")
+        if engine == "altair":
+            return dict(description=label, color=color, strokeDash=[6, 4] if reference else [1, 0])
+        if engine == "plotly":
+            return dict(name=label, line=dict(color=color, dash="dash" if reference else "solid"))
+        raise ValueError("engine must be plotly, mpl or altair")`,
   lh_plotly: `    def lh_plotly(fig, height=360, selectable=False):
-        import marimo as _mo_plot
-        dark = lh_dark()
-        fg = "#e8eaed" if dark else "#18181b"
-        fig.update_layout(
-            template="plotly_dark" if dark else "plotly_white",
-            paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-            font=dict(family="PT Sans, Inter, system-ui, sans-serif", size=12, color=fg),
-            margin=dict(l=10, r=10, t=38 if (fig.layout.title.text or fig.layout.annotations) else 12, b=10),
-            hoverlabel=dict(bgcolor="#18181b" if dark else "#ffffff", font_color=fg),
-            autosize=True, width=None, height=height,
-            dragmode="select" if selectable else False,
-        )
-        axes = dict(automargin=True)
-        config = {"displayModeBar": False, "responsive": True}
-        if not selectable:
-            axes["fixedrange"] = True
-            config.update(scrollZoom=False, doubleClick=False)
-        fig.update_xaxes(**axes)
-        fig.update_yaxes(**axes)
-        return _mo_plot.ui.plotly(fig, config=config)`,
+        import marimo as mo
+        import plotly.io as pio
+        layout = fig.layout
+        def fill(obj, **defaults):
+            obj.update({k:v for k,v in defaults.items() if getattr(obj,k) is None})
+        if layout.template == pio.templates["plotly"]:
+            dark = lh_dark()
+            p = _lh_colors(dark)
+            layout.template = "plotly_dark" if dark else "plotly_white"
+            fill(layout, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", colorway=p["series"])
+            fill(layout.font, family="system-ui, sans-serif", size=13, color=p["fg"])
+            fill(layout.hoverlabel, bgcolor=p["stage"])
+            fill(layout.hoverlabel.font, color=p["fg"])
+            fill(layout, autosize=True, height=height)
+            fill(layout.margin, l=10, r=10, t=38 if layout.title.text or layout.annotations else 12, b=10)
+            for axis in (*fig.select_xaxes(), *fig.select_yaxes()):
+                fill(axis, automargin=True, fixedrange=not selectable)
+        layout.dragmode = "select" if selectable else False
+        return mo.ui.plotly(fig, config=dict(displayModeBar=False, responsive=True, scrollZoom=False,
+                                doubleClick="reset+autosize" if selectable else False))`,
   lh_mpl: `    def lh_mpl(figsize=(5.5, 3.6)):
         from matplotlib.figure import Figure
         from matplotlib.backends.backend_agg import FigureCanvasAgg
         fig = Figure(figsize=figsize, dpi=135, layout="constrained")
         FigureCanvasAgg(fig)
         ax = fig.subplots()
-        fg = "#e8eaed" if lh_dark() else "#18181b"
+        p = _lh_colors(lh_dark())
         fig.patch.set_alpha(0)
         ax.patch.set_alpha(0)
-        ax.tick_params(colors=fg)
+        ax.set_prop_cycle(color=p["series"])
+        ax.tick_params(colors=p["axis"], labelsize=10)
         for label in (ax.xaxis.label, ax.yaxis.label, ax.title):
-            label.set_color(fg)
+            label.set_color(p["fg"])
         for side in ("top", "right"):
             ax.spines[side].set_visible(False)
         for side in ("bottom", "left"):
-            ax.spines[side].set_color(fg)
+            ax.spines[side].set_color(p["outline"])
         return fig, ax`,
+  lh_altair: `    def lh_altair(chart):
+        from altair import Undefined
+        p = _lh_colors(lh_dark())
+        defaults = dict(background="transparent", font="system-ui, sans-serif",
+            axis=dict(labelColor=p["axis"], titleColor=p["fg"], labelFontSize=13,
+                      tickColor=p["outline"], domainColor=p["outline"], gridColor=p["grid"]),
+            legend=dict(labelColor=p["axis"], titleColor=p["fg"], labelFontSize=13),
+            title=dict(color=p["fg"]), view=dict(stroke=None), mark=dict(color=p["active"]),
+            range=dict(category=p["series"]))
+        for k,v in (chart.config.to_dict() if chart.config is not Undefined else {}).items():
+            defaults[k] = {**defaults[k], **v} if isinstance(defaults.get(k),dict) and isinstance(v,dict) else v
+        return chart.configure(**defaults)`,
   lh_scatter_xy: `    def lh_scatter_xy(w):
         import numpy as np
         if not w.data:
@@ -61,6 +77,18 @@ const helpers = {
         graph.add_edges_from((e["source"], e["target"]) for e in w.links)
         return graph`,
 };
+
+// A cell-private closure shared by generated helpers, not a dependency on an author's lh_palette override.
+const colors = `    def _lh_colors(dark):
+        row = ("#141414 #222428 #E8EAED #B4BAC4 #929BA5 #56B4E9 #E69F00 #71D7B6 #C5A8F1 #FB7185" if dark else
+               "#FCFCFA #F1F2F3 #18181B #52525B #626A73 #03669A #9A4500 #006B58 #69479A #A83155")
+        stage, deck, fg, axis, outline, blue, amber, green, purple, coral = row.split()
+        grid = "rgba(255,255,255,0.08)" if dark else "rgba(15,23,42,0.08)"
+        heat = [[0,"#1a1f28"],[0.35,"#0e4f6e"],[0.7,"#0284c7"],[1,"#38bdf8"]] if dark else "Blues"
+        return dict(stage=stage, deck=deck, fg=fg, axis=axis, outline=outline, grid=grid, heatmap=heat,
+                    active=blue, reference=amber, series=[blue,amber,green,purple], scalar="cividis",
+                    blue=blue, amber=amber, green=green, purple=purple, coral=coral,
+                    text_blue=blue, text_amber=amber, text_green=green)`;
 
 // Embedded in the existing Python process. Only parse/symtable/tokenize; never execute the input.
 // Keep bytes outside insertions, including comments, annotations, Unicode and string quote choices.
@@ -229,7 +257,7 @@ def _lh_expand(code, notices):
                 prefix = "" if not last else (" " if last.string == "," else ", ")
                 edits.append((at, prefix + ("*, " if star else "") + addition))
         defined.update(s.get_name() for s in symbols.get_symbols() if s.is_assigned() or s.is_imported())
-        themed = bool((used - defined) & {"lh_palette", "lh_plotly", "lh_mpl"})
+        themed = bool((used - defined) & {"lh_palette", "lh_line", "lh_plotly", "lh_mpl", "lh_altair"})
         if themed:
             used.add("lh_dark")
         inject = [n for n in _lh_defs if n in used - defined]
@@ -237,6 +265,8 @@ def _lh_expand(code, notices):
             args = "lh_dark" if themed and "lh_dark" in defined else ""
             exported = "(" + inject[0] + ",)" if len(inject) == 1 else ", ".join(inject)
             block = "\n\n\n@app.cell\ndef _(" + args + "):\n" + "\n\n".join(_lh_defs[n] for n in inject)
+            if themed:
+                block += "\n\n" + ${JSON.stringify(colors)}
             block += "\n\n    return " + exported + "\n"
             at = anchor if not apps else offsets[apps[0].end_lineno - 1] + len(lines[apps[0].end_lineno - 1])
             edits.append((at, block))

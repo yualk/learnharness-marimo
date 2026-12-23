@@ -332,9 +332,10 @@ async function mountedCard(lazy = false, visualizers: VisualizerRecord[] = [firs
     contentWindow = { postMessage: (data: { type: string; bg?: string }, origin: string) => messages.push({ ...data, origin }) };
     textContent = "";
     title = "";
-    offsetHeight = 20;
+    offsetHeight = 28;
     attributes = new Map<string, string>();
     value = "";
+    get valueAsNumber() { return this.value === "" ? NaN : Number(this.value); }
     focused = false;
     clicked = false;
     download = "";
@@ -604,14 +605,14 @@ test("auto height includes the grip, drag is coalesced, and reset restores the l
   const grip = card.nodes.find(node => node.className === "lh-marimo-grip")!;
   const value = () => grip.attributes.get("aria-valuetext");
   frame.send("lh-marimo-resize", 400);
-  assert.equal(value(), "420 pixels, automatic");
+  assert.equal(value(), "428 pixels, automatic");
   for (const clientY of [500, 600]) grip.dispatchEvent(Object.assign(new Event("pointermove"), { clientY }));
-  assert.equal(value(), "420 pixels, automatic");
+  assert.equal(value(), "428 pixels, automatic");
   card.paint();
   frame.send("lh-marimo-resize", 430);
   assert.equal(value(), "600 pixels, manual");
   grip.dispatchEvent(new Event("dblclick"));
-  assert.equal(value(), "450 pixels, automatic");
+  assert.equal(value(), "458 pixels, automatic");
 });
 
 test("double-click and Home both cancel a queued drag before restoring automatic height", async t => {
@@ -624,8 +625,66 @@ test("double-click and Home both cancel a queued drag before restoring automatic
     grip.dispatchEvent(Object.assign(new Event("pointermove"), { clientY: 700 }));
     grip.dispatchEvent(reset);
     card.paint();
-    assert.equal(grip.attributes.get("aria-valuetext"), "430 pixels, automatic");
+    assert.equal(grip.attributes.get("aria-valuetext"), "438 pixels, automatic");
   }
+});
+
+test("single-point height input, keyboard and drag share one bounded height, without replacing the notebook", async t => {
+  const card = await mountedCard();
+  t.after(() => card.activation.abort());
+  const field = card.nodes.find(node => node.className === "lh-marimo-number")!;
+  const handle = card.nodes.find(node => node.className === "lh-marimo-grip")!;
+  const frame = card.frames[0]!;
+  const edit = (value: string) => { field.value = value; field.dispatchEvent(new Event("change")); };
+  const value = () => handle.attributes.get("aria-valuetext");
+  edit("1505");
+  assert.equal(field.value, "1400");
+  frame.send("lh-marimo-resize", 800);
+  assert.equal(value(), "1400 pixels, manual");
+  edit("403.2");
+  assert.equal(value(), "403 pixels, manual");
+  edit("7");
+  assert.equal(value(), "240 pixels, manual");
+  handle.dispatchEvent(Object.assign(new Event("pointermove"), { clientY: 700 }));
+  handle.dispatchEvent(Object.assign(new Event("keydown"), { key: "ArrowDown" }));
+  card.paint();
+  assert.equal(field.value, "260");
+  handle.dispatchEvent(Object.assign(new Event("pointermove"), { clientY: 700 }));
+  handle.dispatchEvent(new Event("pointercancel"));
+  card.paint();
+  assert.equal(field.value, "260");
+  edit("");
+  assert.equal(value(), "828 pixels, automatic");
+  assert.equal(field.value, "");
+  card.activation.abort();
+  edit("500");
+  assert.equal(value(), "828 pixels, automatic");
+  assert.equal(card.frames.length, 1);
+});
+
+test("narrow-to-wide stage resize preserves the mounted frame, manual height and source focus target", async t => {
+  const card = await mountedCard();
+  t.after(() => card.activation.abort());
+  const frame = card.frames[0]!;
+  frame.send("lh-marimo-ready");
+  const field = card.nodes.find(node => node.className === "lh-marimo-number")!;
+  field.value = "400"; field.dispatchEvent(new Event("change"));
+  const source = card.nodes.find(node => node.title === "View Python Source")!;
+  source.dispatchEvent(new Event("click"));
+  for (const width of [320, 360, 480, 820, 900]) {
+    card.host.width = width;
+    card.resize();
+    assert.ok(card.timers.has(60) && card.timers.has(260));
+    assert.equal(card.frames.length, 1);
+    assert.equal(frame.removed, false);
+    assert.equal(field.value, "400");
+    assert.equal(source.attributes.get("aria-expanded"), "true");
+  }
+  card.nodes.find(node => node.className === "lh-marimo-drawer")!
+    .dispatchEvent(Object.assign(new Event("keydown"), { key: "Escape" }));
+  assert.equal(source.focused, true);
+  card.activation.abort();
+  assert.ok(!card.timers.has(60) && !card.timers.has(260));
 });
 
 test("disabling source closes the drawer and fences the pending read", async t => {

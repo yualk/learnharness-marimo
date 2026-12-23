@@ -153,7 +153,15 @@ function observeStage(stage: HTMLElement, child: HTMLIFrameElement, origin: stri
 }
 
 function addResizeGrip(root: HTMLElement, initial: number, signal: AbortSignal) {
-  const grip = element(root, "div", "grip");
+  const footer = element(root, "div", "size");
+  const grip = element(footer, "div", "grip");
+  const label = element(footer, "label", "height", "Height (px)");
+  const field = element(label, "input", "number");
+  field.type = "number";
+  field.min = "240";
+  field.max = "1400";
+  field.placeholder = "Auto";
+  field.title = "Set notebook height in pixels; clear for automatic height";
   grip.tabIndex = 0;
   grip.setAttribute("role", "separator");
   grip.setAttribute("aria-orientation", "horizontal");
@@ -169,6 +177,7 @@ function addResizeGrip(root: HTMLElement, initial: number, signal: AbortSignal) 
     height = Math.max(240, Math.min(user ? 1400 : 1200, Math.round(px)));
     const cssHeight = `${height}px`;
     if (root.style.height !== cssHeight) root.style.height = cssHeight;
+    if (user) field.value = String(height);
     grip.setAttribute("aria-valuenow", String(height));
     grip.setAttribute("aria-valuetext", `${height} pixels, ${manual ? "manual" : "automatic"}`);
   };
@@ -184,9 +193,16 @@ function addResizeGrip(root: HTMLElement, initial: number, signal: AbortSignal) 
   function resetHeight() {
     cancelDrag();
     manual = false;
+    field.value = "";
     resize(lastAuto);
   }
   signal.addEventListener("abort", cancelDrag, { once: true });
+  field.addEventListener("change", () => {
+    cancelDrag();
+    if (!field.value) resetHeight();
+    else if (Number.isFinite(field.valueAsNumber)) resize(field.valueAsNumber, true);
+  }, { signal });
+  grip.addEventListener("pointercancel", cancelDrag, { signal });
   grip.addEventListener("dblclick", resetHeight, { signal });
   grip.addEventListener("pointerdown", event => {
     if (!event.isPrimary || event.button !== 0) return;
@@ -205,11 +221,12 @@ function addResizeGrip(root: HTMLElement, initial: number, signal: AbortSignal) 
     if (event.key === "Home") { event.preventDefault(); resetHeight(); return; }
     if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
     event.preventDefault();
+    cancelDrag();
     resize(height + (event.key === "ArrowDown" ? 20 : -20), true);
   }, { signal });
   return {
     autoResize(px: number) {
-      lastAuto = Math.min(1200, px + grip.offsetHeight);
+      lastAuto = Math.min(1200, px + footer.offsetHeight);
       if (!manual) resize(lastAuto, false);
     },
   };
@@ -241,9 +258,6 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
   button(actions, "Dismiss", signal, () => { banner.hidden = true; });
   const stage = element(root, "div", "stage");
   const status = element(stage, "div", "status");
-  const skeleton = element(status, "div", "skeleton");
-  skeleton.setAttribute("aria-hidden", "true");
-  for (const part of ["headline", "line", "line", "plot"]) element(skeleton, "div", part);
   const progress = element(status, "span", "progress");
   progress.setAttribute("role", "status");
   const settingsButton = options.openSettings && button(status, "Open Settings", signal, options.openSettings);
@@ -288,7 +302,6 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     palette = next;
     applyTheme(stage);
     stage.style.color = palette.mutedFg;
-    skeleton.style.color = palette.muted;
   }
   updateTheme(palette);
   themes.subscribe(signal, render);

@@ -1,11 +1,8 @@
 .lh-marimo-card {
-  min-width: 0;
-  color: var(--foreground);
-  background: var(--background);
   font: 400 .875rem/1.5 var(--font-sans);
   text-align: start;
   white-space: normal;
-  container-type: inline-size;
+  container: marimo-card / inline-size;
 }
 .lh-marimo-settings {
   min-width: 0;
@@ -52,7 +49,7 @@
 .lh-marimo-dot { flex: none; width: .4rem; height: .4rem; border-radius: 50%; background: var(--muted-foreground); }
 .lh-marimo-dot[data-phase="ready"] { background: var(--foreground); box-shadow: 0 0 0 3px var(--muted); }
 .lh-marimo-dot[data-phase="error"] { background: var(--destructive); }
-.lh-marimo-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .875rem; font-weight: 500; }
+.lh-marimo-title { min-width: 0; overflow-wrap: anywhere; font-size: .875rem; font-weight: 500; }
 .lh-marimo-controls { margin-inline-start: auto; gap: .125rem; flex: none; }
 .lh-marimo-icon, .lh-marimo-button {
   font: inherit;
@@ -61,7 +58,6 @@
   border: 0;
   border-radius: .375rem;
   cursor: pointer;
-  transition: background-color .14s, color .14s;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -69,19 +65,20 @@
   font-size: .8125rem;
   font-weight: 500;
 }
-.lh-marimo-icon { color: var(--muted-foreground); height: 1.875rem; min-width: 1.875rem; padding: .375rem; }
+.lh-marimo-icon { min-height: 2rem; min-width: 2rem; padding: .375rem; }
 .lh-marimo-icon svg { width: 1rem; height: 1rem; }
 .lh-marimo-button { padding: .4rem .75rem; border: 1px solid var(--border); background: var(--card); color: var(--card-foreground); }
 :is(.lh-marimo-icon, .lh-marimo-button):is(:hover, [aria-expanded="true"]) {
   background: var(--accent); color: var(--accent-foreground);
 }
-:is(.lh-marimo-icon, .lh-marimo-button, .lh-marimo-grip):focus-visible {
+:is(.lh-marimo-icon, .lh-marimo-button, .lh-marimo-grip, .lh-marimo-number, .lh-marimo-source, .lh-marimo-caption):focus-visible {
   outline: 2px solid var(--foreground); outline-offset: -2px;
 }
 :is(.lh-marimo-icon, .lh-marimo-button):disabled { opacity: .55; cursor: wait; }
 .lh-marimo-drawer { display: flex; flex-direction: column; min-height: 0; max-height: 40%; }
 .lh-marimo-source-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: .375rem;
   padding: .375rem .625rem .375rem .875rem;
@@ -106,7 +103,7 @@
 .lh-marimo-stage, .lh-marimo-info { flex: 1; min-width: 0; }
 .lh-marimo-frame { flex: none; }
 .lh-marimo-frame[data-inactive="true"] { height: auto !important; }
-.lh-marimo-frame[data-inactive="true"] :is(.lh-marimo-skeleton, .lh-marimo-grip) { display: none; }
+.lh-marimo-frame[data-inactive="true"] .lh-marimo-size { display: none; }
 .lh-marimo-frame[data-inactive="true"] .lh-marimo-status { position: static; padding: .875rem; }
 .lh-marimo-status > .lh-marimo-button, .lh-marimo-card > .lh-marimo-button { align-self: start; }
 .lh-marimo-card > .lh-marimo-button { margin: 0 .875rem .875rem; }
@@ -126,40 +123,22 @@
   justify-content: start;
   text-align: start;
   padding: clamp(1rem, 4cqi, 2rem);
-  overflow: hidden;
-  color: inherit;
+  background: var(--card); color: var(--card-foreground);
+  overflow: auto;
 }
-.lh-marimo-skeleton {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  gap: .625rem;
-  max-height: 22rem;
-  animation: lh-marimo-breathe 1.35s ease-in-out infinite alternate;
-}
-.lh-marimo-skeleton > div { background: currentColor; border-radius: .25rem; }
-.lh-marimo-headline { height: 1.25rem; width: 43%; margin-bottom: .5rem; }
-.lh-marimo-line { width: 86%; height: .625rem; }
-.lh-marimo-line + .lh-marimo-line { width: 68%; }
-.lh-marimo-skeleton .lh-marimo-plot { flex: 1; margin-top: .75rem; border-radius: .5rem; }
-@keyframes lh-marimo-breathe { from { opacity: .55; } to { opacity: 1; } }
-.lh-marimo-notice, .lh-marimo-status, .lh-marimo-muted { color: var(--muted-foreground); font-size: .8125rem; overflow-wrap: anywhere; }
+.lh-marimo-notice, .lh-marimo-status, .lh-marimo-muted { font-size: .8125rem; overflow-wrap: anywhere; }
 .lh-marimo-notice { padding: .875rem; }
-.lh-marimo-shimmer { width: 7rem; height: 3px; overflow: hidden; background: var(--muted); border-radius: 1rem; }
-.lh-marimo-notice .lh-marimo-shimmer { margin-top: .625rem; }
-.lh-marimo-shimmer::after {
-  content: "";
-  display: block;
-  width: 45%;
-  height: 100%;
-  background: var(--muted-foreground);
-  border-radius: inherit;
-  animation: lh-marimo-sweep 1.65s ease-in-out infinite alternate;
+.lh-marimo-shimmer { width: 4rem; height: 3px; margin-top: .625rem; background: var(--muted-foreground); }
+.lh-marimo-size, .lh-marimo-height { display: flex; align-items: center; gap: .375rem; }
+.lh-marimo-size { flex: none; padding-inline: .5rem; }
+.lh-marimo-height { font-size: .8125rem; }
+.lh-marimo-number {
+  width: 5rem; min-height: 1.5rem; box-sizing: border-box; padding-inline: .375rem;
+  font: inherit; color: var(--card-foreground); background: var(--card); border: 1px solid var(--muted-foreground); border-radius: .25rem;
 }
-@keyframes lh-marimo-sweep { from { transform: translateX(-25%); opacity: .35; } to { transform: translateX(150%); opacity: .7; } }
-.lh-marimo-grip { flex: none; display: grid; place-items: center; height: 20px; cursor: ns-resize; touch-action: none; }
-.lh-marimo-grip::after { content: ""; width: 2.5rem; height: 3px; background: var(--border); border-radius: 1rem; }
-.lh-marimo-grip:hover::after, .lh-marimo-grip:focus-visible::after { background: var(--muted-foreground); }
+.lh-marimo-number::placeholder { color: inherit; opacity: 1; }
+.lh-marimo-grip { flex: 1; display: grid; place-items: center; min-height: 1.75rem; cursor: ns-resize; touch-action: none; }
+.lh-marimo-grip::after { content: ""; width: 2.5rem; height: 3px; background: currentColor; border-radius: 1rem; }
 .lh-marimo-banner {
   flex-wrap: wrap;
   align-items: start;
@@ -169,7 +148,7 @@
   max-height: 100%;
 }
 .lh-marimo-banner .lh-marimo-info { flex-basis: 15rem; }
-.lh-marimo-banner .lh-marimo-title { white-space: normal; margin-bottom: .125rem; }
+.lh-marimo-banner .lh-marimo-title { margin-bottom: .125rem; }
 .lh-marimo-details summary { cursor: pointer; font-size: .8125rem; }
 .lh-marimo-banner .lh-marimo-details, .lh-marimo-details .lh-marimo-packages { margin-top: .5rem; }
 .lh-marimo-diagnostic {
@@ -196,13 +175,14 @@
 .lh-marimo-runtime-label { font-size: .875rem; font-weight: 500; color: var(--foreground); }
 .lh-marimo-actions, .lh-marimo-health { flex-wrap: wrap; }
 :is(.lh-marimo-card, .lh-marimo-settings) [class^="lh-marimo-"][hidden] { display: none; }
-@container (max-width: 32rem) {
-  .lh-marimo-bar { gap: .375rem; padding-inline: .5rem; }
+@container marimo-card (max-width: 30rem) {
+  .lh-marimo-bar { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .25rem .5rem; padding-inline: .5rem; }
+  .lh-marimo-controls { grid-column: 2; flex-wrap: wrap; margin-inline-start: 0; }
 }
-@container (max-width: 20rem) {
-  .lh-marimo-source-label { display: none; }
+@media (pointer: coarse) {
+  .lh-marimo-card :is(button, .lh-marimo-grip, .lh-marimo-number) { min-height: 2.75rem; }
+  .lh-marimo-icon { min-width: 2.75rem; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .lh-marimo-shimmer::after, .lh-marimo-skeleton { animation: none; }
-  .lh-marimo-stage iframe, .lh-marimo-icon, .lh-marimo-button { transition: none; }
+  .lh-marimo-stage iframe { transition: none; }
 }

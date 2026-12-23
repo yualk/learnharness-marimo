@@ -121,16 +121,22 @@ Agent read/update tools are host-scoped to the current chat. The local settings 
 
 ## Portable helpers
 
-Authoring cells can call six short helpers. When the plugin saves a notebook, it expands any referenced helper into a normal `@app.cell` inside the `.py` file. Because the helper code lives in the file itself, downloaded notebooks run in standalone `marimo edit` with their public Python dependencies and no private LearnHarness module.
+Authoring cells can call eight short helpers. When the plugin saves a notebook, it expands any referenced helper into a normal `@app.cell` inside the `.py` file. Because the helper code lives in the file itself, downloaded notebooks run in standalone `marimo edit` with their public Python dependencies and no private LearnHarness module.
 
 | Helper | Behavior |
 | --- | --- |
 | `lh_dark()` | Returns `True` when the active theme is dark and `False` in light mode. |
-| `lh_palette()` | Returns theme-matched colors for text, grids, heatmaps, and data series. |
-| `lh_plotly(fig, height=360, selectable=False)` | Styles a Plotly figure for the active theme, keeps axes readable on narrow panes, and disables accidental drag boxes and axis panning unless `selectable=True`. |
+| `lh_palette()` | Returns theme-matched colors for text, grids, heatmaps, and data series. Includes semantic `active`, `reference`, `axis`, `outline`, `series` and `scalar` aliases. |
+| `lh_plotly(fig, height=360, selectable=False)` | Themes default Plotly figures, fills unset layout/axis values, retains explicit custom templates and authored marks, and selects the drag mode according to `selectable`. |
 | `lh_mpl(figsize=(5.5, 3.6))` | Creates an isolated Matplotlib `Figure` and `Axes` without touching global `pyplot` state. |
+| `lh_altair(chart)` | Returns a themed final Altair composition with local defaults and preserves authored settings; wrap once with `mo.ui.altair_chart` if interaction is needed. |
+| `lh_line(label, reference=False, engine="plotly")` | Returns named solid/dashed line arguments for Plotly, Matplotlib (`engine="mpl"`) or Altair (`engine="altair"`). |
 | `lh_scatter_xy(widget)` | Extracts a clean `(N, 2)` NumPy array from a `ScatterWidget`. |
 | `lh_graph_from(widget)` | Builds a `networkx` graph from an `EdgeDraw` widget while keeping isolated vertices. |
+
+The authoring help includes opt-in comparison and offline/native control recipes. Existing downloaded notebooks retain their embedded helper definitions; they are not silently rewritten. For a raster widget with insufficient contrast, provide labeled native controls and exact value/units rather than relying on its colors.
+
+The public-development [visual evaluator](bench/visual/README.md) is separate from the release bundle. Its results do not certify Windows Electron, learning outcomes, or a protected reserve.
 
 ## Settings
 
