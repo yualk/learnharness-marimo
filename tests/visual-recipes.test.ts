@@ -11,7 +11,7 @@ test("both standing prompts guide linked exploration within 2600 chars without w
     assert.ok(text.length <= 2600, `prompt grew to ${text.length} chars`);
     for (const instruction of [
       "one control", "linked live visuals", 'widths="equal"', "value and units", "not color alone",
-      "320px", "marimo_widget_help", "lh_table", "lh_altair", "lh_line", "reactive mo.callout",
+      "320px", "marimo_widget_help", "lh_table", "lh_altair", "lh_line", "mo.stat/mo.callout sparingly",
     ]) {
       assert.ok(text.includes(instruction), instruction);
     }

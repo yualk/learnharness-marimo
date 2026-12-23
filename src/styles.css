@@ -24,8 +24,7 @@
 }
 .lh-marimo-card {
   border: 1px solid var(--border);
-  border-radius: .875rem;
-  box-shadow: 0 1px 3px rgba(0,0,0,.08);
+  border-radius: .75rem;
   background: var(--card);
   color: var(--card-foreground);
   overflow: hidden;
@@ -52,10 +51,9 @@
 .lh-marimo-bar {
   flex: none;
   padding: .375rem .5rem .375rem .875rem;
-  background: color-mix(in srgb, var(--muted) 38%, transparent);
   border-bottom: 1px solid var(--border);
 }
-.lh-marimo-bar .lh-marimo-title { font-weight: 600; line-height: 1.35; text-wrap: pretty; }
+.lh-marimo-bar .lh-marimo-title { font-weight: 500; line-height: 1.35; text-wrap: pretty; }
 .lh-marimo-chip {
   color: var(--muted-foreground);
   font: 400 .6875rem/1.45 var(--font-mono);
@@ -63,7 +61,7 @@
 .lh-marimo-dot { flex: none; width: .4rem; height: .4rem; border-radius: 50%; background: var(--muted-foreground); }
 .lh-marimo-dot[data-state="idle"] { opacity: .55; }
 .lh-marimo-dot[data-state="loading"] { animation: lh-marimo-pulse 1.6s ease-in-out infinite; }
-.lh-marimo-dot[data-state="ready"] { background: #10b981; box-shadow: 0 0 0 3px rgba(16,185,129,.14); }
+.lh-marimo-dot[data-state="ready"] { background: var(--foreground); box-shadow: 0 0 0 3px var(--muted); }
 .lh-marimo-dot[data-state="error"] { background: var(--destructive); }
 @keyframes lh-marimo-pulse { 50% { opacity: .35; } }
 .lh-marimo-title { min-width: 0; overflow-wrap: anywhere; font-size: .875rem; font-weight: 500; }

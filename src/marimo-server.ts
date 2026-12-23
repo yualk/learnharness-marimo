@@ -115,15 +115,11 @@ BRIDGE_HTML = preloads + r'''<style>
   color-scheme: light; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
   --lh-bg: #fcfcfa; --lh-fg: #18181b; --lh-muted: #f1f2f3; --lh-muted-fg: #52525b;
   --lh-border: #d8dadd; --lh-tangle: #0369a1; --lh-tangle-border: rgba(3,105,161,0.5);
-  --lh-surface: #fff; --lh-accent: var(--lh-tangle); --lh-radius: .625rem;
-  --lh-accent-soft: color-mix(in srgb, var(--lh-accent) 8%, var(--lh-surface));
-  --lh-success: #006b58; --lh-warning: #9a4500; --lh-danger: #a83155;
   --lh-body: var(--lh-sans, Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif);
 }
 :root.dark {
   color-scheme: dark; --lh-bg: #141414; --lh-fg: #e8eaed; --lh-muted: #222428; --lh-muted-fg: #b4bac4;
   --lh-border: #393c41; --lh-tangle: #38bdf8; --lh-tangle-border: rgba(56,189,248,0.55);
-  --lh-surface: var(--lh-muted); --lh-success: #34d399; --lh-warning: #f59e0b; --lh-danger: #fb7185;
 }
 .lh-embed .marimo-watermark,
 .lh-embed #marimo-footer,
@@ -139,12 +135,11 @@ html.lh-embed, .lh-embed body, .lh-embed #root, .lh-embed #App {
 }
 .lh-embed, .lh-embed * { scrollbar-width: thin; scrollbar-color: var(--lh-border) transparent; }
 .lh-embed #App { padding: 0.8rem 1rem 0.75rem !important; max-width: 100% !important; }
-.lh-embed #App > div { padding: 0 !important; min-width: 0; width: 100%; max-width: 64rem; margin-inline: auto; }
+.lh-embed #App > div { padding: 0 !important; min-width: 0; }
 .lh-embed #App > div > .pb-24 { padding-bottom: 0 !important; }
 .lh-embed #App .marimo-cell { background: transparent !important; }
-.lh-embed #App .marimo-cell + .marimo-cell { margin-block-start: .5rem; }
 .lh-embed #App :is(.markdown, p, li, h1, h2, h3) { font-family: var(--lh-body); color: inherit; }
-.lh-embed #App :is(h1, h2, h3) { font-weight: 600; letter-spacing: -0.025em; line-height: 1.25; text-wrap: balance; }
+.lh-embed #App :is(h1, h2, h3) { font-weight: 600; letter-spacing: -0.02em; line-height: 1.25; text-wrap: balance; }
 .lh-embed #App h1 { font-size: 1.4rem; }
 .lh-embed #App h2 { font-size: 1.18rem; }
 .lh-embed #App h3 { font-size: 1.04rem; }
@@ -206,28 +201,15 @@ marimo-plotly { display: block !important; width: 100%; min-width: 0; container-
 marimo-stat, marimo-stat .text-card-foreground, :host(marimo-stat) .text-card-foreground {
   display: block; flex: 1; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums;
 }
-:is(marimo-stat, :host(marimo-stat)) .text-card-foreground {
-  height: 100%; box-sizing: border-box; padding: clamp(.75rem, 2vw, 1.125rem);
-  background: var(--lh-surface); border: 1px solid var(--lh-border); border-radius: var(--lh-radius);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 6%);
-}
-:is(marimo-stat, :host(marimo-stat)) .text-card-foreground:hover {
-  border-color: color-mix(in srgb, var(--lh-accent) 40%, var(--lh-border));
-}
+:is(marimo-stat, :host(marimo-stat)) .text-card-foreground { height: 100%; box-sizing: border-box; padding: clamp(.75rem, 3vw, 1.5rem); }
 :is(marimo-stat, :host(marimo-stat)) p.flex { align-items: center; min-height: 1.25rem; white-space: normal; }
 :is(marimo-stat, :host(marimo-stat)) p.flex svg { flex: none; }
 .admonition {
-  --lh-stripe: var(--lh-muted-fg);
-  --admonition-heading-color: var(--lh-stripe) !important;
-  background: color-mix(in srgb, var(--lh-stripe) 7%, var(--lh-bg)) !important;
-  color: var(--lh-fg) !important; overflow-wrap: anywhere; padding: .75rem 1rem;
-  border: 1px solid var(--lh-border) !important; border-radius: var(--lh-radius);
-  border-inline-start: 3px solid var(--lh-stripe) !important;
+  background: var(--lh-muted) !important; color: var(--lh-fg) !important; overflow-wrap: anywhere;
+  border: 1px solid var(--lh-border) !important; border-inline-start-width: 3px !important;
 }
-.admonition.info { --lh-stripe: var(--lh-accent); }
-.admonition.success { --lh-stripe: var(--lh-success); }
-.admonition:is(.warn,.warning) { --lh-stripe: var(--lh-warning); }
-.admonition.danger { --lh-stripe: var(--lh-danger); }
+.admonition.neutral { --admonition-heading-color: var(--lh-muted-fg) !important; }
+.admonition:is(.info,.success,.warning,.danger) { border-inline-start-color: var(--admonition-heading-color) !important; }
 marimo-matrix, marimo-table { display: block; overflow-x: auto; }
 marimo-table { inline-size: 100%; }
 :host(marimo-table) table { min-inline-size: 100%; }
@@ -266,34 +248,6 @@ img-comparison-slider, img-comparison-slider > img, .gd-canvas, .circular-slider
 :host(marimo-anywidget) div:has(> div[style*="inline-block"]:only-child > canvas:only-child) { text-align: center; }
 :host(marimo-anywidget) :is(.heatmap-select,.griddraw) { text-align: start; }
 .tangle-value,.tangle-input,.tangle-choice { color: var(--lh-tangle) !important; border-bottom-color: var(--lh-tangle-border) !important; }
-</style><style title="marimo-lh-controls">
-/* Marimo shares styles titled "marimo…" with the controls in its shadow roots. */
-details:not([title="Click to view actions"]), marimo-accordion {
-  display: block; background: var(--lh-surface); border: 1px solid var(--lh-border);
-  border-radius: var(--lh-radius); padding-inline: .875rem;
-}
-details[open] { padding-bottom: .75rem; }
-summary, :host(marimo-accordion) button[aria-expanded] {
-  padding-block: .625rem; cursor: pointer; color: var(--lh-fg); font-weight: 500; gap: .625rem;
-}
-summary:hover, :host(marimo-accordion) button[aria-expanded]:hover {
-  background: var(--lh-accent-soft); text-decoration: none;
-}
-:host(marimo-button) button:enabled:hover, :is(select, [role="combobox"]):enabled:hover {
-  border-color: var(--lh-accent) !important;
-}
-:host(marimo-button) button:enabled:active { box-shadow: inset 0 0 0 2px var(--lh-accent) !important; }
-input[type="range"] { accent-color: var(--lh-accent); }
-:host(marimo-slider), :host(marimo-range-slider) { --primary: var(--lh-accent); }
-[role="tab"][aria-selected="true"] { color: var(--lh-accent); box-shadow: inset 0 -2px var(--lh-accent); }
-:is(button, summary, select, input, [role="slider"], [role="tab"]):focus-visible {
-  outline: 2px solid var(--lh-accent); outline-offset: 2px;
-}
-@media (prefers-reduced-motion: no-preference) {
-  :host(marimo-button) button, summary, :host(marimo-accordion) button[aria-expanded], select, [role="combobox"] {
-    transition: background-color 120ms ease, border-color 120ms ease;
-  }
-}
 </style><script>
 (() => {
  const root = document.documentElement;
