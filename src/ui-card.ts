@@ -30,6 +30,8 @@ const paths = {
   code: '<path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/>',
   download: '<path d="M12 3v12m-5-5 5 5 5-5M3 16v3a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"/>',
   reload: '<path d="M3 12a9 9 0 1 1 3 6.7M3 4v8h8"/>',
+  maximize: '<path d="M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6"/>',
+  minimize: '<path d="M3 9h6V3m6 0v6h6M3 15h6v6m6 0v-6h6"/>',
 };
 
 function iconButton(parent: HTMLElement, icon: keyof typeof paths, label: string, signal: AbortSignal, click: () => void) {
@@ -37,8 +39,41 @@ function iconButton(parent: HTMLElement, icon: keyof typeof paths, label: string
   node.className = "lh-marimo-icon";
   node.title = label;
   node.setAttribute("aria-label", label);
-  node.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[icon]}</svg>`;
+  setIcon(node, icon);
   return node;
+}
+
+function setIcon(node: HTMLButtonElement, icon: keyof typeof paths) {
+  node.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[icon]}</svg>`;
+}
+
+function addExpandToggle(card: HTMLElement, controls: HTMLElement, signal: AbortSignal) {
+  const win = card.ownerDocument.defaultView!;
+  const toggle = iconButton(controls, "maximize", "Expand visualizer", signal, () => {
+    setExpanded(card.dataset.expanded !== "true");
+  });
+  toggle.title = "Expand view (Esc to exit)";
+  toggle.setAttribute("aria-pressed", "false");
+  function onKey(event: KeyboardEvent) {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    event.preventDefault();
+    setExpanded(false);
+  }
+  function setExpanded(expanded: boolean) {
+    if (expanded) {
+      card.dataset.expanded = "true";
+      win.addEventListener("keydown", onKey, { signal });
+    } else {
+      delete card.dataset.expanded;
+      win.removeEventListener("keydown", onKey);
+    }
+    setIcon(toggle, expanded ? "minimize" : "maximize");
+    toggle.title = expanded ? "Exit expanded view (Esc)" : "Expand view (Esc to exit)";
+    toggle.setAttribute("aria-label", expanded ? "Exit expanded view" : "Expand visualizer");
+    toggle.setAttribute("aria-pressed", String(expanded));
+    toggle.focus({ preventScroll: true });
+  }
+  signal.addEventListener("abort", () => { delete card.dataset.expanded; }, { once: true });
 }
 
 type Notebook = Pick<VisualizerRecord, "id" | "revision" | "title" | "routeSlug" | "file">;
@@ -71,7 +106,7 @@ async function decorateSource(pre: HTMLElement, text: string, ui: HighlightUi, s
 
 let drawerId = 0;
 
-function mountNotebook(body: HTMLElement, bar: HTMLElement, store: PluginStore, signal: AbortSignal, record: Notebook, ui?: HighlightUi, openSettings?: () => void) {
+function mountNotebook(body: HTMLElement, bar: HTMLElement, dot: HTMLElement, store: PluginStore, signal: AbortSignal, record: Notebook, ui?: HighlightUi, openSettings?: () => void) {
   const controls = element(bar, "div", "controls");
   const feedback = element(body, "div", "error");
   feedback.setAttribute("role", "status");
@@ -119,7 +154,10 @@ function mountNotebook(body: HTMLElement, bar: HTMLElement, store: PluginStore, 
     code.textContent = "";
     source.setAttribute("aria-expanded", "false");
   }
-  const frame = mountMarimoFrame(body, { ...record, store, signal, openSettings });
+  const frame = mountMarimoFrame(body, { ...record, store, signal, openSettings, onState(state) {
+    dot.dataset.state = state;
+    dot.title = `Notebook: ${state}`;
+  } });
   const source = iconButton(controls, "code", "View Python Source", signal, async () => {
     if (!drawer.hidden || source.hidden) return closeSource();
     drawer.hidden = false;
@@ -167,6 +205,7 @@ function mountNotebook(body: HTMLElement, bar: HTMLElement, store: PluginStore, 
       if (!signal.aborted) feedback.textContent = message(error);
     } finally { if (!signal.aborted) download.disabled = false; }
   });
+  addExpandToggle(body, controls, signal);
   signal.addEventListener("abort", () => { closeSource(); controls.remove(); feedback.remove(); drawer.remove(); }, { once: true });
 }
 
@@ -176,6 +215,7 @@ export function toolRenderer(toolName: string, store: PluginStore, ui?: Highligh
     const root = element(container, "section", "card");
     const bar = element(root, "header", "bar");
     const dot = element(bar, "span", "dot");
+    dot.setAttribute("aria-hidden", "true");
     const title = element(bar, "strong", "title");
     const diagnostic = extractToolDiagnostic(tool);
     const details = extractToolDetails(tool, diagnostic);
@@ -183,6 +223,7 @@ export function toolRenderer(toolName: string, store: PluginStore, ui?: Highligh
       const input = tool.input;
       if (input && typeof input === "object" && "title" in input && typeof input.title === "string") title.textContent = input.title;
       const busy = !diagnostic && (tool.state === "input-streaming" || tool.state === "input-available");
+      dot.dataset.state = diagnostic ? "error" : busy ? "loading" : "idle";
       const status = element(root, "div", "notice", diagnostic ?? (busy ?
         "Validating Python & building interactive visualizer…" : "No notebook details were returned."));
       status.setAttribute("role", "status");
@@ -201,7 +242,6 @@ export function toolRenderer(toolName: string, store: PluginStore, ui?: Highligh
       }
       if (tool.state === "input-streaming") {
         store.subscribe(tool.signal, ({ runtime, settings, loaded }) => {
-          dot.dataset.phase = runtime.phase;
           if (loaded && settings.trustLocalPython && runtime.phase === "ready" && runtime.baseUrl) primeBrowserAssets(root.ownerDocument, runtime.baseUrl);
         });
       }
@@ -215,16 +255,17 @@ export function toolRenderer(toolName: string, store: PluginStore, ui?: Highligh
         if (confirmedDeleted && !saved) return;
         const record = saved && saved.revision >= details.revision ? saved : { ...details, id: details.visualizerId };
         title.textContent = title.title = record.title;
-        dot.dataset.phase = state.runtime.phase;
         confirmedDeleted = !saved && state.loaded && !state.loading && !state.error;
         missing.hidden = !confirmedDeleted;
         if (confirmedDeleted) {
           active?.abort();
           active = undefined;
           revision = undefined;
+          dot.dataset.state = "idle";
+          dot.title = "";
         } else if (revision !== record.revision) {
           active?.abort(); active = new AbortController(); revision = record.revision;
-          mountNotebook(root, bar, store, AbortSignal.any([tool.signal, active.signal]), record, ui, openSettings);
+          mountNotebook(root, bar, dot, store, AbortSignal.any([tool.signal, active.signal]), record, ui, openSettings);
         }
       });
     }

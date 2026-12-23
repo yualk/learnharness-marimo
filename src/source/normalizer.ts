@@ -26,15 +26,21 @@ const helpers = {
             layout.template = "plotly_dark" if dark else "plotly_white"
             fill(layout, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", colorway=p["series"])
             if not any(getattr(layout.legend,k) is not None for k in ("orientation","x","y","xanchor","yanchor")):
-                fill(layout.legend, orientation="h", x=0, xanchor="left", y=-0.18, yanchor="top")
+                fill(layout.legend, orientation="h", x=0, xanchor="left", y=1.02, yanchor="bottom")
+            if layout.title.text:
+                fill(layout.title, x=0, xanchor="left", y=0.98, yanchor="top", yref="container")
             fill(layout.font, family="system-ui, sans-serif", size=13, color=p["fg"])
-            fill(layout.hoverlabel, bgcolor=p["stage"])
+            fill(layout.transition, duration=0)
+            fill(layout.hoverlabel, bgcolor=p["deck"], bordercolor=p["outline"])
             fill(layout.hoverlabel.font, color=p["fg"])
             fill(layout, autosize=True, height=height)
-            fill(layout.margin, l=10, r=10, t=38 if layout.title.text or layout.annotations else 12, b=10)
+            fill(layout.margin, l=10, r=10, t=62 if layout.title.text else (38 if layout.annotations or layout.showlegend is not False else 12), b=10)
             for axis in (*fig.select_xaxes(), *fig.select_yaxes()):
-                fill(axis, automargin=True, fixedrange=not selectable)
-        layout.dragmode = "select" if selectable else False
+                fill(axis, automargin=True, fixedrange=not selectable, gridcolor=p["grid"], zerolinecolor=p["grid"])
+        if selectable:
+            layout.dragmode = "select"
+        else:
+            fill(layout, dragmode=False)
         return mo.ui.plotly(fig, config=dict(displayModeBar=False, responsive=True, scrollZoom=False,
                                 doubleClick="reset+autosize" if selectable else False))`,
   lh_mpl: `    def lh_mpl(figsize=(5.5, 3.6)):
@@ -87,7 +93,7 @@ const helpers = {
 
 // Generated color function must be public: marimo live kernels isolate underscore-prefixed cell globals.
 const colors = `    def _lh_colors(dark):
-        row = ("#141414 #222428 #E8EAED #B4BAC4 #929BA5 #56B4E9 #E69F00 #71D7B6 #C5A8F1 #FB7185" if dark else
+        row = ("#141414 #222428 #F1F5F9 #B4BAC4 #94A3B8 #38BDF8 #F59E0B #34D399 #B794F6 #FB7185" if dark else
                "#FCFCFA #F1F2F3 #18181B #52525B #626A73 #03669A #9A4500 #006B58 #69479A #A83155")
         stage, deck, fg, axis, outline, blue, amber, green, purple, coral = row.split()
         grid = "rgba(255,255,255,0.08)" if dark else "rgba(15,23,42,0.08)"

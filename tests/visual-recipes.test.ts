@@ -5,11 +5,14 @@ import { DEFAULT_SETTINGS } from "../src/contract.ts";
 import { normalizeNotebookSource } from "../src/helpers.ts";
 import { buildTeacherInstructions, getWidgetHelp } from "../src/instructions.ts";
 
-test("route to visual guidance without embedding worked recipes or increasing either standing prompt", () => {
-  for (const [preferOverDemo, previous] of [[true, 2693], [false, 2627]] as const) {
+test("both standing prompts guide linked exploration within 2600 chars without worked recipes", () => {
+  for (const preferOverDemo of [true, false]) {
     const text = buildTeacherInstructions({ ...DEFAULT_SETTINGS, preferOverDemo });
-    assert.ok(text.length <= previous, `prompt grew to ${text.length} chars`);
-    for (const instruction of ["one control", "value and units", "not color alone", "320px", "marimo_widget_help"]) {
+    assert.ok(text.length <= 2600, `prompt grew to ${text.length} chars`);
+    for (const instruction of [
+      "one control", "linked live visuals", 'widths="equal"', "value and units", "not color alone",
+      "320px", "marimo_widget_help", "lh_table", "lh_altair", "lh_line", "reactive mo.callout",
+    ]) {
       assert.ok(text.includes(instruction), instruction);
     }
     assert.doesNotMatch(text, /What happens to kinetic energy|TangleFunction|ui\.openSurface/);
@@ -22,6 +25,8 @@ test("on-demand visual recipes stay distinct, retrievable by aliases, and color 
   for (const cue of ["same seed", "initial conditions", "signed Δ", "solid", "dashed", "collide"]) assert.ok(ref.includes(cue), cue);
   const layout = getWidgetHelp(["control-deck"]);
   for (const cue of ["320px", "wrap=True", "mo.accordion", "Reuse controls"]) assert.ok(layout.includes(cue), cue);
+  assert.match(layout, /mo\.hstack\(\[left, right\], widths="equal", wrap=True\)/);
+  assert.match(layout, /scaleanchor="x", scaleratio=1/);
   assert.match(getWidgetHelp(["hint"]), /Skip prediction and explore.*Hint.*never send the prediction automatically/);
   const alt = getWidgetHelp(["mo.ui.altair_chart"]);
   assert.match(alt,/mo\.ui\.altair_chart\(lh_altair\(alt\.Chart\(/);
@@ -71,7 +76,6 @@ for v,expected in [(speed.value,"Current: 1 J; reference at 1 m/s: 1 J; change: 
 test("learner table is on demand, opt-in and compact by default", () => {
   for (const preferOverDemo of [true,false]) {
     const prompt=buildTeacherInstructions({...DEFAULT_SETTINGS,preferOverDemo});
-    assert.ok(prompt.length<=2600, `prompt length: ${prompt.length}`);
     assert.match(prompt,/live visual.*plain takeaway/);
     assert.match(prompt,/Collapse secondary tables\/proofs in mo.accordion/);
   }

@@ -224,6 +224,7 @@ function addResizeGrip(root: HTMLElement, initial: number, signal: AbortSignal) 
     field.value = "";
     resize(lastAuto);
   }
+  button(footer, "Auto", signal, resetHeight).title = "Restore automatic notebook height";
   signal.addEventListener("abort", cancelDrag, { once: true });
   field.addEventListener("change", () => {
     cancelDrag();
@@ -265,10 +266,11 @@ interface FrameOptions extends Notebook {
   store: PluginStore;
   signal: AbortSignal;
   openSettings?: () => void;
+  onState: (state: "loading" | "ready" | "error" | "idle") => void;
 }
 
 export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) {
-  const { store, signal } = options;
+  const { store, signal, onState } = options;
   signal.throwIfAborted();
   const root = element(container, "div", "frame");
   const doc = root.ownerDocument;
@@ -361,6 +363,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
   themes.subscribe(signal, render);
 
   function clearFrame() {
+    if (!signal.aborted) onState("loading");
     syncTheme = undefined;
     navigation?.abort();
     frame?.remove();
@@ -372,6 +375,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     status.hidden = false;
   }
   function fail(text: string, action = "Some output may be unavailable. Retry to reload the notebook.", title = "Notebook couldn't render") {
+    onState("error");
     heading.textContent = title;
     retry.textContent = connection === "disconnected" ? "Reload" : "Retry";
     dismiss.hidden = connection !== "complete";
@@ -416,6 +420,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
           fail("Settings did not load within 20 seconds. Python has not been started.", "Settings have not loaded. Retry to check again.");
         }, 20_000);
       }
+      if (loaded) onState("idle");
       progress.textContent = !loaded ? "Loading visualizer settings…" :
         `Live Python is off. You can ${store.state.settings.includeCode ? "view or download" : "download"} the source without running it. Review the option below or open Marimo Visualizer settings.`;
       return;
@@ -423,6 +428,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     if (!visible) {
       endStartupWait();
       status.hidden = false;
+      onState("idle");
       progress.textContent = "This notebook starts when it comes into view. You can also load it now.";
       if (runtime.phase === "ready" && runtime.baseUrl) primeBrowserAssets(doc, runtime.baseUrl);
       return;
@@ -559,7 +565,10 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
             win.clearTimeout(completion);
             note("settled");
             connection = "complete";
-            if (!renderFailed) banner.hidden = true;
+            if (!renderFailed) {
+              banner.hidden = true;
+              onState("ready");
+            }
             dismiss.hidden = false;
             status.hidden = true;
             reveal();
@@ -574,7 +583,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
           break;
         case "lh-marimo-height":
         case "lh-marimo-resize":
-          if (Number.isFinite(data.height) && data.height > 0) sizer.autoResize(data.height);
+          if (!container.dataset.expanded && Number.isFinite(data.height) && data.height > 0) sizer.autoResize(data.height);
           break;
         case "lh-marimo-error":
           if (!renderFailed) {

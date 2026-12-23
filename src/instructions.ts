@@ -6,32 +6,32 @@ export function buildTeacherInstructions(settings: PluginSettings): string {
     : "Use `marimo_visualize` for reactive Python lessons when better than `demo`.";
   return `${routing}
 
-Lead with one question, one control, one live visual, then a plain takeaway with value and units, not color alone. Invite a prediction. Collapse secondary tables/proofs in mo.accordion.
+Ask a question. Invite a prediction. Let one control drive linked live visuals side by side (time response + phase plane, canvas + curve, formula + spectrum): mo.hstack([left, right], widths="equal", wrap=True); stack at 320px. Give a plain takeaway with value and units, not color alone. Collapse secondary tables/proofs in mo.accordion.
 
-Widget routes:
-Equation coefficients → TangleLatex (≤55 visible chars); values vs committed_values ghost curve; offline: native equation + slider
-Proofs/algebraic derivations → FormulaAnimation
-Angles/phase → CircularSlider/CircularRangeSlider
-2D points/trajectories → ChartPuck
-Grids/mazes/DP → GridDraw
-Graphs/DAGs/PageRank → EdgeDraw
-Clustering/regression → ScatterWidget; sketch curves → SplineDraw/BezierCurve
-2D fields/kernels → HeatmapSelect
-Image comparisons/SVD → mo.image_compare
-Waves/harmonics/beats → mo.audio
-Subgroups/Simpson's paradox → mo.ui.altair_chart brush + lh_table (quiet mo.ui.table)
-Transforms/Markov chains → mo.ui.matrix
-Bayesian updates/Monte Carlo/steps → mo.state buttons + TangleDistribution
-3D clouds/eigenvectors → ThreeWidget; feature brushing → ParallelCoordinates; ranking → SortableList
-KPIs/thresholds → mo.stat / mo.callout; caption each stat in a row
-Intervals → mo.ui.range_slider; exact counts → mo.ui.number; scalar → mo.ui.slider(..., show_value=True)
-Playback → PlaySlider; inline choices → TangleChoice/TangleSlider
-Slow fits/tabs → @mo.cache, mo.lazy, mo.ui.form
+Match the concept to its strongest widget, not a generic slider + lone plot:
+Equation coefficients: TangleLatex (≤55 visible chars); values vs committed_values ghost curve; offline: native equation + slider
+Proofs/derivations: FormulaAnimation
+Angles/phase: CircularSlider/CircularRangeSlider
+2D points/trajectories: ChartPuck
+Grids/mazes/DP: GridDraw
+Graphs/DAGs/PageRank: EdgeDraw
+Clustering/regression: ScatterWidget; sketch curves: SplineDraw/BezierCurve
+2D fields/kernels: HeatmapSelect
+Images/SVD: mo.image_compare
+Waves/harmonics/beats: mo.audio
+Subgroups/Simpson: mo.ui.altair_chart brush + lh_table (quiet mo.ui.table)
+Transforms/Markov chains: mo.ui.matrix
+Bayesian updates/Monte Carlo/steps: mo.state buttons + TangleDistribution
+3D clouds/eigenvectors: ThreeWidget; feature brushing: ParallelCoordinates; ranking: SortableList
+KPIs/thresholds: 2–4 live mo.stat cards + concise reactive mo.callout; short caption on every stat to align heights
+Intervals: mo.ui.range_slider; counts: mo.ui.number; scalar: mo.ui.slider(...,show_value=True)
+Playback: PlaySlider; inline: TangleChoice/TangleSlider
+Slow fits/tabs: @mo.cache, mo.lazy, mo.ui.form
 
-Always call marimo_widget_help before unfamiliar widgets; ask for layout, predict, reference or offline. Wrap wigglystuff in mo.ui.anywidget. Fix axis ranges while scrubbing. Stack at 320px. No raw HTML SVG.
+Always call marimo_widget_help before unfamiliar widgets; ask for layout, predict, reference or offline. Wrap wigglystuff in mo.ui.anywidget. Fix axis ranges while scrubbing. No raw HTML SVG.
 Preinstalled: numpy, scipy, scikit-learn, pandas, plotly, altair, matplotlib, networkx, wigglystuff; synthesize images locally.
-Helpers: lh_dark(), lh_palette(), lh_scatter_xy(w), lh_graph_from(w), lh_mpl() (diagrams; no pyplot), lh_plotly(fig,height=360) (selectable=True for selection); lh_altair(chart), lh_line(label).
-Unfenced Python; app header/footer automatic. @app.cell then def _(...): dependencies as args. Import marimo as mo + libs first. Controls upstream, values downstream. Define globals once, _locals, return exported tuples. Assign views in branches; display before bare return (never display inside if/else). Bound grids/samples; n_jobs=1. Fix errors and retry. Read latest via marimo_read_visualizer; marimo_update_visualizer takes expectedRevision and a unique literal edit:{before,after} or code.`;
+Helpers: lh_dark(), lh_palette(), lh_scatter_xy(w), lh_graph_from(w), lh_mpl() (no pyplot), lh_plotly(fig, height=360) (selectable=True for selection), lh_altair(chart), lh_line(label).
+Unfenced Python; auto header/footer. @app.cell then def _(...): dependencies as args. Import marimo as mo + libs first. Controls upstream, values downstream. Define globals once, _locals, return exported tuples. Display before bare return (never display inside if/else). Bound grids/samples; n_jobs=1. Fix errors and retry. marimo_read_visualizer then marimo_update_visualizer with expectedRevision and a unique literal edit:{before,after} or code.`;
 }
 
 const WIDGET_RECIPES = {
@@ -52,17 +52,17 @@ const WIDGET_RECIPES = {
   tanglechoice: `TangleChoice(["Call","Put"]); mo.md(rf"Price a {w} option"); w.choice is a string.`,
   tangleslider: `TangleSlider(amount=0.5,min_value=0.,max_value=1.,step=0.01,digits=2); mo.md(rf"Offset: {w}"); read w.amount. Primary: labeled mo.ui.slider(...,show_value=True).`,
   matrix: `m=mo.ui.matrix([[1.,0.],[0.,1.]],min_value=-3,max_value=3,step=0.05,precision=2). np.asarray(m.value); use symmetric=True if needed. Check invertibility or Markov row sums.`,
-  stat: `mo.hstack([mo.stat(value="94.2%",label="Accuracy",caption="+3.1 pp"),mo.stat(value="120",label="Samples",caption="Test set")],wrap=True). Prefer one result. Keep mo.callout("Reduce rate",kind="warn") concise: neutral|info|warn|success|danger.`,
+  stat: `Show 2–4 live cards with a short caption on every stat so heights match: mo.hstack([mo.stat(value=f"{peak:.1f} V",label="Peak",caption="Measured"),mo.stat(value=f"{limit-peak:+.1f} V",label="Headroom",caption="To limit")], widths="equal", wrap=True). Pair with a reactive takeaway: mo.callout(f"Peak exceeds the limit by {peak-limit:.1f} V." if peak>limit else "Peak stays within the limit.", kind="warn" if peak>limit else "success"). Keep it concise; use kind="info" for a neutral observation.`,
   state: `get_s,set_s=mo.state(0); step=mo.ui.button(label="Step +1",on_click=lambda _: set_s(lambda v:v+1)); reset=mo.ui.button(label="Reset",on_click=lambda _: set_s(0)). Display both; read get_s() downstream. Event-only updates; append new lists, not mutation/resampling.`,
   media: `mo.image_compare(before_rgb,after_rgb,value=50,width="100%") takes matched uint8 (H,W,3) arrays; value is %. Generate with NumPy, not undeclared packages. mo.audio(src=wave_1d,rate=44100): for amplitude use normalize=False, samples in [-1,1].`,
   perf: `@mo.cache fits, not display sliders; keys include args/closure. Defer tabs: mo.lazy(lambda: build_tab()). Submit: f=mo.ui.form(mo.md("{a} {b}").batch(a=control_a,b=control_b),submit_button_label="Run"); guard f.value is not None before f.value["a"]. Or mo.ui.run_button(label="Run").`,
   inputs: `w=mo.ui.range_slider(start=0,stop=10,step=0.5,value=[2,7],show_value=True); lo,hi=w.value. mo.ui.number(start=1,stop=100,step=1,value=10): guard None before int. mo.ui.slider(0.,1.,step=0.01,show_value=True). mo.ui.data_editor(df,editable_columns=["score"]): read .value.`,
   altair: `chart=mo.ui.altair_chart(lh_altair(alt.Chart(df).mark_point().encode(x="x:Q",y="y:Q",shape="group:N",color="group:N").properties(width="container")),chart_selection="interval",legend_selection=False). Style final chart only. Downstream: mo.accordion({"Inspect rows":lh_table(chart.value)}). Guard empty; compare chart.dataframe. Range inputs can mirror a brush.`,
   table: `lh_table(rows, label="Measurements") returns a quiet mo.ui.table: no dtype badges, summaries, search, download or selection by default. Pass selection="single" only if the lesson uses the selected row. In a downstream cell use mo.accordion({"Inspect rows":lh_table(rows)}). Keep units and meaningful IDs/dates. For a filtered pandas frame only, reset_index(drop=True) if its index is merely row positions. Never truncate data silently.`,
-  plotly: `lh_plotly(fig,height=360) returns mo.ui.plotly; don't rewrap. selectable=True: chart.value is point dicts or []. Prefer go.Contour/Heatmap to WebGL Streamtube. Fix x/y bounds (fig.update_xaxes(range=[xmin,xmax],automargin=True)); flag clipping.`,
+  plotly: `lh_plotly(fig, height=360) returns mo.ui.plotly; don't rewrap. selectable=True: chart.value is point dicts or []. Prefer go.Contour/Heatmap to WebGL Streamtube. Fix both axis ranges while scrubbing (fig.update_xaxes(range=[xmin,xmax],automargin=True); fig.update_yaxes(range=[ymin,ymax])); flag clipping. For equal units in phase portraits or 2D geometry use fig.update_yaxes(scaleanchor="x", scaleratio=1). Pair linked views side by side with mo.hstack([left, right], widths="equal", wrap=True).`,
   matplotlib: `fig,ax=lh_mpl(figsize=(5.5,3.6)); ax.plot(x,y); display fig. Fix ax.set(xlim=(xmin,xmax),ylim=(ymin,ymax)) to compare. Figure + FigureCanvasAgg, 135dpi, constrained. No global pyplot/close("all").`,
   mermaid: `mo.mermaid("flowchart LR\\n A[Input] --> B[Output]") auto-themes; no fences; simple IDs; quote punctuation.`,
-  layout: `mo.vstack([question,mo.hstack([a,b],justify="start",wrap=True),chart,readout,mo.accordion({"Details":details})]). Keep control beside result. At 320px stack chart blocks; pair only if units/labels fit. Center compact fixed-size widgets with mo.hstack([widget],justify="center"); never CSS-stretch their pointer coordinates. Reuse controls across Details. mo.ui.tabs({"Plot":chart,"Data":table}) switches views. mo.md("Set {a}").batch(a=control): read .value["a"].`,
+  layout: `Open with a question learners can test. Display the tactile control deck upstream: mo.vstack([question, mo.hstack([a, b], justify="start", wrap=True)]). Downstream, show mo.vstack([cards, mo.hstack([left, right], widths="equal", wrap=True), mo.callout(takeaway, kind="info"), mo.accordion({"Details": mo.vstack([lh_table(rows), proof])})]). Optional cards: 2–4 live mo.stat readings with short captions on every card. Link both views to the same controls (time response + phase plane, waveform + spectrum). Pair side by side on wide screens; let them wrap and stack at 320px. Keep phase planes and 2D fields square, not stretched flat: use height=360–400 and for equal units fig.update_yaxes(scaleanchor="x", scaleratio=1). Explain what changed in the reactive takeaway. Center compact widgets with mo.hstack([widget],justify="center"); never CSS-stretch pointer coordinates. Reuse controls across Details. mo.ui.tabs({"Plot":chart,"Data":table}) switches views. mo.md("Set {a}").batch(a=control): read .value["a"].`,
   predict: `prediction=mo.ui.radio(["Increases","Decreases","Unchanged"],label="When speed doubles, kinetic energy…").form(submit_button_label="Commit prediction"); explore=mo.ui.checkbox(label="Skip prediction and explore"). Display both. Reveal downstream if prediction.value is not None or explore.value. Optional hint: mo.accordion({"Hint":mo.md("Which term is squared?")}); invite explanation, never send the prediction automatically.`,
   reference: `On identical axes use the same seed, units and initial conditions. Vary one control; name current (solid) and reference (dashed). go.Scatter(x=t,y=base,**lh_line("Reference",reference=True)) or ax.plot(t,base,**lh_line("Reference",reference=True,engine="mpl")). Annotate both values and signed Δ with units at the changed mark. If labels collide, use a text key. Omit meaningless baselines.`,
   offline: `Native offline example, 2 kg mass (no CDN or extra widget):

@@ -468,6 +468,45 @@ test("scrolling past during Python startup defers mounting without evicting a mo
   assert.equal(card.frames[0]!.removed, false);
 });
 
+test("expanded view preserves the live notebook and inline height through Escape, toggle and cleanup", async t => {
+  const card = await mountedCard();
+  t.after(() => card.activation.abort());
+  const root = card.nodes.find(node => node.className === "lh-marimo-card")!;
+  const toggle = card.nodes.find(node => node.attributes.get("aria-label") === "Expand visualizer")!;
+  const grip = card.nodes.find(node => node.className === "lh-marimo-grip")!;
+  const frame = card.frames[0]!;
+  const src = frame.src;
+  frame.send("lh-marimo-rendered");
+  frame.send("lh-marimo-height", 400);
+  const click = () => toggle.dispatchEvent(new Event("click"));
+  const escape = () => card.doc.defaultView!.dispatchEvent(Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" }));
+  assert.equal(toggle.attributes.get("aria-pressed"), "false");
+  for (const exit of [escape, click]) {
+    click();
+    assert.equal(root.dataset.expanded, "true");
+    assert.equal(toggle.attributes.get("aria-pressed"), "true");
+    assert.equal(toggle.attributes.get("aria-label"), "Exit expanded view");
+    frame.send("lh-marimo-height", 900);
+    toggle.focused = false;
+    exit();
+    assert.equal(toggle.focused, true);
+    assert.equal(root.dataset.expanded, undefined);
+    assert.equal(toggle.attributes.get("aria-pressed"), "false");
+    assert.equal(toggle.attributes.get("aria-label"), "Expand visualizer");
+    assert.equal(escape(), true);
+    assert.equal(grip.attributes.get("aria-valuetext"), "428 pixels, automatic");
+    assert.equal(card.frames.length, 1);
+    assert.equal(card.frames[0], frame);
+    assert.equal(frame.removed, false);
+    assert.equal(frame.src, src);
+    assert.equal(frame.inert, false);
+  }
+  click();
+  card.activation.abort();
+  assert.equal(root.dataset.expanded, undefined);
+  assert.equal(escape(), true);
+});
+
 test("auto height includes the grip, drag is coalesced, and reset restores the latest automatic height", async t => {
   const card = await mountedCard();
   t.after(() => card.activation.abort());
@@ -526,6 +565,12 @@ test("single-point height input, keyboard and drag share one bounded height, wit
   edit("");
   assert.equal(value(), "828 pixels, automatic");
   assert.equal(field.value, "");
+  edit("500");
+  handle.dispatchEvent(Object.assign(new Event("keydown"), { key: "ArrowUp" }));
+  assert.equal(field.value, "480");
+  card.nodes.find(node => node.textContent === "Auto")!.dispatchEvent(new Event("click"));
+  assert.equal(field.value, "");
+  assert.equal(value(), "828 pixels, automatic");
   card.activation.abort();
   edit("500");
   assert.equal(value(), "828 pixels, automatic");

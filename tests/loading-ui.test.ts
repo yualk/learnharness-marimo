@@ -4,6 +4,25 @@ import { setImmediate as flush } from "node:timers/promises";
 import { DEFAULT_SETTINGS, RPC_OPS, TOPICS } from "../src/contract.ts";
 import { mountedCard, first } from "./loading-ui-fixture.ts";
 
+test("the header tracks notebook output, not just a ready runtime or a painted preview", async t => {
+  const c = await mountedCard();
+  t.after(() => c.activation.abort());
+  const dot = c.nodes.find(node => node.className === "lh-marimo-dot")!;
+  const frame = c.frames[0]!;
+  assert.equal(dot.dataset.state, "loading");
+  frame.send("lh-marimo-ready");
+  frame.send("lh-marimo-painted");
+  assert.equal(dot.dataset.state, "loading");
+  c.timers.get(45_000)!();
+  assert.equal(dot.dataset.state, "error");
+  frame.send("lh-marimo-settled");
+  assert.equal(dot.dataset.state, "ready");
+  frame.send("lh-marimo-disconnected");
+  assert.equal(dot.dataset.state, "error");
+  c.emit({ topic: TOPICS.visualizerDeleted, data: { id: first.id } });
+  assert.equal(dot.dataset.state, "idle");
+});
+
 test("a fallback or painted introduction cannot retire the output deadline; Retry rechecks the runtime", async t => {
   for (const hint of [false, true]) {
     const c = await mountedCard();
@@ -67,6 +86,7 @@ test("an early error cannot be dismissed into a blank frame; a disconnect supers
   const f = c.frames[0]!;
   f.send("lh-marimo-ready");
   f.send("lh-marimo-error");
+  assert.equal(c.nodes.find(n => n.className === "lh-marimo-dot")!.dataset.state, "error");
   const dismiss = c.nodes.find(n => n.textContent === "Dismiss")!;
   assert.equal(dismiss.hidden, true);
   dismiss.dispatchEvent(new Event("click"));

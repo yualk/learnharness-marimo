@@ -146,7 +146,23 @@ test("exported charts execute in standalone marimo with real Plotly, Matplotlib 
   const { readFileSync, writeFileSync, mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
-  const fixture = readFileSync(new URL("./fixtures/visual-charts/semantics.py",import.meta.url),"utf8");
+  const fixture = readFileSync(new URL("./fixtures/visual-charts/semantics.py",import.meta.url),"utf8")
+    .replace("    assert _fig.layout.legend.orientation == \"h\" and _fig.layout.legend.y < 0", `    _legend = _fig.layout.legend
+    assert (_legend.orientation, _legend.x, _legend.xanchor, _legend.y, _legend.yanchor) == ("h", 0, "left", 1.02, "bottom")
+    assert _fig.layout.transition.duration == 0
+    _hover = _fig.layout.hoverlabel
+    assert (_hover.bgcolor, _hover.bordercolor, _hover.font.color) == (_p["deck"], _p["outline"], _p["fg"])
+    for _axis in (_fig.layout.xaxis, _fig.layout.yaxis):
+        assert _axis.gridcolor == _axis.zerolinecolor == _p["grid"]
+    _styled = go.Figure(layout=dict(legend=dict(y=-.2), transition=dict(duration=175),
+        hoverlabel=dict(bgcolor="navy", bordercolor="cyan", font=dict(color="white")),
+        xaxis=dict(gridcolor="red", zerolinecolor="blue"), dragmode="pan"))
+    lh_plotly(_styled)
+    assert _styled.layout.legend.y == -.2 and _styled.layout.legend.orientation is None
+    assert _styled.layout.transition.duration == 175 and _styled.layout.dragmode == "pan"
+    _hover = _styled.layout.hoverlabel
+    assert (_hover.bgcolor, _hover.bordercolor, _hover.font.color) == ("navy", "cyan", "white")
+    assert (_styled.layout.xaxis.gridcolor, _styled.layout.xaxis.zerolinecolor) == ("red", "blue")`);
   const dir = mkdtempSync(join(tmpdir(),"marimo-chart-semantics-"));
   try {
     for (const dark of [true,false]) {
