@@ -24,6 +24,7 @@ export const RPC_OPS = {
   restart: "restart",
   updateSettings: "update-settings",
   installPackages: "install-packages",
+  discardStagedPackages: "discard-staged-packages",
 } as const;
 
 export const TOPICS = {
@@ -40,7 +41,6 @@ export type RuntimePhase = "idle" | "bootstrapping" | "starting" | "ready" | "er
 interface Preferences {
   trustLocalPython: boolean;
   allowedExtraPackages: string[];
-  enableSaddleAssessment: boolean;
   preferOverDemo: boolean;
   includeCode: boolean;
   themeMode: ThemeMode;
@@ -57,7 +57,6 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   revision: 0,
   trustLocalPython: false,
   allowedExtraPackages: [],
-  enableSaddleAssessment: false,
   preferOverDemo: true,
   includeCode: true,
   themeMode: "auto",
@@ -73,6 +72,8 @@ export interface RuntimeStatus {
   marimoVersion: string | null;
   installedPackages: string[];
   pendingPackages?: string[];
+  /** Running server uses older session retention / source settings. */
+  restartRequired?: boolean;
   progressMessage: string | null;
   error: string | null;
 }
@@ -244,7 +245,6 @@ export function normalizeSettings(raw: unknown): Preferences {
   return {
     trustLocalPython: patch.trustLocalPython ?? false,
     allowedExtraPackages: patch.allowedExtraPackages ?? [],
-    enableSaddleAssessment: patch.enableSaddleAssessment ?? false,
     preferOverDemo: patch.preferOverDemo ?? DEFAULT_SETTINGS.preferOverDemo,
     includeCode: patch.includeCode ?? DEFAULT_SETTINGS.includeCode,
     themeMode: patch.themeMode ?? DEFAULT_SETTINGS.themeMode,
@@ -258,10 +258,9 @@ export function parseSettingsPatch(raw: unknown): Partial<Preferences> {
   }
   const obj = raw as Record<string, unknown>;
   const patch: Partial<Preferences> = {};
-  for (const name of ["trustLocalPython", "enableSaddleAssessment"] as const) {
-    if (obj[name] === undefined) continue;
-    if (typeof obj[name] !== "boolean") throw new Error(`${name} must be boolean`);
-    patch[name] = obj[name];
+  if (obj.trustLocalPython !== undefined) {
+    if (typeof obj.trustLocalPython !== "boolean") throw new Error("trustLocalPython must be boolean");
+    patch.trustLocalPython = obj.trustLocalPython;
   }
   if (obj.allowedExtraPackages !== undefined) {
     if (!Array.isArray(obj.allowedExtraPackages)) throw new Error("Expected an extra package list");

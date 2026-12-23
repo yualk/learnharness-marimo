@@ -7,20 +7,10 @@ import {
   type PluginSettings, type VisualizerRecord, type VisualizerWithSource,
 } from "./contract.ts";
 
-import { activation, writer, lease, liveLeases } from "./storage/claims.ts";
+import { renameWithRetry } from "./runtime/environment.ts";
+import { activation, writer, lease, liveLeases, type ActivationLease } from "./storage/claims.ts";
 
 type Draft = Pick<VisualizerWithSource, "title" | "summary" | "code" | "packages" | "sessionId">;
-
-function renameWithRetry(tmp: string, file: string) {
-  for (let attempt = 0; ; attempt++) {
-    try { return fs.renameSync(tmp, file); }
-    catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (process.platform !== "win32" || attempt >= 3 || !["EPERM", "EBUSY", "EACCES"].includes(code ?? "")) throw error;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 << attempt);
-    }
-  }
-}
 
 function rollback(file: string) {
   try { fs.rmSync(file, { force: true }); }
@@ -136,7 +126,7 @@ export class Store {
     }
   }
 
-  acquireActivationLease(): () => void {
+  acquireActivationLease(): ActivationLease {
     return writer(this.dataDirectory, () => activation(this.dataDirectory));
   }
 

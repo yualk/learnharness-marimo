@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { HOST_POLICY_PY } from "../src/runtime/host-policy.ts";
-import { childEnvironment, readEnvPointer, writeEnvPointer } from "../src/runtime/environment.ts";
+import { OWNER_SHUTDOWN_PY, VALIDATOR_CLEANUP_PY } from "../src/runtime/owner-shutdown.ts";
+import { childEnvironment, readEnvPointer, renameWithRetry, writeEnvPointer } from "../src/runtime/environment.ts";
 
 test("private ASGI perimeter enforces exact origin on sockets and referrer policy on HTTP", () => {
   // Exercise the actual embedded policy in isolation from optional runtime
@@ -79,4 +80,253 @@ test("revoked staged packages cannot stop or replace the active generation", asy
       assert.deepEqual(readEnvPointer(dir),marker);
     } finally {await runtime.dispose();}
   } finally {fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test("Windows pointer replacement retries sharing errors only, with a fixed bounded budget", () => {
+  const lock = (code: string) => Object.assign(new Error("rename"), {code});
+  const waits: number[] = [];
+  let attempts = 0;
+  renameWithRetry("from", "to", "win32", () => {
+    const code = ["EPERM","EACCES","EBUSY"][attempts++];
+    if (code) throw lock(code);
+  }, ms => waits.push(ms));
+  assert.equal(attempts,4);
+  assert.deepEqual(waits,[5,10,20]);
+  for (const [platform, code, count] of [["win32","EBUSY",4],["linux","EBUSY",1],["win32","ENOENT",1]] as const) {
+    let calls = 0;
+    assert.throws(() => renameWithRetry("from","to",platform,() => { ++calls; throw lock(code); }, () => {}), {code});
+    assert.equal(calls,count);
+  }
+});
+
+test("discard and revocation remove only the known pending generation, including when execution is disabled", async t => {
+  const dir = fs.mkdtempSync(join(tmpdir(),"marimo-discard-"));
+  t.after(()=>fs.promises.rm(dir,{recursive:true,force:true,maxRetries:3}));
+  const active = ".venv-g-" + "a".repeat(24), pending = ".venv-g-" + "b".repeat(24), other = ".venv-g-" + "c".repeat(24);
+  for (const name of [active,other]) fs.mkdirSync(join(dir,name));
+  fs.writeFileSync(join(dir,active,"keep"),"active");
+  const marker = {active,pending,packages:["fixture"]};
+  for (const mode of ["discard","revoke"]) {
+    fs.mkdirSync(join(dir,pending));
+    writeEnvPointer(dir,marker);
+    const runtime = new MarimoRuntime(dir);
+    try {
+      const start = t.mock.method(runtime as any,"start",async()=>runtime.status);
+      await runtime.suspend();
+      const stop = t.mock.method(runtime as any,"stop",async()=>{});
+      if (mode === "discard") await runtime.discardStagedPackages();
+      else {
+        await runtime.updateSettings({...DEFAULT_SETTINGS,allowedExtraPackages:["fixture"]});
+        assert.deepEqual(readEnvPointer(dir),marker);
+        await runtime.updateSettings(DEFAULT_SETTINGS);
+      }
+      await runtime.discardStagedPackages(); // idempotent
+      assert.equal(start.mock.callCount(),0);
+      assert.equal(stop.mock.callCount(),0);
+      assert.deepEqual(readEnvPointer(dir),{active});
+      assert.deepEqual(runtime.status.pendingPackages,[]);
+      assert.equal(fs.existsSync(join(dir,pending)),false);
+      assert.equal(fs.readFileSync(join(dir,active,"keep"),"utf8"),"active");
+      assert.ok(fs.statSync(join(dir,other)).isDirectory());
+    } finally {await runtime.dispose();}
+  }
+});
+
+test("discard never traverses a redirected candidate or a redirected active environment", async t => {
+  const dir = fs.mkdtempSync(join(tmpdir(),"marimo-redirect-"));
+  t.after(()=>fs.promises.rm(dir,{recursive:true,force:true,maxRetries:3}));
+  const n = ".venv-g-" + "d".repeat(24), pending = join(dir,n);
+  const active = join(dir,".venv");
+  fs.mkdirSync(active);
+  fs.writeFileSync(join(active,"keep"),"active");
+  fs.symlinkSync(active,pending,"junction");
+  const check = async () => {
+    writeEnvPointer(dir,{active:".venv",pending:n,packages:["one"]});
+    const runtime = new MarimoRuntime(dir);
+    try {
+      await runtime.discardStagedPackages();
+      assert.deepEqual(readEnvPointer(dir),{active:".venv"});
+      assert.equal(fs.readFileSync(join(active,"keep"),"utf8"),"active");
+    } finally {await runtime.dispose();}
+  };
+  await check();
+  fs.unlinkSync(pending);
+  fs.renameSync(active,pending);
+  fs.symlinkSync(pending,active,"junction");
+  await check();
+});
+
+test("pointer write failure never deletes a pending generation or advances in-memory status", async t => {
+  const dir = fs.mkdtempSync(join(tmpdir(),"marimo-pointer-"));
+  t.after(()=>fs.promises.rm(dir,{recursive:true,force:true,maxRetries:3}));
+  const pending = ".venv-g-"+"c".repeat(24), pointer = join(dir,".lh-env.json");
+  const marker = {active:".venv",pending,packages:["extra"]};
+  writeEnvPointer(dir, marker);
+  fs.mkdirSync(join(dir,pending));
+  const runtime = new MarimoRuntime(dir);
+  try {
+    fs.renameSync(pointer,pointer+".saved"); fs.mkdirSync(pointer); // deterministic rejected replacement
+    await assert.rejects(runtime.discardStagedPackages());
+    assert.deepEqual(runtime.status.pendingPackages,marker.packages);
+    assert.ok(fs.statSync(join(dir,pending)).isDirectory());
+    fs.rmdirSync(pointer); fs.renameSync(pointer+".saved",pointer);
+    await runtime.discardStagedPackages();
+    assert.deepEqual(readEnvPointer(dir),{active:".venv"});
+  } finally { await runtime.dispose(); }
+});
+
+test("throwing status consumers cannot erase committed staging metadata or roll back adoption", async t => {
+  const dir = fs.mkdtempSync(join(tmpdir(),"marimo-observer-"));
+  t.after(()=>fs.promises.rm(dir,{recursive:true,force:true,maxRetries:3}));
+  const settings = {...DEFAULT_SETTINGS,trustLocalPython:true,allowedExtraPackages:["reviewed"]};
+  let observerCalls = 0;
+  const runtime = new MarimoRuntime(dir,() => { observerCalls++; throw Error("listener"); },settings,{probe:()=>true});
+  try {
+    t.mock.method(runtime as any,"runCommand",async()=>{}); // exercise real stage metadata, not a resolver test
+    await runtime["stage"](["reviewed"]);
+    const staged = readEnvPointer(dir);
+    assert.deepEqual(staged.packages,["reviewed"]);
+    assert.ok(fs.statSync(join(dir,staged.pending!)).isDirectory());
+    t.mock.method(runtime as any,"start",async()=>({...runtime.status,phase:"ready"}));
+    await runtime.restart(settings);
+    assert.deepEqual(readEnvPointer(dir),{active:staged.pending});
+    assert.deepEqual(runtime.status.pendingPackages,[]);
+    assert.ok(fs.statSync(join(dir,staged.pending!)).isDirectory());
+    assert.ok(observerCalls>=2);
+  } finally {await runtime.dispose();}
+});
+
+test("revocation during candidate startup cannot adopt or expose it; the old environment is recovered", async t => {
+  const dir = fs.mkdtempSync(join(tmpdir(),"marimo-race-"));
+  t.after(()=>fs.promises.rm(dir,{recursive:true,force:true,maxRetries:3}));
+  const pending = ".venv-g-"+"a".repeat(24);
+  const marker = {active:".venv",pending,packages:["extra"]};
+  fs.mkdirSync(join(dir,pending));
+  writeEnvPointer(dir,marker);
+  const settings = {...DEFAULT_SETTINGS,trustLocalPython:true,allowedExtraPackages:["extra"]};
+  const runtime = new MarimoRuntime(dir,undefined,settings);
+  try {
+    let began!: () => void, finish!: () => void;
+    const started = new Promise<void>(r=>{began=r;}), gate = new Promise<void>(r=>{finish=r;});
+    const generations: string[] = [];
+    t.mock.method(runtime as any,"start",async (promotion?: string[],generation?: string) => {
+      generations.push(generation ?? runtime["env"].active);
+      if (promotion) { began(); await gate; return {...runtime.status,phase:"ready"}; }
+      return runtime["publish"]({phase:"ready"});
+    });
+    const promotion = runtime.restart(settings);
+    await started;
+    assert.deepEqual(readEnvPointer(dir),marker);
+    const revoked = runtime.updateSettings({...settings,allowedExtraPackages:[]});
+    finish();
+    await assert.rejects(promotion,/no longer approved/i);
+    await revoked;
+    assert.deepEqual(generations,[pending,".venv"]);
+    assert.deepEqual(readEnvPointer(dir),{active:".venv"});
+    assert.equal(fs.existsSync(join(dir,pending)),false);
+  } finally { await runtime.dispose(); }
+});
+
+test("restart-required reflects active process arguments, not a historical settings toggle", async t => {
+  const dir = fs.mkdtempSync(join(tmpdir(),"marimo-launch-settings-"));
+  t.after(()=>fs.promises.rm(dir,{recursive:true,force:true,maxRetries:3}));
+  const runtime = new MarimoRuntime(dir);
+  try {
+    // No process here: this test exercises exact comparisons independently of a socket.
+    runtime["launchedWith"] = {includeCode:true,sessionTtlSeconds:120};
+    runtime["publish"]({phase:"ready"});
+    await runtime.updateSettings({...DEFAULT_SETTINGS,themeMode:"dark"});
+    assert.equal(runtime.status.restartRequired,false);
+    await runtime.updateSettings({...DEFAULT_SETTINGS,includeCode:false});
+    assert.equal(runtime.status.restartRequired,true);
+    await runtime.updateSettings({...DEFAULT_SETTINGS,sessionTtlSeconds:180});
+    assert.equal(runtime.status.restartRequired,true);
+    await runtime.updateSettings(DEFAULT_SETTINGS);
+    assert.equal(runtime.status.restartRequired,false);
+    await runtime.updateSettings({...DEFAULT_SETTINGS,includeCode:false});
+    await runtime.suspend();
+    assert.equal(runtime.status.restartRequired,false);
+  } finally {await runtime.dispose();}
+});
+
+test("private owner shutdown receipt requires the stop byte and completed cleanup", () => {
+  const code = [
+    "import threading, sys, time",
+    OWNER_SHUTDOWN_PY,
+    "class Server:",
+    " should_exit=False",
+    " def run(self):",
+    "  while not self.should_exit: time.sleep(.002)",
+    "class Validator:",
+    " def shutdown(self):",
+    "  if sys.argv[1]=='fail': raise RuntimeError('cleanup failure')",
+    "  print('cleaned')",
+    "serve_owned(Server(),Validator(),sys.stdin.buffer)",
+  ].join("\n");
+  for (const [input, cleanup, expected] of [["Q","ok",73],["","ok",1],["Q","fail",1]] as const) {
+    const candidates = process.platform === "win32" ? [["py","-3"],["python"]] : [["python3"],["python"]];
+    let found = false;
+    for (const [exe,...prefix] of candidates) {
+      const result = spawnSync(exe!,[...prefix,"-I","-S","-c",code,cleanup],{input,encoding:"utf8",timeout:4000});
+      if ((result.error as NodeJS.ErrnoException)?.code==="ENOENT") continue;
+      found = true;
+      assert.equal(result.error,undefined);
+      assert.equal(result.status,expected,result.stderr);
+      assert.equal(result.stdout.includes("cleaned"),cleanup==="ok");
+      break;
+    }
+    assert.ok(found,"Test needs Python 3");
+  }
+});
+
+test("Windows validator leader fallback permanently invalidates a clean tree receipt", () => {
+  const code = [
+    "import threading, signal, subprocess, types",
+    "os=types.SimpleNamespace(name='nt')",
+    VALIDATOR_CLEANUP_PY,
+    "class Proc:",
+    " pid=123",
+    " killed=False",
+    " def poll(self): return None",
+    " def kill(self): self.killed=True",
+    " def wait(self,timeout): return 0",
+    "p=Proc()",
+    "def failure(*args,**kwargs): raise subprocess.CalledProcessError(1,'taskkill')",
+    "subprocess.run=failure",
+    "kill_validator(p)",
+    "assert p.killed and _UNCERTAIN_VALIDATOR_CLEANUP.is_set()",
+    "subprocess.run=lambda *args,**kwargs: None",
+    "kill_validator(Proc())",
+    "assert _UNCERTAIN_VALIDATOR_CLEANUP.is_set()",
+  ].join("\n");
+  const candidates = process.platform === "win32" ? [["py","-3"],["python"]] : [["python3"],["python"]];
+  for (const [exe,...prefix] of candidates) {
+    const result = spawnSync(exe!,[...prefix,"-I","-S","-c",code],{encoding:"utf8",timeout:4000});
+    if ((result.error as NodeJS.ErrnoException)?.code==="ENOENT") continue;
+    assert.equal(result.error,undefined);
+    assert.equal(result.status,0,result.stderr);
+    return;
+  }
+  assert.fail("Test needs Python 3");
+});
+
+test("unclean leadership stays uncertain after recovery; no claim release on forced exit or missing receipt", async t => {
+  const dir = fs.mkdtempSync(join(tmpdir(),"marimo-unclean-"));
+  t.after(()=>fs.promises.rm(dir,{recursive:true,force:true,maxRetries:3}));
+  const proc = {pid:13} as import("node:child_process").ChildProcess; // observing exits only, never signal an external PID
+  for (const [expected,code,signal,safe] of [
+    [true,73,null,true], [true,0,null,false], [false,73,null,false],
+    [false,null,"SIGKILL",false], [true,null,"SIGKILL",false],
+  ] as const) {
+    const runtime = new MarimoRuntime(dir);
+    try {
+      if (expected) runtime["expectedStop"] = proc;
+      runtime["recordHostExit"](proc,code,signal);
+      assert.equal(runtime.stopped,true);
+      assert.equal(runtime.safeToRelease,safe);
+      runtime["expectedStop"] = proc;
+      runtime["recordHostExit"](proc,73,null);
+      assert.equal(runtime.safeToRelease,safe,"Later clean stop cannot clear earlier uncertainty");
+    } finally {await runtime.dispose();}
+  }
 });

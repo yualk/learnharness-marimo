@@ -1,6 +1,6 @@
 import type { PluginToolRenderer, PluginToolRenderProps, PluginUi } from "learnharness-plugin-api";
 import { isMarimoToolDetails, type VisualizerRecord } from "./contract.ts";
-import { button, element, mountMarimoFrame, primeBrowserAssets } from "./ui-frame.ts";
+import { button, element, followHostScheme, mountMarimoFrame, primeBrowserAssets } from "./ui-frame.ts";
 import { message, type PluginStore } from "./ui-state.ts";
 
 type ToolOutput = Pick<PluginToolRenderProps, "state" | "result" | "output" | "errorText">;
@@ -71,11 +71,12 @@ async function decorateSource(pre: HTMLElement, text: string, ui: HighlightUi, s
 
 let drawerId = 0;
 
-function mountNotebook(body: HTMLElement, bar: HTMLElement, store: PluginStore, signal: AbortSignal, record: Notebook, ui?: HighlightUi) {
+function mountNotebook(body: HTMLElement, bar: HTMLElement, store: PluginStore, signal: AbortSignal, record: Notebook, ui?: HighlightUi, openSettings?: () => void) {
   const controls = element(bar, "div", "controls");
   const feedback = element(body, "div", "error");
   feedback.setAttribute("role", "status");
   const drawer = element(body, "section", "drawer");
+  followHostScheme(drawer, signal);
   drawer.id = `lh-marimo-source-${++drawerId}`;
   drawer.hidden = true;
   drawer.setAttribute("aria-label", "Python source");
@@ -118,7 +119,7 @@ function mountNotebook(body: HTMLElement, bar: HTMLElement, store: PluginStore, 
     code.textContent = "";
     source.setAttribute("aria-expanded", "false");
   }
-  const frame = mountMarimoFrame(body, { ...record, store, signal });
+  const frame = mountMarimoFrame(body, { ...record, store, signal, openSettings });
   const source = iconButton(controls, "code", "View Python Source", signal, async () => {
     if (!drawer.hidden || source.hidden) return closeSource();
     drawer.hidden = false;
@@ -145,11 +146,12 @@ function mountNotebook(body: HTMLElement, bar: HTMLElement, store: PluginStore, 
   source.setAttribute("aria-controls", drawer.id);
   source.setAttribute("aria-expanded", "false");
   element(source, "span", "source-label", "Source");
-  store.subscribe(signal, ({ settings }) => {
+  const reload = iconButton(controls, "reload", "Reload", signal, frame.reload);
+  store.subscribe(signal, ({ settings, loaded }) => {
+    reload.hidden = !loaded || !settings.trustLocalPython;
     source.hidden = !settings.includeCode;
     if (source.hidden && !drawer.hidden) closeSource();
   });
-  iconButton(controls, "reload", "Reload", signal, frame.reload);
   const download = iconButton(controls, "download", "Download .py", signal, async () => {
     download.disabled = true;
     feedback.textContent = "";
@@ -168,7 +170,7 @@ function mountNotebook(body: HTMLElement, bar: HTMLElement, store: PluginStore, 
   signal.addEventListener("abort", () => { closeSource(); controls.remove(); feedback.remove(); drawer.remove(); }, { once: true });
 }
 
-export function toolRenderer(toolName: string, store: PluginStore, ui?: HighlightUi): PluginToolRenderer {
+export function toolRenderer(toolName: string, store: PluginStore, ui?: HighlightUi, openSettings?: () => void): PluginToolRenderer {
   return { toolName, mount(container, tool) {
     if (tool.signal.aborted) return;
     const root = element(container, "section", "card");
@@ -185,6 +187,12 @@ export function toolRenderer(toolName: string, store: PluginStore, ui?: Highligh
         "Validating Python & building interactive visualizer…" : "No notebook details were returned."));
       status.setAttribute("role", "status");
       if (busy) element(status, "div", "shimmer");
+      // A first create can fail before there's a notebook (and before mountNotebook runs).
+      // Preserve its diagnostic. Opening the plugin page never requests execution or retries the call.
+      if (diagnostic && openSettings) {
+        const action = button(root, "Open Settings", tool.signal, openSettings);
+        store.subscribe(tool.signal, ({ loaded, settings }) => { action.hidden = !loaded || settings.trustLocalPython; });
+      }
       if (tool.state === "input-streaming") {
         store.subscribe(tool.signal, ({ runtime, settings, loaded }) => {
           dot.dataset.phase = runtime.phase;
@@ -210,7 +218,7 @@ export function toolRenderer(toolName: string, store: PluginStore, ui?: Highligh
           revision = undefined;
         } else if (revision !== record.revision) {
           active?.abort(); active = new AbortController(); revision = record.revision;
-          mountNotebook(root, bar, store, AbortSignal.any([tool.signal, active.signal]), record, ui);
+          mountNotebook(root, bar, store, AbortSignal.any([tool.signal, active.signal]), record, ui, openSettings);
         }
       });
     }

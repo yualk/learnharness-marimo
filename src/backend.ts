@@ -4,7 +4,6 @@ import { DEFAULT_PACKAGES, MAX_CODE_BYTES, MAX_PACKAGES_PER_CALL, MAX_SUMMARY_LE
   RPC_OPS, TOOL_NAMES, TOPICS, isValidVisualizerId, normalizePackageList,
   type MarimoToolDetails, type PluginSettings, type PluginStateSnapshot } from "./contract.ts";
 import { applyExactEdit, lineWindow, positive } from "./edits.ts";
-import { registerSaddleQuestion } from "./assessment/backend.ts";
 import { buildTeacherInstructions, getWidgetHelp } from "./instructions.ts";
 import { MarimoRuntime } from "./marimo-server.ts";
 import { Store } from "./store.ts";
@@ -47,7 +46,7 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
   let settings: PluginSettings, runtime: MarimoRuntime;
   try {
     settings = store.loadSettings();
-    runtime = new MarimoRuntime(ctx.dataDirectory, status => ctx.events.emit(TOPICS.runtimeStatus, status), settings);
+    runtime = new MarimoRuntime(ctx.dataDirectory, status => ctx.events.emit(TOPICS.runtimeStatus, status), settings, {}, releaseActivation);
   } catch (error) { releaseActivation(); throw error; }
   const agents: PluginTools["agents"] = ["teacher", "practice"];
   const unregister: Array<() => void> = [];
@@ -58,7 +57,7 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
     if (!disposal) {
       lifetime.abort();
       disposal = runtime.dispose().then(() => {
-        if (!runtime.stopped) throw new Error("Runtime shutdown incomplete; activation claim retained");
+        if (!runtime.safeToRelease) throw new Error("Runtime shutdown could not verify child cleanup; activation claim retained. Restart the computer before reopening.");
         releaseActivation();
       });
       for (const off of unregister.reverse()) off();
@@ -71,12 +70,6 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
     "Local Python execution is off. Use built-in demos or discuss stored source. Never enable execution or install packages on the learner’s behalf.";
   let removeInstructions = ctx.registerInstructions({ agents, text: agentInstructions() });
   unregister.push(() => removeInstructions());
-  let removePilot: undefined | (() => void);
-  function syncPilot() {
-    removePilot?.(); removePilot = undefined;
-    if (settings.enableSaddleAssessment && typeof ctx.registerQuestionType === "function") removePilot = registerSaddleQuestion(ctx);
-  }
-  syncPilot(); unregister.push(() => removePilot?.());
   let trustScope = new AbortController();
   let settingsQueue: Promise<void> = Promise.resolve();
   let suspendVerified = !settings.trustLocalPython;
@@ -93,7 +86,7 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
     return names;
   }
   function requireStopped() {
-    if (settings.trustLocalPython || !suspendVerified || !runtime.stopped) throw new Error("Turn off local Python and wait for shutdown before notebook maintenance");
+    if (settings.trustLocalPython || !suspendVerified || !runtime.safeToRelease) throw new Error("Turn off local Python and wait for shutdown before notebook maintenance. After an unclean stop, restart the computer.");
   }
   function owned(key: unknown, chatId: string) {
     const value = id(key);
@@ -224,19 +217,27 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
         settings = store.saveSettings(object(input).patch);
         if (before.trustLocalPython && !settings.trustLocalPython) { trustScope.abort(); trustScope = new AbortController(); suspendVerified = false; }
         if (!before.trustLocalPython && settings.trustLocalPython) { suspendVerified = false; runtime.resume(); }
-        // Finish shutdown before optional registrations can throw.
-        if (!settings.trustLocalPython && !suspendVerified) { await runtime.suspend(); suspendVerified = true; }
-        else if (settings.trustLocalPython) await runtime.updateSettings(settings);
-        ctx.events.emit(TOPICS.settingsChanged, settings);
-        if (before.preferOverDemo !== settings.preferOverDemo || before.trustLocalPython !== settings.trustLocalPython) {
-          removeInstructions(); removeInstructions = ctx.registerInstructions({ agents, text: agentInstructions() });
+        // The store commit and trust change stand even if runtime maintenance fails.
+        // Stop first on revocation, before notifying potentially fallible host listeners.
+        try {
+          if (!settings.trustLocalPython && !suspendVerified) { await runtime.suspend(); suspendVerified = true; }
+          try { await runtime.updateSettings(settings); }
+          catch (cause) {
+            throw new Error("Preferences saved, but runtime maintenance failed. Check the pending batch in settings and retry Discard staged packages before restarting.", { cause });
+          }
+        } finally {
+          try {
+            if (before.preferOverDemo !== settings.preferOverDemo || before.trustLocalPython !== settings.trustLocalPython) {
+              removeInstructions(); removeInstructions = ctx.registerInstructions({ agents, text: agentInstructions() });
+            }
+          } finally { ctx.events.emit(TOPICS.settingsChanged, settings); }
         }
-        if (before.enableSaddleAssessment !== settings.enableSaddleAssessment) syncPilot();
         return settings;
       });
       settingsQueue = transition.then(() => {}, () => {});
       return transition;
     },
+    [RPC_OPS.discardStagedPackages]: () => runtime.discardStagedPackages(),
     [RPC_OPS.installPackages]: input => runtime.installPackages(allowedPackages(normalizePackageList(object(input).packages)), trustedSignal(active)),
   };
   for (const [name, handler] of Object.entries(handlers)) {

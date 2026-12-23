@@ -83,6 +83,20 @@ const themeSources = new WeakMap<Document, {
   subscribe(signal: AbortSignal, listener: () => void): void;
 }>();
 
+function themeSourceFor(doc: Document) {
+  let source = themeSources.get(doc);
+  if (!source) themeSources.set(doc, source = createThemeSource(doc));
+  return source;
+}
+
+// The drawer is host UI. Its light-dark() highlight colors must not follow a notebook override.
+export function followHostScheme(node: HTMLElement, signal: AbortSignal) {
+  const themes = themeSourceFor(node.ownerDocument);
+  const sync = () => { node.style.colorScheme = themes.get("auto").dark ? "dark" : "light"; };
+  sync();
+  themes.subscribe(signal, sync);
+}
+
 const primedOrigins = new WeakMap<Document, Set<string>>();
 let traceId = 0;
 
@@ -205,6 +219,7 @@ interface Notebook { routeSlug: string; title: string }
 interface FrameOptions extends Notebook {
   store: PluginStore;
   signal: AbortSignal;
+  openSettings?: () => void;
 }
 
 export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) {
@@ -226,13 +241,14 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
   button(actions, "Dismiss", signal, () => { banner.hidden = true; });
   const stage = element(root, "div", "stage");
   const status = element(stage, "div", "status");
-  status.setAttribute("role", "status");
   const skeleton = element(status, "div", "skeleton");
   skeleton.setAttribute("aria-hidden", "true");
   for (const part of ["headline", "line", "line", "plot"]) element(skeleton, "div", part);
   const progress = element(status, "span", "progress");
-  const themes = themeSources.get(doc) ?? createThemeSource(doc);
-  themeSources.set(doc, themes);
+  progress.setAttribute("role", "status");
+  const settingsButton = options.openSettings && button(status, "Open Settings", signal, options.openSettings);
+  if (settingsButton) settingsButton.hidden = true;
+  const themes = themeSourceFor(doc);
   let palette = themes.get(store.state.settings.themeMode);
   let syncTheme: (() => void) | undefined;
   const sizer = addResizeGrip(root, 540, signal);
@@ -258,7 +274,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     io = new win.IntersectionObserver(entries => {
       if (!io || !entries.length) return;
       visible = entries[entries.length - 1]!.isIntersecting;
-      status.hidden = !visible;
+      status.hidden = !visible && trusted();
       if (visible) render();
     }, { root: scrollRoot && scrollRoot !== doc.documentElement ? scrollRoot : null, rootMargin: "420px 0px" });
     io.observe(root);
@@ -268,13 +284,13 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     node.style.backgroundColor = palette.bg;
     node.style.colorScheme = palette.dark ? "dark" : "light";
   }
-  function updateTheme() {
-    palette = themes.get(store.state.settings.themeMode);
+  function updateTheme(next: Palette) {
+    palette = next;
     applyTheme(stage);
     stage.style.color = palette.mutedFg;
     skeleton.style.color = palette.muted;
   }
-  updateTheme();
+  updateTheme(palette);
   themes.subscribe(signal, render);
 
   function clearFrame() {
@@ -306,19 +322,22 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
   function render() {
     if (signal.aborted) return;
     const { runtime, loaded, loading, error } = store.state;
-    root.dataset.inactive = String(!trusted());
-    if (!trusted()) {
+    const live = trusted();
+    const next = themes.get(live ? store.state.settings.themeMode : "auto");
+    const paletteChanged = palette !== next;
+    if (paletteChanged) updateTheme(next);
+    root.dataset.inactive = String(!live);
+    if (settingsButton) settingsButton.hidden = !loaded || live;
+    if (!live) {
       clearFrame();
       progress.textContent = !loaded ? (error || "Loading visualizer settings…") :
-        "Live Python is off. You can still view or download the source. Enable trusted local Python in Settings to run it.";
+        `Live Python is off. You can ${store.state.settings.includeCode ? "view or download" : "download"} the source without running it. To run it, review “Trust local Python execution” in Marimo Visualizer settings.`;
       return;
     }
     if (!visible) {
       if (runtime.phase === "ready" && runtime.baseUrl) primeBrowserAssets(doc, runtime.baseUrl);
       return;
     }
-    const paletteChanged = palette !== themes.get(store.state.settings.themeMode);
-    if (paletteChanged) updateTheme();
     if (runtime.phase !== "ready" || !runtime.baseUrl) {
       clearFrame();
       if (error) return fail(error);

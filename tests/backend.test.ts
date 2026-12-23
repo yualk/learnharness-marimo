@@ -46,6 +46,7 @@ test("teacher prompt stays compact and routes concepts to specific widgets", () 
   for (const preferOverDemo of [true, false]) {
     const prompt = buildTeacherInstructions({ ...DEFAULT_SETTINGS, preferOverDemo });
     assert.ok(prompt.length <= 2750, `${prompt.length} characters`);
+    assert.match(prompt, /expectedRevision.*unique literal edit:\{before,after\} or code/);
     assert.match(prompt, /Preinstalled:.*numpy.*wigglystuff/);
     assert.match(prompt, /never display inside if\/else/);
     assert.ok(prompt.includes("marimo_visualize"));
@@ -80,6 +81,15 @@ test("widget help resolves individual constructors and wrapper traits without un
   assert.doesNotMatch(formula, /Plotly|mo\.stat/);
   assert.match(getWidgetHelp(["mo.stat"]), /mo\.hstack.*caption=.*caption=.*mo\.callout.*concise/);
   assert.match(getWidgetHelp(["mo.ui.form"]), /f\.value is not None/);
+});
+
+test("predict and reference recipes are portable and fetched on demand", () => {
+  const index = getWidgetHelp();
+  assert.match(index, /^Available widgets: chartpuck/);
+  assert.doesNotMatch(index, /Skip prediction and explore/);
+  assert.match(getWidgetHelp(["assessment"]), /Skip prediction and explore/);
+  assert.match(getWidgetHelp(["prediction"]), /never send the prediction automatically/);
+  assert.match(getWidgetHelp(["reference"]), /identical axes/);
 });
 
 test("resolvePythonInstaller prefers uv and falls back to Python 3.10+ venv/pip across platforms", () => {
@@ -174,12 +184,12 @@ test("contract guards Python inputs, identifiers and settings bounds", () => {
   assert.deepEqual(parseSettingsPatch({ sessionTtlSeconds: 30 }), { sessionTtlSeconds: 30 });
 });
 
-test("legacy sidebar settings are ignored on load and omitted on save", t => {
+test("retired assessment and sidebar settings are ignored on load and omitted on save", t => {
   const dir = temp(t);
   const file = join(dir, "settings.json");
-  const preferences = { trustLocalPython: false, allowedExtraPackages: [], enableSaddleAssessment: false, themeMode: "dark", includeCode: false, preferOverDemo: true, sessionTtlSeconds: 90 };
-  const { trustLocalPython: _trust, allowedExtraPackages: _allow, enableSaddleAssessment: _pilot, ...legacyOnly } = preferences;
-  const legacy = { ...legacyOnly, version: 1, revision: 5, showLabInSidebar: true, autoOpenSidePanel: "invalid", defaultHeightPx: 500 };
+  const preferences = { trustLocalPython: false, allowedExtraPackages: [], themeMode: "dark", includeCode: false, preferOverDemo: true, sessionTtlSeconds: 90 };
+  const { trustLocalPython: _trust, allowedExtraPackages: _allow, ...legacyOnly } = preferences;
+  const legacy = { ...legacyOnly, version: 1, revision: 5, enableSaddleAssessment: true, showLabInSidebar: true, autoOpenSidePanel: "invalid", defaultHeightPx: 500 };
   assert.deepEqual(normalizeSettings(legacy), preferences);
   fs.writeFileSync(file, JSON.stringify(legacy));
   const store = new Store(dir);
@@ -301,9 +311,30 @@ test("activation, validation retry, update, read, sample, instructions and idemp
     assert.throws(() => handlers.get(RPC_OPS.ensureReady)!(undefined), /local python is off/i);
     assert.throws(() => handlers.get(RPC_OPS.restart)!(undefined), /local python is off/i);
     await assert.rejects(invoke(TOOL_NAMES.installPackage, { packages: ["numpy"] }), /local python is off/i);
+    // Discard is a local, idempotent pointer operation, not permission to run Python.
+    await handlers.get(RPC_OPS.discardStagedPackages)!(undefined);
+    assert.equal(fs.existsSync(join(ctx.dataDirectory, ".venv")), false);
     // The explicit host-side grant, not the agent, enables execution.
     await handlers.get(RPC_OPS.updateSettings)!({ patch: { trustLocalPython: true } });
     assert.match(instructions, /marimo_visualize/);
+    await t.test("a maintenance failure still publishes saved settings and withdraws execution instructions", async () => {
+      const before = events.filter(topic => topic === TOPICS.settingsChanged).length;
+      const status = (await handlers.get(RPC_OPS.getState)!(undefined) as { runtime: MarimoRuntime["status"] }).runtime;
+      const batch = t.mock.getter(MarimoRuntime.prototype, "status", () => ({ ...status, pendingPackages: ["old-fixture"] }));
+      const fail = t.mock.method(MarimoRuntime.prototype, "updateSettings", async () => { throw new Error("pointer write failed"); });
+      try {
+        await assert.rejects(handlers.get(RPC_OPS.updateSettings)!({ patch: { trustLocalPython: false } }) as Promise<unknown>,
+          /preferences saved.*retry discard staged packages/i);
+        const snapshot = await handlers.get(RPC_OPS.getState)!(undefined) as { settings: typeof DEFAULT_SETTINGS; runtime: MarimoRuntime["status"] };
+        assert.equal(snapshot.settings.trustLocalPython, false);
+        assert.deepEqual(snapshot.runtime.pendingPackages, ["old-fixture"]);
+        assert.equal(events.filter(topic => topic === TOPICS.settingsChanged).length, before + 1);
+        assert.match(instructions, /local python execution is off/i);
+        await assert.rejects(call("pass"), /local python is off/i);
+      } finally { batch.mock.restore(); fail.mock.restore(); }
+      await handlers.get(RPC_OPS.discardStagedPackages)!(undefined);
+      await handlers.get(RPC_OPS.updateSettings)!({ patch: { trustLocalPython: true } });
+    });
     await t.test("removing an approved staged name refuses restart before touching the active runtime", async () => {
       await handlers.get(RPC_OPS.updateSettings)!({ patch: { allowedExtraPackages: ["reviewed-extra"] } });
       const state = { ...((await handlers.get(RPC_OPS.getState)!(undefined)) as { runtime: MarimoRuntime["status"] }).runtime,
@@ -395,7 +426,7 @@ test("activation, validation retry, update, read, sample, instructions and idemp
     await assert.rejects(invoke(TOOL_NAMES.read, { visualizerId: saved.id }), /not found/i);
     assert.deepEqual(store.listVisualizers().map(record => record.id), [visualizerId]);
     assert.deepEqual(events.filter(v => v !== TOPICS.runtimeStatus),
-      [...Array<string>(6).fill(TOPICS.settingsChanged), TOPICS.visualizerCreated, TOPICS.visualizerUpdated,
+      [...Array<string>(8).fill(TOPICS.settingsChanged), TOPICS.visualizerCreated, TOPICS.visualizerUpdated,
         TOPICS.visualizerUpdated, TOPICS.visualizerCreated, TOPICS.settingsChanged, TOPICS.visualizerDeleted]);
   } finally { await cleanup(); await dispose(); }
   assert.equal(handlers.size, 0);
@@ -407,7 +438,8 @@ test("real uv environment, single-flight ASGI, protected validation, sample rout
   const dir = temp(t);
   const store = new Store(dir);
   const phases: string[] = [];
-  const runtime = new MarimoRuntime(dir, status => phases.push(status.phase));
+  const trustedSettings = { ...DEFAULT_SETTINGS, trustLocalPython: true };
+  const runtime = new MarimoRuntime(dir, status => phases.push(status.phase), trustedSettings);
   try {
     const blocker = createServer();
     blocker.listen(38421, "127.0.0.1");
@@ -419,8 +451,8 @@ test("real uv environment, single-flight ASGI, protected validation, sample rout
     const ownedPort = blocker.listening;
     const original = process.env.LH_TEST_API_KEY;
     process.env.LH_TEST_API_KEY = "test-only";
-    const first = runtime.ensureStarted(DEFAULT_SETTINGS);
-    assert.equal(runtime.ensureStarted(DEFAULT_SETTINGS), first);
+    const first = runtime.ensureStarted(trustedSettings);
+    assert.equal(runtime.ensureStarted(trustedSettings), first);
     const status = await first.finally(() => {
       if (ownedPort) blocker.close();
       if (original === undefined) delete process.env.LH_TEST_API_KEY;
@@ -434,13 +466,16 @@ test("real uv environment, single-flight ASGI, protected validation, sample rout
     await t.test("private runtime route, source, request cancellation and bounded concurrency", () => checkRuntimeAdmission(runtime, base));
     await t.test("failed offline install keeps the same healthy server throughout", async () => {
       phases.length = 0;
+      const fixture = "lh-marimo-nonexistent-test-distribution";
+      await runtime.updateSettings({ ...trustedSettings, allowedExtraPackages: [fixture] });
       const offline = process.env.UV_OFFLINE;
       process.env.UV_OFFLINE = "1";
       try {
-        await assert.rejects(runtime.installPackages(["lh-marimo-nonexistent-test-distribution"]), /uv pip failed/);
+        await assert.rejects(runtime.installPackages([fixture]), /uv pip failed/);
       } finally {
         if (offline === undefined) delete process.env.UV_OFFLINE;
         else process.env.UV_OFFLINE = offline;
+        await runtime.updateSettings(trustedSettings);
       }
       assert.ok(phases.every(phase => phase === "ready"));
       assert.deepEqual(runtime.status, status);
@@ -700,7 +735,16 @@ def _(
       }
       assert.deepEqual(heights, [200, 201, 202]);
     });
-    const next = await runtime.restart({ ...DEFAULT_SETTINGS, includeCode: false });
+    const serverSettings = { ...trustedSettings, includeCode: false, sessionTtlSeconds: 300 };
+    await runtime.updateSettings(serverSettings);
+    assert.equal(runtime.status.restartRequired, true);
+    assert.equal(runtime.status.baseUrl, status.baseUrl, "saving server settings must not stop live notebooks");
+    await runtime.updateSettings(trustedSettings);
+    assert.equal(runtime.status.restartRequired, false, "reverting to live settings clears the notice");
+    const cleanExit = once(runtime["server"]!, "exit");
+    const next = await runtime.restart(serverSettings);
+    assert.deepEqual(await cleanExit, [73,null], "normal shutdown needs the owned cleanup receipt");
+    assert.equal(next.restartRequired, false);
     if (ownedPort) assert.equal(next.port, 38421, "restart should prefer the released port");
     assert.equal(next.phase, "ready");
     assert.ok((await runtime.installPackages(["numpy"])).installedPackages.includes("numpy"));
@@ -717,6 +761,11 @@ def _(
       assert.equal(recovered.phase, "ready");
       assert.notEqual((await health(recovered.baseUrl!)).pid, pid);
     });
+    await t.test("local wheel stage, adopt, and failed promotion restores active runtime", async () => {
+      const { checkStagedWheel } = await import("./runtime-stage-fixture.ts");
+      await checkStagedWheel(runtime, dir, serverSettings);
+    });
   } finally { await runtime.dispose(); }
   assert.equal(runtime.status.phase, "idle");
+  assert.equal(runtime.safeToRelease,false,"earlier unexpected SIGKILL remains sticky across later healthy starts/stops");
 });

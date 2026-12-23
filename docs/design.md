@@ -25,6 +25,14 @@ Not every learner installs `uv`. When the plugin prepares its virtual environmen
 
 Both paths pin `marimo==0.25.2` so the embedded linter matches the installed marimo internal API.
 
+### Staged packages vs. active packages
+
+An approved, not-yet-installed distribution is staged in a separate generation. Existing cards keep using the active environment during staging. The learner can **Restart** to try the new generation (all live kernels end), or **Discard staged packages** to keep working without a restart. Removing approval for any staged name invalidates the whole pending batch. An approval change does not uninstall packages from an already active environment. These checks do not make third-party code safe.
+
+### Saving server settings
+
+The card's source drawer reflects the current frontend preference. The running Python server keeps the source visibility and disconnected-session retention used at launch. Changing either setting marks a restart as required; reverting both to the active values clears that notice. Do not restart running lessons automatically to apply a preference.
+
 ## Portable notebooks without a private package
 
 Most visualizers repeat the same setup: detect dark mode, pick readable colors, style transparent Plotly charts, and isolate Matplotlib figures from global `pyplot` state.

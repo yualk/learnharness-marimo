@@ -9,6 +9,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { DEFAULT_ML_PACKAGES, DEFAULT_SETTINGS, MAX_CODE_BYTES, normalizePackageList,
   type PluginSettings, type RuntimeStatus, type ValidationResult } from "./contract.ts";
 
+import type { ActivationLease } from "./storage/claims.ts";
+import { OWNER_SHUTDOWN_PY, VALIDATOR_CLEANUP_PY } from "./runtime/owner-shutdown.ts";
 import { HOST_POLICY_PY } from "./runtime/host-policy.ts";
 import { NORMALIZER_PY } from "./source/normalizer.ts";
 import { childEnvironment, envPython, readEnvPointer, writeEnvPointer, type EnvPointer } from "./runtime/environment.ts";
@@ -559,23 +561,7 @@ def spawn_validator(args, cwd, log, warm=False):
         stdin=subprocess.PIPE if warm else subprocess.DEVNULL,
         stdout=subprocess.PIPE if warm else log, stderr=log, start_new_session=os.name != 'nt')
 
-def kill_validator(proc):
-    # A completed POSIX group leader can leave ordinary descendants holding
-    # resource pipes. Clean up this owned process group on successful exit too.
-    if os.name == 'nt' and proc.poll() is not None:
-        return
-    try:
-        if os.name == 'nt':
-            subprocess.run(['taskkill', '/PID', str(proc.pid), '/T', '/F'], check=True,
-                timeout=2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        else:
-            os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    except (OSError, subprocess.SubprocessError):
-        if proc.poll() is None:
-            proc.kill()
-    proc.wait(timeout=2)
+${VALIDATOR_CLEANUP_PY}
 
 class _WarmValidator:
     def __init__(self):
@@ -583,6 +569,8 @@ class _WarmValidator:
         self.standby = None
         self.closed = False
         self.warming = False
+        self.warm_done = threading.Event()
+        self.warm_done.set()
         self.booting = None
         self.active = set()
 
@@ -590,7 +578,16 @@ class _WarmValidator:
         with self.lock:
             if not self.closed and not self.warming and self.standby is None:
                 self.warming = True
-                threading.Thread(target=self._prepare, args=(profile,), daemon=True).start()
+                self.warm_done.clear()
+                threading.Thread(target=self._tracked_prepare, args=(profile,), daemon=True).start()
+
+    def _tracked_prepare(self, profile):
+        try:
+            self._prepare(profile)
+        finally:
+            with self.lock:
+                self.warming = False
+                self.warm_done.set()
 
     def _prepare(self, profile):
         with ExitStack() as stack:
@@ -621,7 +618,6 @@ class _WarmValidator:
             finally:
                 with self.lock:
                     self.booting = None
-                    self.warming = False
                     if prepared and not self.closed:
                         self.standby = (proc, log, stack.pop_all())
 
@@ -665,6 +661,10 @@ class _WarmValidator:
             kill_validator(proc)
         if worker:
             worker[2].close()
+        # A worker that passed spawn but has not yet published self.booting
+        # must finish registering/closing its ExitStack before we attest.
+        if not self.warm_done.wait(3) or _UNCERTAIN_VALIDATOR_CLEANUP.is_set():
+            raise RuntimeError('Could not verify cleanup of managed validators')
 
 if __name__ == '__main__':
     VALIDATOR = _WarmValidator()
@@ -808,8 +808,10 @@ private = Starlette(routes=[
 app = Starlette(routes=[Mount(CAP_PATH,app=private), Mount(asset_root,app=SharedStatic(directory=static_dir))])
 app.add_middleware(LocalPerimeter, origin='http://127.0.0.1:'+sys.argv[1])
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1'])
+${OWNER_SHUTDOWN_PY}
 if __name__ == '__main__':
-    uvicorn.run(app, host='127.0.0.1', port=int(sys.argv[1]), log_level='warning', access_log=False)
+    config = uvicorn.Config(app, host='127.0.0.1', port=int(sys.argv[1]), log_level='warning', access_log=False, timeout_graceful_shutdown=2)
+    serve_owned(uvicorn.Server(config), VALIDATOR, sys.stdin.buffer)
 `;
 
 const windows = process.platform === "win32";
@@ -886,6 +888,10 @@ function killTree(child: ChildProcess, force: boolean) {
 export class MarimoRuntime {
   private env: EnvPointer;
   private suspended = false;
+  private uncertainDescendants = false;
+  private expectedStop?: ChildProcess;
+  private runningGeneration?: string;
+  private launchedWith?: Pick<PluginSettings,"includeCode" | "sessionTtlSeconds">;
   private get python() { return envPython(this.directory, this.env.active); }
   private get marker() { return join(this.directory, this.env.active, ".lh-marimo-0.25.2-v2"); }
   private readonly secret = randomBytes(32).toString("hex");
@@ -899,11 +905,12 @@ export class MarimoRuntime {
   private state: RuntimeStatus;
   private readonly onExit = () => {
     if (this.server) killTree(this.server, true);
-    if (this.installer) killTree(this.installer, true);
+    if (this.installer) this.forceStop(this.installer);
   };
 
   constructor(private readonly directory: string, private readonly onStatusChange?: (status: RuntimeStatus) => void,
-    private settings: PluginSettings = DEFAULT_SETTINGS, private readonly installerOptions: InstallerProbeOptions = {}) {
+    private settings: PluginSettings = DEFAULT_SETTINGS, private readonly installerOptions: InstallerProbeOptions = {},
+    private readonly activationLease?: ActivationLease) {
     this.env = readEnvPointer(directory);
     const venvReady = fs.existsSync(this.python) && fs.existsSync(this.marker);
     let packageManager: "uv" | "pip" | null = null;
@@ -922,10 +929,27 @@ export class MarimoRuntime {
 
   get status() { return this.state; }
   get stopped() { return !this.server && !this.installer && this.state.phase === "idle"; }
+  get safeToRelease() { return this.stopped && !this.uncertainDescendants; }
+
+  private forceStop(child: ChildProcess) {
+    if (!child.pid) return;
+    this.uncertainDescendants = true; // detached descendants may outlive even a successful tree kill
+    killTree(child, true);
+  }
+
+  private recordHostExit(child: ChildProcess, code: number | null, signal: NodeJS.Signals | null) {
+    if (child.pid && (this.expectedStop !== child || code !== 73 || signal !== null)) this.uncertainDescendants = true;
+    if (this.expectedStop === child) this.expectedStop = undefined;
+  }
 
   private publish(patch: Partial<RuntimeStatus>) {
     this.state = { ...this.state, ...patch };
-    if (!this.disposed) this.onStatusChange?.(this.state);
+    this.state.restartRequired = !!this.launchedWith && ["starting","ready"].includes(this.state.phase) &&
+      (this.launchedWith.includeCode !== this.settings.includeCode || this.launchedWith.sessionTtlSeconds !== this.settings.sessionTtlSeconds);
+    if (!this.disposed) {
+      // Notifications are downstream of the transaction; a faulty listener must not undo a committed pointer.
+      try { this.onStatusChange?.(this.state); } catch { console.warn("Marimo runtime status notification failed"); }
+    }
     return this.state;
   }
 
@@ -934,14 +958,15 @@ export class MarimoRuntime {
     if (this.suspended) throw new Error("Trusted local Python is disabled");
   }
 
-  private enqueue(action: () => Promise<RuntimeStatus>, signal?: AbortSignal) {
+  private enqueue(action: () => Promise<RuntimeStatus>, signal?: AbortSignal, metadataOnly = false) {
     const result = this.queue.then(() => {
-      this.checkAlive();
+      if (metadataOnly) { if (this.disposed) throw new Error("Marimo runtime disposed"); }
+      else this.checkAlive();
       signal?.throwIfAborted();
       return action();
     });
     this.queue = result.then(() => {}, error => {
-      if (this.disposed || this.suspended || this.state.phase === "ready") return;
+      if (metadataOnly || this.disposed || this.suspended || this.state.phase === "ready") return;
       if (signal?.aborted) {
         if (this.state.phase === "bootstrapping") this.publish({ phase: "idle", progressMessage: null });
         return;
@@ -951,12 +976,23 @@ export class MarimoRuntime {
     return result;
   }
 
+  private recordSpawn(child: ChildProcess, record?: (pid?: number) => void) {
+    try { record?.(child.pid); }
+    catch (error) {
+      child.once("error", () => {}); // ownership recording failed; do not leave the child running
+      this.uncertainDescendants = true;
+      this.forceStop(child);
+      throw error;
+    }
+  }
+
   private async runCommand(executable: string, args: string[], label: string, signal?: AbortSignal) {
     this.checkAlive();
     signal?.throwIfAborted();
+    const spawned = this.activationLease?.beforeSpawn();
     const child = this.installer = spawn(executable, args, { cwd: this.directory, windowsHide: true,
       detached: !windows, env: childEnvironment(process.env, true), stdio: ["ignore", "pipe", "pipe"] });
-    const abort = () => killTree(child, true);
+    const abort = () => this.forceStop(child);
     signal?.addEventListener("abort", abort, { once: true });
     let tail = "";
     let nextProgress = 0;
@@ -970,7 +1006,9 @@ export class MarimoRuntime {
     child.stdout.on("data", progress);
     child.stderr.on("data", progress);
     try {
-      const [code] = await once(child, "close");
+      this.recordSpawn(child, spawned);
+      const [code, terminationSignal] = await once(child, "close");
+      if (terminationSignal) this.uncertainDescendants = true;
       signal?.throwIfAborted();
       if (code !== 0) throw new Error(`${label} failed: ${tail}`);
       this.checkAlive();
@@ -1036,14 +1074,16 @@ export class MarimoRuntime {
     const names = new Set(normalizePackageList(packages).map(canonicalPackage));
     if (!names.size) throw new Error("Specify at least one Python package");
     return this.enqueue(async () => {
+      this.requirePermittedExtras([...names]);
       if (!this.state.venvReady) await this.bootstrap([], signal);
       if (this.state.phase !== "ready") await this.start();
       signal?.throwIfAborted();
+      this.requirePermittedExtras([...names]);
       for (const installed of this.state.installedPackages) names.delete(canonicalPackage(installed));
       if (!names.size) return this.state;
       if (this.env.pending) {
         if ([...names].every(n => this.env.packages!.includes(n))) return this.state;
-        throw new Error("A package installation is staged. Restart before staging more.");
+        throw new Error("A package installation is staged. Restart or discard it in settings before staging more.");
       }
       this.publish({ progressMessage: "Staging " + [...names].join(", ") + "…" });
       try { await this.stage([...names], signal); }
@@ -1077,6 +1117,7 @@ export class MarimoRuntime {
         "Path(sys.argv[1]).write_text(chr(10).join(sorted(rows))+chr(10),encoding='utf-8')",
       ].join("\n");
       await this.runCommand(this.python, ["-I", "-c", freeze, constraints], "Pin active dependencies", signal);
+      this.requirePermittedExtras(names);
       await this.installWithPipOrUv(["--only-binary=:all:", "-r", constraints, ...names], signal, installer, python);
       if (installer.kind === "uv") await this.runCommand(installer.executable, ["pip", "check", "--python", python], "uv pip check", signal);
       else await this.runCommand(python, ["-I", "-m", "pip", "check"], "pip check", signal);
@@ -1088,16 +1129,52 @@ export class MarimoRuntime {
       const next = { ...this.env, pending: name, packages: names };
       writeEnvPointer(this.directory,next);
       this.env = next;
-      this.publish({pendingPackages:names});
     } catch (error) {
-      await fs.promises.rm(dir,{recursive:true,force:true,maxRetries:3});
+      await this.removeGeneration(name);
       throw error;
+    }
+    this.publish({pendingPackages:names});
+  }
+
+  // Only collect explicitly superseded managed generations. Never scan for directories to remove.
+  private async removeGeneration(name: string) {
+    if (this.uncertainDescendants || !/^\.venv-g-[a-f0-9]{24}$/.test(name) || this.env.active === name || this.env.pending === name || this.runningGeneration === name) return;
+    const dir = join(this.directory, name);
+    try {
+      const st = await fs.promises.lstat(dir);
+      if (!st.isDirectory() || st.isSymbolicLink()) throw new Error("Not a managed directory");
+      const activePath = join(this.directory, this.env.active);
+      // A redirected active environment must never lose its target, even if it looks like old staging.
+      if (fs.existsSync(activePath) && fs.lstatSync(activePath).isSymbolicLink()) throw new Error("Redirected active directory");
+      await fs.promises.rm(dir,{recursive:true,force:true,maxRetries:3});
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn("Marimo left an unused environment on disk:", name);
     }
   }
 
+  private async clearPending() {
+    const {active, pending} = this.env;
+    if (!pending) return this.state;
+    writeEnvPointer(this.directory,{active}); // leave both generations and status intact on failure
+    this.env = {active};
+    this.publish({pendingPackages:[]});
+    await this.removeGeneration(pending); // failure to clean disk must not resurrect the candidate
+    return this.state;
+  }
+
+  discardStagedPackages() {
+    // Filesystem-only maintenance; neither starts Python nor stops live notebooks.
+    return this.enqueue(() => this.clearPending(), undefined, true);
+  }
+
   async updateSettings(settings: PluginSettings) {
-    this.settings = settings;
-    // Keep existing live kernels. Running server settings apply on explicit restart.
+    this.settings = settings; // synchronous: an uncommitted promotion must see revocations immediately
+    if (this.launchedWith) this.publish({});
+    if (!this.env.pending || this.packagesPermitted(this.env.packages!)) return;
+    await this.enqueue(async () => {
+      if (this.env.pending && !this.packagesPermitted(this.env.packages!)) return this.clearPending();
+      return this.state;
+    }, undefined, true);
   }
 
   ensureStarted(settings: PluginSettings = this.settings) {
@@ -1129,14 +1206,18 @@ export class MarimoRuntime {
     }
   }
 
-  private requirePermittedExtras(names: readonly string[]) {
+  private packagesPermitted(names: readonly string[]) {
     const allowed = new Set([...DEFAULT_ML_PACKAGES, ...this.settings.allowedExtraPackages].map(canonicalPackage));
-    if (names.some(name => !allowed.has(canonicalPackage(name)))) {
+    return names.every(name => allowed.has(canonicalPackage(name)));
+  }
+
+  private requirePermittedExtras(names: readonly string[]) {
+    if (!this.packagesPermitted(names)) {
       throw new Error("Staged package no longer approved. The active environment was not replaced.");
     }
   }
 
-  private async start(promotion?: readonly string[]) {
+  private async start(promotion?: readonly string[], generation = this.env.active) {
     this.checkAlive();
     if (this.server) await this.stop();
     const port = await freePort();
@@ -1149,33 +1230,47 @@ export class MarimoRuntime {
       const script = join(this.directory, "_lh_marimo_host.py");
       fs.mkdirSync(join(this.directory, "notebooks"), { recursive: true });
       fs.writeFileSync(script, HOST);
+      const launch = {includeCode:this.settings.includeCode, sessionTtlSeconds:this.settings.sessionTtlSeconds};
+      this.launchedWith = launch;
       this.publish({ phase: "starting", port, baseUrl: null, progressMessage: "Starting marimo…", error: null });
       const env = childEnvironment(process.env);
-      const child = this.server = spawn(this.python, [script, String(port), String(this.settings.includeCode),
-        String(this.settings.sessionTtlSeconds)], { cwd: this.directory, windowsHide: true, detached: !windows,
-        stdio: ["ignore", "ignore", "pipe"], env: {
+      const spawned = this.activationLease?.beforeSpawn();
+      const child = this.server = spawn(envPython(this.directory, generation), [script, String(port), String(launch.includeCode),
+        String(launch.sessionTtlSeconds)], { cwd: this.directory, windowsHide: true, detached: !windows,
+        stdio: ["pipe", "ignore", "pipe"], env: {
           ...env, LH_MARIMO_SECRET: this.secret, LH_MARIMO_CAPABILITY: capability, PYTHONUTF8: "1", MPLBACKEND: "Agg",
           OMP_NUM_THREADS: "1", OPENBLAS_NUM_THREADS: "1", MKL_NUM_THREADS: "1", NUMEXPR_NUM_THREADS: "1",
         } });
+      child.stdin.on("error", () => {}); // a stop racing process exit may see EPIPE
+      this.runningGeneration = generation;
       child.stderr.on("data", data => { log = (log + data).slice(-1800); });
       child.once("error", error => { log = error.message; });
       const exited = (code: number | null, signal: NodeJS.Signals | null) => {
         if (this.server !== child) return;
+        this.recordHostExit(child, code, signal);
         this.server = undefined;
+        this.runningGeneration = undefined;
+        this.launchedWith = undefined;
         child.stderr.destroy();
         if (this.state.phase !== "idle") this.publish({ phase: "error", port: null, baseUrl: null,
           progressMessage: null, error: log || `Marimo exited (${signal ?? code})` });
       };
       child.once("exit", exited);
       child.once("close", exited);
+      this.recordSpawn(child, spawned);
     }
     const deadline = Date.now() + 25_000;
     while (Date.now() < deadline && this.server && !this.disposed) {
       const health = await this.healthCheck(baseUrl, 1200);
       if (health && this.server && !this.disposed) {
-        if (promotion) this.requirePermittedExtras(promotion);
-        return this.publish({ phase: "ready", baseUrl, marimoVersion: health.marimoVersion, installedPackages: health.packages,
-          progressMessage: null, error: null });
+        if (promotion) {
+          this.requirePermittedExtras(promotion);
+          const installed = new Set(health.packages.map(canonicalPackage));
+          if (promotion.some(name => !installed.has(canonicalPackage(name)))) throw new Error("Staged runtime missing a requested package");
+        }
+        const ready: RuntimeStatus = { ...this.state, phase: "ready", baseUrl, marimoVersion: health.marimoVersion,
+          installedPackages: health.packages, progressMessage: null, error: null };
+        return promotion ? ready : this.publish(ready); // do not announce a new live endpoint until pointer commit
       }
       await delay(120);
     }
@@ -1229,8 +1324,10 @@ export class MarimoRuntime {
     if (!child?.pid) return;
     try {
       const exited = once(child, "exit");
-      killTree(child, false);
-      if (!windows && !await Promise.race([exited, delay(1200, null, { ref: false })])) killTree(child, true);
+      this.expectedStop = child;
+      if (child.stdin?.writable) child.stdin.end("Q");
+      if (await Promise.race([exited, delay(5000, null, {ref:false})])) return;
+      this.forceStop(child);
       if (!await Promise.race([exited, delay(3000, null, { ref: false })])) {
         throw new Error("Marimo did not exit after forced shutdown");
       }
@@ -1250,33 +1347,35 @@ export class MarimoRuntime {
         return this.start();
       }
       const previous = this.env;
-      this.env = {active:previous.pending!};
+      const next = {active:previous.pending!};
+      let ready: RuntimeStatus;
       try {
-        await this.start(previous.packages);
+        ready = await this.start(previous.packages, next.active);
+        this.checkAlive();
         this.requirePermittedExtras(previous.packages ?? []);
-        writeEnvPointer(this.directory,this.env);
-        this.publish({pendingPackages:[]});
-        if (previous.active !== ".venv") await fs.promises.rm(join(this.directory,previous.active),{recursive:true,force:true,maxRetries:2}).catch(()=>{});
-        return this.state;
+        writeEnvPointer(this.directory,next);
       } catch (error) {
-        this.env = previous;
         if (!this.suspended && !this.disposed) await this.start();
         throw error;
       }
+      this.env = next;
+      this.publish({...ready,pendingPackages:[]});
+      await this.removeGeneration(previous.active);
+      return this.state;
     });
   }
 
   resume() { this.suspended=false; }
   async suspend() {
     this.suspended=true;
-    if (this.installer) killTree(this.installer,true);
+    if (this.installer) this.forceStop(this.installer);
     await this.stop();
     await this.queue;
     if (this.server) await this.stop();
   }
   async dispose() {
     this.disposed = true;
-    if (this.installer) killTree(this.installer, true);
+    if (this.installer) this.forceStop(this.installer);
     try {
       await this.stop();
       await this.queue;

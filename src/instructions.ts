@@ -8,7 +8,7 @@ export function buildTeacherInstructions(settings: PluginSettings): string {
 
 Ask one mo.md question (LaTeX), invite a prediction, name what to try, link views and show a reactive takeaway.
 
-Match the concept to the strongest widget, not a generic slider + plot:
+Match concept to widget:
 Equations/coefficients/curves → TangleLatex: scrub KaTeX numbers (≤55 visible chars); live values vs committed_values ghost curve
 Proofs/algebraic derivations → FormulaAnimation
 Angles/phase/polar/unit circle → CircularSlider/CircularRangeSlider
@@ -29,9 +29,9 @@ Playback → PlaySlider; inline choices/constants → TangleChoice/TangleSlider
 Slow fits/tabs → @mo.cache, mo.lazy, mo.ui.form
 
 Always call marimo_widget_help before unfamiliar widgets. Wrap wigglystuff in mo.ui.anywidget. Prefer lh_plotly for interactive plots (lh_mpl for vector fields/diagrams). Fix axis ranges while scrubbing. Wrap controls; fluid plots at 320px. No raw HTML SVG.
-Preinstalled: numpy, scipy, scikit-learn, pandas, plotly, altair, matplotlib, networkx, wigglystuff (synthesize sample images with numpy; pass packages=[...] for extras).
+Preinstalled: numpy, scipy, scikit-learn, pandas, plotly, altair, matplotlib, networkx, wigglystuff; synthesize images with numpy.
 Helpers: lh_dark(), lh_palette(), lh_scatter_xy(w), lh_graph_from(w), lh_mpl() not pyplot, lh_plotly(fig,height=360) (selectable=True only for selection).
-Unfenced Python; app header/footer automatic. @app.cell then def _(...): with dependencies as arguments. Import marimo as mo + libs in cell 1. Create controls upstream, read values downstream. Define globals once, prefix locals _, return exported tuples. Assign view in if/else; put unnested view before bare return (never display inside if/else). Bound grids/samples; n_jobs=1. Fix errors and retry. Iterate same ID via marimo_read_visualizer + marimo_update_visualizer.`;
+Unfenced Python; app header/footer automatic. @app.cell then def _(...): with dependencies as arguments. Import marimo as mo + libs in cell 1. Controls upstream, values downstream. Define globals once, prefix locals _, return exported tuples. Assign view in if/else; put unnested view before bare return (never display inside if/else). Bound grids/samples; n_jobs=1. Fix errors and retry. Read latest via marimo_read_visualizer. Use marimo_update_visualizer with expectedRevision and a unique literal edit:{before,after} or code.`;
 }
 
 const WIDGET_RECIPES = {
@@ -64,12 +64,11 @@ const WIDGET_RECIPES = {
   layout: `mo.vstack([prompt, mo.hstack([a,b], justify="start", wrap=True), chart, caption]). Use mo.ui.tabs({"Plot":chart,"Data":table}) or mo.accordion({"Details":details}) (not mo.ui.accordion). mo.md("Set {a}").batch(a=control) creates a composite; read its .value["a"] downstream. Avoid fixed widths in the 320px panel.`,
   predict: `Standalone predict → observe → explain recipe (marimo only): display prediction = mo.ui.radio(["Increases", "Decreases", "Unchanged"], label="Predict the change in kinetic energy when speed doubles").form(submit_button_label="Commit prediction") and explore = mo.ui.checkbox(label="Skip prediction and explore"). In a downstream cell reveal only when prediction.value is not None or explore.value. For mass 2 kg and speed 1 → 2 m/s, show "Kinetic energy: 1 J → 4 J" beside the plot. Invite an explanation; never send the prediction automatically.`,
   reference: `Freeze seed, parameters, units and initial state for a reference trial. Compare the changed trial on identical axes; display both values and their signed difference in text. Change one parameter at a time. Keep replay separate from resampling.`,
-  saddle: `Standalone saddle trial (ordinary marimo): for surface 0, 1 or 2 choose (a,b,s) from [(0.5,-0.5,1),(-0.7,0.3,-1),(0,0,1)]. f(x,y)=s*(x*x-2*a*x-y*y+2*b*y). Two mo.ui.slider(-2.,2.,step=0.1,show_value=True) controls let the learner locate the point where both slopes vanish and classify each axis curvature. Show a textual value alongside the plot. When enabled, the native saddle teaching question uses the same surfaces. Notebook exports require no host hook.`,
 };
 
 type Recipe = keyof typeof WIDGET_RECIPES;
 const aliases: Record<string, Recipe> = {
-  prediction: "predict", predictobserveexplain: "predict", poe: "predict", baseline: "reference", ghost: "reference", assessment: "saddle",
+  prediction: "predict", predictobserveexplain: "predict", poe: "predict", baseline: "reference", ghost: "reference", assessment: "predict",
   puck: "chartpuck", grid: "griddraw", graph: "edgedraw", scatter: "scatterwidget",
   heatmap: "heatmapselect", play: "playslider", distribution: "tangledistribution",
   choice: "tanglechoice", brush: "altair", altairbrush: "altair", altairchart: "altair",

@@ -71,9 +71,9 @@ Switch LearnHarness to light mode or lock a theme in **Settings**. Inline `Tangl
 - LearnHarness `0.9.0` or newer
 - Either [`uv`](https://docs.astral.sh/uv/) (recommended for faster first-run setup) or Python `3.10` or newer with `venv` and `pip` on your `PATH`
 
-**Execution is off by default, including upgrades from older settings.** A virtual environment isolates dependencies, not permissions. Validation runs generated Python, and displaying the notebook executes it again. Both can read or change files, access networks and start processes as your user. There is no OS sandbox. Do not enable this mode for untrusted content.
+**Execution is off by default. Upgrading a settings file that predates explicit trust does not turn it on.** A virtual environment isolates dependencies, not permissions. Validation runs generated Python, and displaying the notebook executes it again. Both can read or change files, access networks and start processes as your user. There is no OS sandbox. Do not enable this mode for untrusted content.
 
-If you accept this, turn on **Trust local Python execution** under **Settings → Plugins → Marimo Visualizer**. The first trusted request prepares the environment inside the plugin data directory. If `uv` is present, the plugin uses `uv venv` and `uv pip install`. Otherwise, it falls back automatically to `python -m venv` and `python -m pip install`.
+A blocked card can open settings for review. Opening settings does not grant trust or run code. After you grant trust, saved cards can load; a failed creation request must be retried. If you accept this, turn on **Trust local Python execution** under **Settings → Plugins → Marimo Visualizer**. The first trusted request prepares the environment inside the plugin data directory. If `uv` is present, the plugin uses `uv venv` and `uv pip install`. Otherwise, it falls back automatically to `python -m venv` and `python -m pip install`.
 
 ## Install
 
@@ -110,9 +110,9 @@ When enabled, the plugin registers five tools for both the `teacher` and `practi
 | Tool | Purpose |
 | --- | --- |
 | `marimo_visualize` | Validate a marimo notebook, save it, and display it inline in the active chat. |
-| `marimo_update_visualizer` | Supply `expectedRevision` plus new `code` or one literal `edit: {before, after}` with a unique anchor. Updates validate before committing. |
+| `marimo_update_visualizer` | Supply `expectedRevision` plus new `code` or one literal `edit: {before, after}` with an exact, unique anchor in the stored source. Read the latest revision first. Updates validate before committing. |
 | `marimo_read_visualizer` | Read the current or specified `revision` in this chat. Optionally request a 1-based `startLine` and `lineCount` from 1–200. |
-| `marimo_widget_help` | Return tested usage recipes for 26 widget and layout topics across `marimo` and `wigglystuff`. |
+| `marimo_widget_help` | Retrieve widget and layout usage recipes, including portable `predict` (predict → observe → explain) and `reference` (matched baseline) experiments. |
 | `marimo_install_package` | Stage packages from the default set or learner-approved extra distribution names. New packages in a live environment require an explicit restart. |
 
 Full replacements and small patches both create a new notebook revision. Control values and keyboard focus may reset. A stale expected revision or ambiguous edit refuses the write; re-read before retrying. **An earlier chat card follows the newest saved revision**; it is not an immutable transcript snapshot. Its Source and Download actions fetch the exact revision displayed when the action starts, not necessarily the one originally created by that message. To recover a particular historical version, call `marimo_read_visualizer` with its revision number before pruning; an unavailable revision fails instead of returning newer code.
@@ -139,18 +139,17 @@ Open **Settings** > **Plugins** > **Marimo Visualizer** to adjust plugin behavio
 | Setting | Default | Behavior |
 | --- | --- | --- |
 | **Trust local Python execution** | Off | Refuses validation, live rendering and installs until enabled. Turning it off stops live sessions. Source and downloads remain available. |
-| **Approved extra Python packages** | Empty | At most eight reviewed distribution names. Name approval is not a signed wheel or transitive lock. Removing a name blocks new plugin install requests **and activation of a staged package with that name**, including across restarts. This does not uninstall previously active packages or undo installer actions. |
-| **Saddle-point assessment pilot** | Off | Opt in to a native teaching question with an explicit response. No background notebook telemetry. |
+| **Approved extra Python packages** | Empty | At most eight reviewed distribution names. Name approval is not a signed wheel or transitive lock. Removing a staged name discards the whole pending batch; revoked names cannot be activated across restarts. This does not uninstall previously active packages or undo installer actions. |
 | **Appearance** | `Auto` | Follow the LearnHarness theme or lock notebooks to `Light` or `Dark`. |
 | **Prefer Marimo over built-in HTML demos** | Enabled | Steer teaching and practice agents to call `marimo_visualize` instead of the built-in HTML `demo` tool. |
 | **Show Python source drawer** | Enabled | Add an expandable source viewer and copy action to inline visualizer cards. |
 | **Disconnected session retention** | `2 minutes` | Keep idle Python kernels in memory for `1`, `2`, `5`, or `10` minutes after you leave a chat. |
 
-Only one cooperating plugin activation may use a data directory at a time. If an unclean shutdown leaves an activation claim, quit all LearnHarness instances, confirm no notebook host, kernel or installer for this directory remains, and back up your data before clearing that stale claim. Do not remove it while another instance is running.
+Only one plugin instance can own a local data directory. After a crash, reopen LearnHarness. If it cannot prove the old instance and its notebook processes are gone, follow the recovery message: close LearnHarness, reboot the computer, and reopen the app. Opening once before reboot lets this version mark an older, unversioned claim. Do not delete hidden claim files or kill a process based only on a saved PID. A plugin or app restart alone is not an OS reboot.
 
 In **Notebook maintenance**, turn off Python and wait for shutdown before removing files. Download a backup of anything important. Deletion removes the notebook from the index, attempts to unlink each revision, and reports failures. The separate, confirmed prune action keeps the last five revisions per notebook; older downloads can then fail. It skips unrecognized files. Neither action is secure erasure.
 
-Below the settings rows, the **Python runtime** panel shows runtime health, whether `uv` or `pip` manages the environment, the installed `marimo` version, and a **Restart** button. Expand the package disclosure to inspect installed Python packages.
+Below the settings rows, the **Python runtime** panel shows runtime health, whether `uv` or `pip` manages the environment, the installed `marimo` version, and a **Restart** button. A **Restart required** notice distinguishes saved server settings (session retention and source visibility) from the currently running configuration. Restarting ends existing kernels. The panel lists any staged names separately from installed packages; **Discard staged packages** abandons that pending batch without stopping sessions or uninstalling active packages. Discard also works with Python turned off.
 
 ## Size and measured performance
 
@@ -181,7 +180,7 @@ npm run build
 npm run pack:release
 ```
 
-`npm test` runs 56 backend and frontend tests. `npm run pack:release` builds `dist/` and writes `release/marimo-visualizer-0.1.0.zip`.
+`npm test` runs backend, frontend, storage, source normalization and runtime policy regressions. `npm run pack:release` builds `dist/` and writes `release/marimo-visualizer-0.1.0.zip`.
 
 ## License
 

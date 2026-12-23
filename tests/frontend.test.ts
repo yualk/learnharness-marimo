@@ -277,7 +277,7 @@ function bridge() {
 
 // Drive the real card subscription and bridge without running a browser or a Python process.
 async function mountedCard(lazy = false, visualizers: VisualizerRecord[] = [first], state = "output-available",
-  trustLocalPython = true, ui?: Parameters<typeof toolRenderer>[2]) {
+  trustLocalPython = true, ui?: Parameters<typeof toolRenderer>[2], openSettings?: () => void) {
   const api = bridge();
   const host = { dark: false, color: "#fff", width: 720 };
   let resize: (() => void) | undefined;
@@ -322,7 +322,7 @@ async function mountedCard(lazy = false, visualizers: VisualizerRecord[] = [firs
   class NodeElement extends EventTarget {
     ownerDocument = doc;
     dataset: Record<string, string> = {};
-    style = {};
+    style: { colorScheme?: string; color?: string } = {};
     classList = new Set<string>();
     className = "";
     hidden = false;
@@ -377,7 +377,7 @@ async function mountedCard(lazy = false, visualizers: VisualizerRecord[] = [firs
   const runtime = { ...initialState().runtime, phase: "ready", port: 9000, baseUrl: "http://127.0.0.1:9000" };
   api.requests[0]!.resolve({ ...initialState(), settings: { ...DEFAULT_SETTINGS, trustLocalPython }, runtime: lazy ? initialState().runtime : runtime, visualizers });
   await Promise.resolve();
-  const renderer = toolRenderer("visualize", api.store, ui);
+  const renderer = toolRenderer("visualize", api.store, ui, openSettings);
   renderer.mount(new NodeElement() as unknown as HTMLElement, {
     signal: api.activation.signal, state, output: { ...first, visualizerId: first.id },
   } as Parameters<typeof renderer.mount>[1]);
@@ -724,6 +724,61 @@ test("untrusted cards never prime, navigate or restart Python; source still work
       assert.equal(card.nodes.find(n => n.className === "lh-marimo-frame")?.dataset.inactive, "true");
     }
   }
+});
+
+test("Open Settings only opens the plugin settings, for a saved card or a failed first create", async t => {
+  for (const state of ["output-available", "output-error"]) {
+    let opens = 0;
+    const card = await mountedCard(true, [first], state, false, undefined, () => ++opens);
+    t.after(() => card.activation.abort());
+    const action = card.nodes.find(node => node.className === "lh-marimo-button" && node.textContent === "Open Settings")!;
+    if (state === "output-available") {
+      // The trust-off control must not disappear when an offscreen observation is delivered.
+      card.visible(false);
+      assert.equal(card.nodes.find(node => node.className === "lh-marimo-status")!.hidden, false);
+      assert.equal(card.nodes.find(node => node.title === "Reload")!.hidden, true);
+    }
+    assert.equal(action.hidden, false);
+    action.dispatchEvent(new Event("click"));
+    assert.equal(opens, 1);
+    assert.equal(card.store.state.settings.trustLocalPython, false);
+    assert.deepEqual(card.requests.map(r => r.op), [RPC_OPS.getState]);
+    assert.equal(card.warmups.length + card.frames.length, 0);
+    card.emit({ topic: TOPICS.settingsChanged, data: { ...DEFAULT_SETTINGS, trustLocalPython: true, revision: 5 } });
+    assert.equal(action.hidden, true);
+    card.activation.abort();
+    action.dispatchEvent(new Event("click"));
+    assert.equal(opens, 1);
+  }
+  const older = await mountedCard(false, [first], "output-available", false);
+  t.after(() => older.activation.abort());
+  assert.equal(older.nodes.some(n => n.textContent === "Open Settings"), false);
+  assert.match(older.nodes.find(n => n.className === "lh-marimo-progress")!.textContent, /Marimo Visualizer settings/);
+});
+
+test("source colors track the host across theme changes, independent of notebook override and trust", async t => {
+  const card = await mountedCard(false, [first], "output-available", true,
+    { async highlightCode() { return { status: "highlighted", ranges: [{ from: 0, to: 4, light: "#223344", dark: "#ddeeff" }] }; } });
+  t.after(() => card.activation.abort());
+  const drawer = card.nodes.find(node => node.className === "lh-marimo-drawer")!;
+  const pre = card.nodes.find(node => node.className === "lh-marimo-source")!;
+  card.nodes.find(node => node.title === "View Python Source")!.dispatchEvent(new Event("click"));
+  card.requests[1]!.resolve({ ...first, code: "pass" });
+  await flush();
+  assert.equal(pre.children[0]!.children[0]!.style.color, "light-dark(#223344, #ddeeff)");
+  assert.equal(drawer.style.colorScheme, "light");
+  card.emit({ topic: TOPICS.settingsChanged, data: { ...DEFAULT_SETTINGS, trustLocalPython: true, themeMode: "dark", revision: 3 } });
+  assert.equal(new URL(card.frames.at(-1)!.src).searchParams.get("theme"), "dark");
+  assert.equal(drawer.style.colorScheme, "light");
+  card.host.dark = true;
+  card.changed();
+  assert.equal(drawer.style.colorScheme, "dark");
+  card.emit({ topic: TOPICS.settingsChanged, data: { ...DEFAULT_SETTINGS, trustLocalPython: false, themeMode: "dark", revision: 4 } });
+  card.host.dark = false;
+  card.changed();
+  assert.equal(drawer.style.colorScheme, "light");
+  assert.equal(card.nodes.find(n => n.className === "lh-marimo-stage")!.style.colorScheme, "light");
+  assert.equal(card.requests.length, 2);
 });
 
 test("download and source refuse stale or mismatched results without exposing a different revision", async t => {

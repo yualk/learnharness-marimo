@@ -24,13 +24,10 @@ export function renderSettings(container: HTMLElement, signal: AbortSignal, stor
         description: "Off by default. Validation and live notebooks can read or change your files, use the network and start processes. Turning this off stops all live notebooks.",
         value: state.settings.trustLocalPython, disabled, onChange: value => save({ trustLocalPython: value }) },
       { key: "allowedExtraPackages", type: "text", label: "Approved extra Python packages",
-        description: "Comma-separated distribution names (up to eight). Review each dependency; an installer can run code with your permissions.",
+        description: "Up to eight comma-separated names. Installers run with your permissions. Revoking a staged name discards the entire pending batch, not the active environment.",
         value: state.settings.allowedExtraPackages.join(", "), disabled,
         validate: value => { try { parseNames(value); } catch (e) { return message(e); } },
         onChange: value => save({ allowedExtraPackages: parseNames(value) }) },
-      { key: "enableSaddleAssessment", type: "toggle", label: "Enable the saddle-point assessment pilot",
-        description: "Lets the tutor offer a native coordinate question. Nothing is sent from your notebooks.",
-        value: state.settings.enableSaddleAssessment, disabled, onChange: value => save({ enableSaddleAssessment: value }) },
       {
         key: "themeMode",
         type: "dropdown",
@@ -58,7 +55,7 @@ export function renderSettings(container: HTMLElement, signal: AbortSignal, stor
         key: "includeCode",
         type: "toggle",
         label: "Show Python source drawer",
-        description: "Allow expanding and copying the generated Python notebook source on inline visualizer cards.",
+        description: "Show source on chat cards. If a server is running, its own source setting changes only after restart.",
         value: state.settings.includeCode,
         disabled,
         onChange: checked => save({ includeCode: checked }),
@@ -67,7 +64,7 @@ export function renderSettings(container: HTMLElement, signal: AbortSignal, stor
         key: "sessionTtlSeconds",
         type: "dropdown",
         label: "Disconnected session retention",
-        description: "How long idle Python kernels stay warm in memory after leaving a chat.",
+        description: "How long disconnected kernels stay warm. Applies at next server start.",
         value: String(state.settings.sessionTtlSeconds),
         disabled,
         options: [1, 2, 5, 10].map(minutes => ({
@@ -93,27 +90,38 @@ export function renderSettings(container: HTMLElement, signal: AbortSignal, stor
     label: "Restart",
     size: "sm",
     variant: "outline",
-    async onClick() {
-      if (busy || signal.aborted || !store.state.settings.trustLocalPython) return;
-      busy = true;
-      restart.update({ disabled: true });
-      try {
-        if (store.state.runtime.phase === "error") await store.ensureReady();
-        else await store.restart(signal);
-      } catch (error) {
-        if (!signal.aborted) {
-          progress.classList.add("lh-marimo-error");
-          progress.textContent = message(error);
-        }
-      } finally {
-        busy = false;
-        if (!signal.aborted) restart.update({ disabled: !store.state.settings.trustLocalPython });
-      }
-    },
+    onClick: () => void runtimeAction("restart"),
   }, { signal });
-
   const progress = element(runtime, "div", "muted");
   progress.setAttribute("role", "status");
+  const notice = element(runtime, "div", "muted");
+  notice.setAttribute("role", "status");
+  const discard = button(runtime, "Discard staged packages", signal, () => void runtimeAction("discard"));
+  function updateRuntimeActions(state: PluginStore["state"]) {
+    const blocked = busy || !state.loaded || state.loading || !!state.error;
+    const pending = !!state.runtime.pendingPackages?.length;
+    restart.update({ disabled: blocked || !state.settings.trustLocalPython,
+      label: state.runtime.phase === "error" && !pending ? "Retry" : "Restart" });
+    discard.hidden = !pending;
+    discard.disabled = blocked || !pending;
+  }
+  async function runtimeAction(which: "restart" | "discard") {
+    const state = store.state;
+    if (signal.aborted || busy || !state.loaded || state.loading || state.error) return;
+    if (which === "discard" ? !state.runtime.pendingPackages?.length : !state.settings.trustLocalPython) return;
+    busy = true;
+    updateRuntimeActions(state);
+    try {
+      if (which === "discard") await store.discardStagedPackages(signal);
+      else if (state.runtime.phase === "error" && !state.runtime.pendingPackages?.length) await store.ensureReady();
+      else await store.restart(signal);
+    } catch (e) {
+      if (!signal.aborted) { progress.classList.add("lh-marimo-error"); progress.textContent = message(e); }
+    } finally {
+      busy = false;
+      if (!signal.aborted) updateRuntimeActions(store.state);
+    }
+  }
 
   const pkgWrap = element(runtime, "div", "runtime-packages");
   let packagesExpanded = false;
@@ -192,14 +200,19 @@ export function renderSettings(container: HTMLElement, signal: AbortSignal, stor
 
     const current = state.runtime;
     badge.update({ text: runtimeLabel(current) });
-    restart.update({ disabled: busy || !state.settings.trustLocalPython, label: current.phase === "error" ? "Retry" : "Restart" });
+    updateRuntimeActions(state);
     const envKind = current.packageManager === "pip" ? "Local Python (pip)"
       : current.packageManager === "uv" ? "Local uv"
       : "Local Python";
     version.textContent = current.marimoVersion
       ? `${envKind} environment · marimo ${current.marimoVersion}`
       : "Local Python environment (uses uv if available, otherwise Python + pip)";
-    progress.textContent = current.error || current.progressMessage || (current.pendingPackages?.length ? "Packages staged. Restart to adopt them; live sessions will stop." : "");
+    progress.textContent = current.error || current.progressMessage || "";
+    notice.textContent = [
+      current.restartRequired ? "Restart required to apply saved session retention or source settings." : "",
+      current.pendingPackages?.length ? `Staged: ${current.pendingPackages.join(", ")}. Restart to activate, or discard to keep the current environment.` : "",
+      current.restartRequired || current.pendingPackages?.length ? "Restart stops live sessions." : "",
+    ].filter(Boolean).join(" ");
     progress.classList.toggle("lh-marimo-error", !!current.error);
 
     const next = current.installedPackages;

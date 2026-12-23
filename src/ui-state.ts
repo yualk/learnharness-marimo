@@ -146,5 +146,6 @@ export class PluginStore {
   installPackages(packages: string[], signal?: AbortSignal) {
     return this.request(RPC_OPS.installPackages, { packages }, signal);
   }
+  discardStagedPackages(signal?: AbortSignal) { return this.request(RPC_OPS.discardStagedPackages, undefined, signal); }
   restart(signal?: AbortSignal) { return this.request(RPC_OPS.restart, undefined, signal); }
 }
