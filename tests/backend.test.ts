@@ -723,6 +723,144 @@ def _(
       // standalone Python test runs. A failing process still fails this check.
       await promisify(execFile)(runtime["python"], ["-I", file], { timeout: 20_000, windowsHide: true });
     });
+    await t.test("Poka-Yoke layout validator blocks jitter, dead-space, and capped-chart regressions", async () => {
+      const check = async (src: string) => runtime.validateCode(normalizeNotebookSource(src).code);
+      const remount = await check(`@app.cell
+def _():
+    import marimo as mo
+    return (mo,)
+
+@app.cell
+def _(mo):
+    mat = mo.ui.matrix([[1.0, 0.0], [0.0, 1.0]])
+    return (mat,)
+
+@app.cell
+def _(mat, mo):
+    _v = mat.value
+    mo.hstack([mat, mo.md(str(_v))])
+    return`);
+      assert.equal(remount.ok, false);
+      assert.equal(remount.stage, "layout");
+      assert.match(remount.error ?? "", /\[no-widget-remount\]/);
+
+      const stacked = await check(`@app.cell
+def _():
+    import marimo as mo
+    import plotly.graph_objects as go
+    return go, mo
+
+@app.cell
+def _(mo):
+    mat = mo.ui.matrix([[1.0, 0.0], [0.0, 1.0]])
+    mat
+    return (mat,)
+
+@app.cell
+def _(go, lh_plotly, mat):
+    _f = go.Figure(go.Scatter(x=[0, 1], y=[0, mat.value[0][0]]))
+    lh_plotly(_f)
+    return`);
+      assert.equal(stacked.ok, false);
+      assert.equal(stacked.stage, "layout");
+      assert.match(stacked.error ?? "", /\[side-by-side-panes\]/);
+
+      const dynamicAxis = await check(`@app.cell
+def _():
+    import marimo as mo
+    import plotly.graph_objects as go
+    return go, mo
+
+@app.cell
+def _(mo):
+    s = mo.ui.slider(1, 5, value=2)
+    s
+    return (s,)
+
+@app.cell
+def _(go, lh_plotly, s):
+    _f = go.Figure(go.Scatter(x=[0, 1], y=[0, s.value]))
+    _f.update_yaxes(range=[0, max(5, s.value * 2)])
+    lh_plotly(_f)
+    return`);
+      assert.equal(dynamicAxis.ok, false);
+      assert.equal(dynamicAxis.stage, "layout");
+      assert.match(dynamicAxis.error ?? "", /\[locked-axes\]/);
+
+      const cappedChart = await check(`@app.cell
+def _():
+    import marimo as mo
+    import plotly.graph_objects as go
+    return go, mo
+
+@app.cell
+def _(go, lh_plotly, mo):
+    _f = go.Figure(go.Scatter(x=[0, 1], y=[0, 1]))
+    mo.style(lh_plotly(_f), flex="0 1 450px")
+    return`);
+      assert.equal(cappedChart.ok, false);
+      assert.equal(cappedChart.stage, "layout");
+      assert.match(cappedChart.error ?? "", /\[fluid-charts\]/);
+
+      const loneSquare = await check(`@app.cell
+def _():
+    import marimo as mo
+    import plotly.graph_objects as go
+    from wigglystuff import GridDraw
+    return GridDraw, go, mo
+
+@app.cell
+def _(GridDraw, lh_pane, mo):
+    g = mo.ui.anywidget(GridDraw(rows=4, cols=4, width=220, height=220))
+    lh_pane(g, "left", width="260px")
+    return (g,)
+
+@app.cell
+def _(g, go, lh_pane, lh_plotly):
+    _f = go.Figure(go.Scatter(x=[0, 1], y=[0, len(g.dots)]))
+    _f.update_yaxes(range=[0, 5], scaleanchor="x", scaleratio=1)
+    lh_pane(lh_plotly(_f), "right")
+    return`);
+      assert.equal(loneSquare.ok, false);
+      assert.equal(loneSquare.stage, "layout");
+      assert.match(loneSquare.error ?? "", /\[fill-wide-stage\]/);
+
+      const hiddenAnim = await check(`@app.cell
+def _():
+    import marimo as mo
+    from wigglystuff import FormulaAnimation
+    return FormulaAnimation, mo
+
+@app.cell
+def _(FormulaAnimation, mo):
+    mo.accordion({"Steps": mo.ui.anywidget(FormulaAnimation(steps=[{"tex": "x=1", "note": "a"}]))})
+    return`);
+      assert.equal(hiddenAnim.ok, false);
+      assert.equal(hiddenAnim.stage, "layout");
+      assert.match(hiddenAnim.error ?? "", /\[expanded-derivations\]/);
+
+      const compliant = await check(`@app.cell
+def _():
+    import marimo as mo
+    import plotly.graph_objects as go
+    return go, mo
+
+@app.cell
+def _(lh_pane, mo):
+    mat = mo.ui.matrix([[1.0, 0.0], [0.0, 1.0]])
+    lh_pane(mat, "left", width="280px")
+    return (mat,)
+
+@app.cell
+def _(go, lh_pane, lh_plotly, mat):
+    _f = go.Figure(go.Scatter(x=[0, 1], y=[0, mat.value[0][0]]))
+    _f.update_xaxes(range=[0, 2])
+    _f.update_yaxes(range=[-3, 3])
+    lh_pane(lh_plotly(_f), "right")
+    return`);
+      assert.equal(compliant.ok, true, compliant.error);
+      assert.deepEqual(compliant.warnings, []);
+    });
     const validation = await runtime.validateCode(`\ufeff${draft.code}`);
     t.diagnostic(`sample: ${validation.durationMs} ms · warnings: ${validation.warnings.join("; ")}`);
     assert.equal(validation.ok, true, validation.error);

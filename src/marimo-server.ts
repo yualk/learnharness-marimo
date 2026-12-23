@@ -151,6 +151,7 @@ async def warmup(request):
 BRIDGE_HTML = preloads + r'''<style>
 :root {
   color-scheme: light; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+  --content-width: 100% !important; --content-width-medium: 100% !important;
   --lh-bg: #fcfcfa; --lh-fg: #18181b; --lh-muted: #f1f2f3; --lh-muted-fg: #52525b;
   --lh-border: #d8dadd; --lh-tangle: #0369a1; --lh-tangle-border: rgba(3,105,161,0.5);
   --lh-body: var(--lh-sans, Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif);
@@ -172,9 +173,8 @@ html.lh-embed, .lh-embed body, .lh-embed #root, .lh-embed #App {
   font-family: var(--lh-body); font-variant-numeric: tabular-nums;
 }
 .lh-embed, .lh-embed * { scrollbar-width: thin; scrollbar-color: var(--lh-border) transparent; }
-.lh-embed #App { padding: 0.8rem 1rem 1rem !important; max-width: 100% !important; }
-.lh-embed #App > div { padding: 0 !important; min-width: 0; }
-.lh-embed.lh-inline #App > div { width: 100% !important; max-width: 78rem !important; margin-inline: auto !important; }
+.lh-embed #App { padding: 0.9rem 1.25rem 1rem !important; max-width: 100% !important; }
+.lh-embed #App > div { width: 100% !important; max-width: 100% !important; padding: 0 !important; min-width: 0; }
 .lh-embed #App > div > .pb-24 { padding-bottom: 0 !important; }
 .lh-embed #App .marimo-cell { background: transparent !important; }
 .lh-embed #App :is(.markdown, p, li, h1, h2, h3) { font-family: var(--lh-body); color: inherit; }
@@ -203,13 +203,16 @@ html.lh-embed, .lh-embed body, .lh-embed #root, .lh-embed #App {
 .lh-embed marimo-button[data-kind*="neutral"] button:hover,
 .lh-embed button[data-kind*="neutral"]:hover { background: color-mix(in srgb, var(--lh-muted), var(--lh-fg) 8%) !important; }
 .lh-embed .output-area { overflow-x: auto; }
-@media (min-width: 780px) {
+@media (min-width: 820px) {
   .lh-embed #App .flex.flex-col:has(> .marimo-cell [data-lh-pane="left"]):has(> .marimo-cell [data-lh-pane="right"]) {
     display: grid !important;
     grid-template-columns: minmax(min-content, max-content) minmax(0, 1fr);
-    column-gap: 1.25rem;
-    row-gap: 0.45rem;
+    column-gap: clamp(1.25rem, 2vw, 2rem);
+    row-gap: 0.5rem;
     align-items: center;
+  }
+  .lh-embed #App .flex.flex-col:has(> .marimo-cell [data-lh-pane="left"]):has(> .marimo-cell [data-lh-pane="right"]) > .marimo-cell:not(:has(.output-area *)) {
+    display: none !important;
   }
   .lh-embed #App .flex.flex-col:has(> .marimo-cell [data-lh-pane="left"]):has(> .marimo-cell [data-lh-pane="right"]) > .marimo-cell {
     grid-column: 1 / -1;
@@ -250,16 +253,20 @@ html.lh-embed, .lh-embed body, .lh-embed .marimo, :host, :host .marimo {
 :is([style*="flex-direction: row"], [style*="flex-direction:row"]) > :not(.latex-tangle, .formula-animation) {
   min-width: 0 !important; max-width: 100%; box-sizing: border-box;
 }
-/* Marimo serializes hstack as flex-flow: wrap; an SVG's old width must not set the next flex minimum. */
+/* Marimo serializes hstack as flex-flow: wrap; an SVG's old width must not set the next flex minimum,
+   while wrapping plot rows keep a 22.5rem floor so paired charts wrap cleanly instead of crushing titles. */
 :is([style*="flex-flow: wrap"], [style*="flex-direction: row"]) > :is(div:has(> marimo-ui-element > marimo-plotly), marimo-ui-element:has(> marimo-plotly)) {
   min-width: 0; max-width: 100%; flex: 1 1 0;
   @media (max-width: 640px) { flex: 1 1 100% !important; }
+}
+:is([style*="flex-flow: wrap"], [style*="flex-wrap: wrap"]) > :is(div:has(> marimo-ui-element > marimo-plotly), marimo-ui-element:has(> marimo-plotly)) {
+  min-width: min(100%, 22.5rem) !important;
 }
 @media (max-width: 640px) {
   [style*="flex-direction: row"]:has(> div > marimo-ui-element > marimo-plotly, > marimo-ui-element > marimo-plotly) { flex-wrap: wrap !important; }
 }
 marimo-plotly { display: block !important; width: 100%; min-width: 0; container-type: inline-size; }
-marimo-plotly.lh-single-plot { max-width: 66rem; margin-inline: auto; }
+marimo-plotly.lh-single-plot { max-width: 100%; }
 marimo-plotly.lh-managed {
   height: var(--lh-plot-height) !important; min-height: var(--lh-plot-height) !important; flex-shrink: 0;
 }
@@ -288,9 +295,16 @@ marimo-stat, marimo-stat .text-card-foreground, :host(marimo-stat) .text-card-fo
 .admonition.neutral { --admonition-heading-color: var(--lh-muted-fg) !important; }
 .admonition:is(.info,.success,.warning,.danger) { border-inline-start-color: var(--admonition-heading-color) !important; }
 marimo-table { display: block; overflow-x: auto; inline-size: 100%; }
-marimo-matrix { display: inline-block; max-width: 100%; overflow: visible !important; font-size: 1.05rem; }
+marimo-matrix { display: inline-block; max-width: 100%; overflow: visible !important; }
 :host(marimo-matrix) > *, :host(marimo-matrix) [class*="overflow"] { overflow: visible !important; max-height: none !important; }
-:host(marimo-matrix) input { font-size: 1rem !important; }
+:host(marimo-matrix) table { border-collapse: collapse !important; border-spacing: 0 !important; }
+:host(marimo-matrix) td {
+  min-width: 5rem !important; height: 2.9rem !important; padding: 0.35rem 0.8rem !important;
+  font-size: 1.2rem !important; font-weight: 600 !important; font-variant-numeric: tabular-nums;
+}
+:host(marimo-matrix) input { font-size: 1.2rem !important; font-weight: 600 !important; }
+:host(marimo-matrix) td.bracket-l:before { border-left-width: 2.5px !important; }
+:host(marimo-matrix) td.bracket-r:after { border-right-width: 2.5px !important; }
 .matrix-container.edgedraw .label {
   paint-order: stroke; stroke: var(--lh-bg); stroke-width: 4.5px; stroke-linejoin: round; font-weight: 600;
 }
@@ -403,11 +417,11 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      return {width: Math.round(w), height: paired};
    }
    if (layout?.meta?.lhSquare) {
-     const sqCap = expandedBudget ? Math.min(expandedBudget, 600) : Math.min(460, Math.max(base, 420));
+     const sqCap = expandedBudget ? Math.min(expandedBudget, 640) : Math.min(450, Math.max(base, 430));
      const height = width < 400
        ? Math.max(240, Math.min(base, Math.round(width * 0.92)))
        : Math.max(base, Math.min(sqCap, Math.round(width * 0.86)));
-     const cappedW = Math.min(width, height + 76);
+     const cappedW = width > height + 96 ? Math.min(width, height + 84) : width;
      return {width: Math.round(cappedW), height};
    }
    const inlineCap = Math.min(440, Math.round(base * 1.18));
@@ -1217,67 +1231,145 @@ async def source_request(request):
         ADMISSION.release()
 
 def audit_layout_quality(tree):
-    issues = []
-    widget_ctors = {'GridDraw', 'EdgeDraw', 'ScatterWidget', 'HeatmapSelect', 'ChartPuck', 'TangleLatex', 'TangleDistribution', 'BezierCurve', 'SplineDraw'}
-    widget_reads = {'value', 'values', 'dots', 'lines', 'links', 'data_as_X_y', 'points', 'pinned_cell', 'params'}
+    errors = []
+    warnings = []
+    canvas_ctors = {'GridDraw', 'EdgeDraw', 'ScatterWidget', 'HeatmapSelect', 'ChartPuck', 'BezierCurve', 'SplineDraw'}
+    fixed_canvas_ctors = {'GridDraw', 'EdgeDraw', 'ScatterWidget', 'BezierCurve', 'ThreeWidget'}
+    widget_ctors = canvas_ctors | {'TangleLatex', 'TangleDistribution'}
+    widget_reads = {'value', 'values', 'dots', 'lines', 'links', 'data_as_X_y', 'points', 'pinned_cell', 'params', 'x', 'y'}
+    control_ctors = widget_ctors | {'slider', 'range_slider', 'number', 'matrix', 'anywidget', 'dropdown', 'radio', 'checkbox'}
     widget_vars = set()
+    canvas_vars = set()
+    matrix_vars = set()
+    plotly_vars = set()
     has_left_pane = False
     has_right_pane = False
-    has_plotly = False
+    has_tabs = False
+    has_controls = False
+    has_fixed_canvas = False
+    has_contour = False
+    has_heatmap = False
+    has_sklearn_predict = False
+    plotly_calls = 0
+    square_calls = 0
     cells = [n for n in tree.body if isinstance(n, ast.FunctionDef) and any(
         isinstance(d, ast.Attribute) and d.attr == 'cell' or (isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and d.func.attr == 'cell')
         for d in n.decorator_list
     )]
+
+    def _cname(call):
+        return call.func.id if isinstance(call.func, ast.Name) else (call.func.attr if isinstance(call.func, ast.Attribute) else '')
+
+    def _is_dynamic_bound(expr):
+        for sub in ast.walk(expr):
+            if isinstance(sub, ast.Call) and _cname(sub) in ('min', 'max'):
+                if any(isinstance(a, ast.Call) and _cname(a) == 'len' for a in ast.walk(sub)):
+                    continue
+                return True
+        return False
+
+    def _displays_bare_var(node, wname):
+        if isinstance(node, ast.Name):
+            return node.id == wname
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return any(_displays_bare_var(e, wname) for e in node.elts)
+        if isinstance(node, ast.Dict):
+            return any(_displays_bare_var(v, wname) for v in node.values if v is not None)
+        if isinstance(node, ast.IfExp):
+            return _displays_bare_var(node.body, wname) or _displays_bare_var(node.orelse, wname)
+        if isinstance(node, ast.Call) and _cname(node) in ('hstack', 'vstack', 'style', 'tabs', 'lh_pane'):
+            return any(_displays_bare_var(a, wname) for a in node.args)
+        return False
+
     for fn in cells:
         for node in ast.walk(fn):
             if isinstance(node, ast.Assign):
-                is_widget = False
+                is_widget = is_canvas = is_matrix = is_plotly = False
                 for sub in ast.walk(node.value):
                     if isinstance(sub, ast.Call):
-                        name = sub.func.id if isinstance(sub.func, ast.Name) else (sub.func.attr if isinstance(sub.func, ast.Attribute) else '')
-                        if name in widget_ctors or (isinstance(sub.func, ast.Attribute) and sub.func.attr == 'matrix'):
-                            is_widget = True
-                            break
-                if is_widget:
-                    for tgt in node.targets:
-                        if isinstance(tgt, ast.Name):
-                            widget_vars.add(tgt.id)
+                        name = _cname(sub)
+                        if name in widget_ctors: is_widget = True
+                        if name in canvas_ctors: is_canvas = True
+                        if isinstance(sub.func, ast.Attribute) and sub.func.attr == 'matrix':
+                            is_widget = is_canvas = is_matrix = True
+                        if name == 'lh_plotly': is_plotly = True
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name):
+                        if is_widget: widget_vars.add(tgt.id)
+                        if is_canvas: canvas_vars.add(tgt.id)
+                        if is_matrix: matrix_vars.add(tgt.id)
+                        if is_plotly: plotly_vars.add(tgt.id)
             if isinstance(node, ast.Call):
-                cname = node.func.id if isinstance(node.func, ast.Name) else (node.func.attr if isinstance(node.func, ast.Attribute) else '')
-                if cname == 'lh_pane':
+                cname = _cname(node)
+                if cname in control_ctors: has_controls = True
+                if cname in fixed_canvas_ctors: has_fixed_canvas = True
+                if cname == 'tabs': has_tabs = True
+                elif cname == 'Contour': has_contour = True
+                elif cname == 'Heatmap': has_heatmap = True
+                elif cname == 'predict': has_sklearn_predict = True
+                elif cname == 'lh_pane':
                     side = next((a.value for a in node.args[1:2] if isinstance(a, ast.Constant)), None) or next((k.value.value for k in node.keywords if k.arg == 'side' and isinstance(k.value, ast.Constant)), 'left')
-                    if side == 'left': has_left_pane = True
-                    elif side == 'right': has_right_pane = True
+                    if side == 'left':
+                        has_left_pane = True
+                        w_kw = next((k.value.value for k in node.keywords if k.arg == 'width' and isinstance(k.value, ast.Constant) and isinstance(k.value.value, str)), '')
+                        m_px = re.fullmatch(r'(\d+(?:\.\d+)?)px', w_kw.strip())
+                        if m_px and float(m_px.group(1)) < 240 and any(isinstance(sub, ast.Name) and sub.id in matrix_vars for sub in ast.walk(node)):
+                            warnings.append(f"Layout note [matrix-rail-width]: Matrix rail width='{w_kw}' is narrow; use >= 260px so matrix entries feel proportional beside paired charts.")
+                    elif side == 'right':
+                        has_right_pane = True
                 elif cname == 'lh_plotly':
-                    has_plotly = True
-                elif cname == 'accordion':
-                    if any(isinstance(sub, ast.Name) and sub.id == 'FormulaAnimation' or (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == 'FormulaAnimation') for sub in ast.walk(node)):
-                        issues.append('Keep FormulaAnimation derivations expanded below the fold instead of hiding them in mo.accordion.')
+                    plotly_calls += 1
                 elif cname in ('update_xaxes', 'update_yaxes'):
                     for kw in node.keywords:
-                        if kw.arg == 'range' and any(isinstance(sub, ast.Call) and ((isinstance(sub.func, ast.Name) and sub.func.id in ('max', 'min')) or (isinstance(sub.func, ast.Attribute) and sub.func.attr in ('max', 'min'))) for sub in ast.walk(kw.value)):
-                            issues.append(f'Dynamic axis range in {cname}(range=...) causes scrubbing jitter; lock fixed numeric bounds.')
+                        if kw.arg == 'scaleanchor':
+                            square_calls += 1
+                        if kw.arg == 'range' and _is_dynamic_bound(kw.value):
+                            errors.append(f"Layout rule [locked-axes]: Dynamic min/max axis range in {cname}(range=...) causes scrubbing jitter. Lock constant numeric bounds (e.g. range=[0, 10]).")
+                elif cname == 'accordion':
+                    if any((isinstance(sub, ast.Name) and sub.id == 'FormulaAnimation') or (isinstance(sub, ast.Call) and _cname(sub) == 'FormulaAnimation') for sub in ast.walk(node)):
+                        errors.append("Layout rule [expanded-derivations]: Keep FormulaAnimation expanded below the fold instead of hiding it inside mo.accordion (reserve accordions for raw data tables).")
+                elif cname == 'style' and node.args:
+                    first_arg = node.args[0]
+                    wraps_plotly = (
+                        (isinstance(first_arg, ast.Call) and _cname(first_arg) == 'lh_plotly')
+                        or (isinstance(first_arg, ast.Name) and first_arg.id in plotly_vars)
+                    )
+                    if wraps_plotly:
+                        for kw in node.keywords:
+                            val = kw.value.value if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str) else ''
+                            if kw.arg in ('width', 'max_width') and re.search(r'\d+px\b', val):
+                                errors.append(f"Layout rule [fluid-charts]: Do not cap lh_plotly(...) with fixed pixel {kw.arg}='{val}'; let charts expand fluidly (widths='equal' or flex='1 1 0') to fill available horizontal space.")
+                            elif kw.arg == 'flex' and re.match(r'\s*0\b', val):
+                                errors.append(f"Layout rule [fluid-charts]: Do not cap lh_plotly(...) with flex='{val}'; use flex='1 1 0' or mo.hstack(..., widths='equal') so charts fill wide screens without right-side dead space.")
+
     for fn in cells:
         params = {a.arg for a in fn.args.args}
-        used_widgets = params & widget_vars
+        used_widgets = params & canvas_vars
         if not used_widgets:
             continue
         read_in_cell = {node.value.id for node in ast.walk(fn) if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in used_widgets and node.attr in widget_reads}
         display_stmts = [s for s in fn.body if isinstance(s, ast.Expr)]
         for wname in sorted(read_in_cell):
-            if any(isinstance(sub, ast.Name) and sub.id == wname and not isinstance(getattr(sub, '_parent', None), ast.Attribute) for s in display_stmts for sub in ast.walk(s)):
-                # Only warn if the bare widget name appears inside a layout call (hstack/vstack/tabs) in the display expression
-                if any(isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr in ('hstack', 'vstack', 'style') and any(isinstance(sub, ast.Name) and sub.id == wname for sub in ast.walk(call)) for s in display_stmts for call in ast.walk(s)):
-                    issues.append(f"Widget '{wname}' is read and re-displayed in the same cell (causes remount jitter); display it upstream with lh_pane(..., 'left') and put reactive output in a downstream lh_pane(..., 'right') cell.")
-    if widget_vars and has_plotly and not (has_left_pane and has_right_pane):
-        # Check if an upstream widget cell displays a widget without side-by-side pane pairing
+            if any(_displays_bare_var(s.value, wname) for s in display_stmts):
+                errors.append(f"Layout rule [no-widget-remount]: Widget '{wname}' is read and re-displayed in the same cell (causes remount jitter). Display '{wname}' in an upstream cell wrapped in lh_pane(..., 'left') and place reactive outputs in a downstream cell wrapped in lh_pane(..., 'right').")
+
+    if canvas_vars and plotly_calls > 0 and not (has_left_pane and has_right_pane) and not has_tabs:
         for fn in cells:
-            defs = {t.id for s in fn.body if isinstance(s, ast.Assign) for t in s.targets if isinstance(t, ast.Name) and t.id in widget_vars}
+            defs = {t.id for s in fn.body if isinstance(s, ast.Assign) for t in s.targets if isinstance(t, ast.Name) and t.id in canvas_vars}
             if defs and any(isinstance(s, ast.Expr) for s in fn.body):
-                if not any(isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == 'lh_plotly' for c in ast.walk(fn)):
-                    issues.append("Interactive widget cell and downstream chart cell are stacked vertically; pair them with lh_pane(..., 'left', width='...') and lh_pane(..., 'right') to eliminate dead space and vertical scroll.")
+                if not any(isinstance(c, ast.Call) and _cname(c) == 'lh_plotly' for c in ast.walk(fn)):
+                    errors.append("Layout rule [side-by-side-panes]: Interactive widget cell and downstream chart cell are stacked vertically, creating dead space and vertical scroll. Wrap the upstream widget cell in lh_pane(..., 'left', width='...') and the downstream chart cell in lh_pane(..., 'right').")
                     break
-    return issues[:4]
+
+    if has_fixed_canvas and plotly_calls == 1 and square_calls >= 1:
+        errors.append("Layout rule [fill-wide-stage]: A single square (scaleanchor) plot beside a fixed-size canvas leaves ~50% empty void on wide monitors. Pair a fluid non-square analytical chart alongside it (e.g., error/complexity/basis/variance curve) OR place two equal-aspect panels side by side so the full width is utilized.")
+
+    if not has_controls:
+        errors = [e for e in errors if '[locked-axes]' not in e]
+    if has_contour and has_sklearn_predict and not has_heatmap:
+        warnings.append("Layout note [discrete-contour]: Use discrete go.Heatmap(zsmooth=False) + binary (z == i) contours for classifier regions instead of go.Contour on class integers (which invents fake middle-class border slivers).")
+
+    return list(dict.fromkeys(errors))[:4], list(dict.fromkeys(warnings))[:4]
 
 async def validate(request,data):
     start = time.perf_counter()
@@ -1311,7 +1403,10 @@ async def validate(request,data):
         error = await run_connected(request, code, timeout, validation_profile(tree))
         if error:
             return reply(ok=False, stage=stage, error=error)
-        warnings.extend(audit_layout_quality(tree))
+        layout_errors, layout_warnings = audit_layout_quality(tree)
+        warnings.extend(layout_warnings)
+        if layout_errors:
+            return reply(ok=False, stage='layout', error='; '.join(layout_errors))
         return reply(ok=True)
     except Exception as exc:
         return reply(ok=False, stage=stage, error=str(exc)[-1500:])

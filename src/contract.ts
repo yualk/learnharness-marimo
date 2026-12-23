@@ -121,7 +121,7 @@ export interface MarimoToolDetails {
 
 export interface ValidationResult {
   ok: boolean;
-  stage?: "syntax" | "marimo" | "runtime" | "server";
+  stage?: "syntax" | "marimo" | "runtime" | "layout" | "server";
   error?: string;
   warnings: string[];
   durationMs: number;
