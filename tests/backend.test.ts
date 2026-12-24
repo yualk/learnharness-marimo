@@ -839,6 +839,25 @@ def _(FormulaAnimation, mo):
       assert.equal(hiddenAnim.stage, "layout");
       assert.match(hiddenAnim.error ?? "", /\[expanded-derivations\]/);
 
+      const mismatchedRow = await check(`@app.cell
+def _():
+    import marimo as mo
+    import plotly.graph_objects as go
+    return go, mo
+
+@app.cell
+def _(go, lh_plotly, mo):
+    _a = go.Figure(go.Scatter(x=[0, 1], y=[0, 1]))
+    _b = go.Figure(go.Scatter(x=[0, 1], y=[1, 0]))
+    _a.update_layout(title="A", margin=dict(l=48, r=14, t=44, b=40))
+    _b.update_layout(title="B", margin=dict(l=48, r=14, t=78, b=40))
+    mo.hstack([lh_plotly(_a, height=340), lh_plotly(_b, height=420)], widths="equal", wrap=True)
+    return`);
+      assert.equal(mismatchedRow.ok, false);
+      assert.equal(mismatchedRow.stage, "layout");
+      assert.match(mismatchedRow.error ?? "", /\[paired-chart-heights\]/);
+      assert.match(mismatchedRow.error ?? "", /\[paired-top-margins\]/);
+
       const compliant = await check(`@app.cell
 def _():
     import marimo as mo

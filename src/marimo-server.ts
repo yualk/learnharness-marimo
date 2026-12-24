@@ -135,6 +135,21 @@ try:
 except Exception:
     pass
 
+try:
+    from wigglystuff import SplineDraw as _LHSplineDraw
+    _sd_raw = getattr(_LHSplineDraw, '_esm', '')
+    _sd_esm = _sd_raw.read_text(encoding='utf-8') if isinstance(_sd_raw, Path) else str(_sd_raw)
+    _sd_patched = _sd_esm.replace(
+        ',z.style("fill",E)', ',z&&z.style("fill",E)', 1
+    ).replace(
+        ',z.attr("r",Number(b.value)*_()),x&&x.length>0&&H(),O()}let z=w.append("circle")',
+        ';if(!z)return;z.attr("r",Number(b.value)*_()),x&&x.length>0&&H(),O()}var z=w.append("circle")', 1
+    )
+    if _sd_patched != _sd_esm:
+        _LHSplineDraw._esm = _sd_patched
+except Exception:
+    pass
+
 asset_root = f'/lh-assets/marimo-{marimo.__version__}'
 static_dir = Path(marimo.__file__).parent / '_static'
 assets = sorted(path.name for path in (static_dir / 'assets').iterdir()
@@ -186,15 +201,17 @@ html.lh-embed, .lh-embed body, .lh-embed #root, .lh-embed #App {
 .lh-embed #App :is(p, li) { line-height: 1.62; max-inline-size: 74ch; text-wrap: pretty; }
 .lh-embed #App :is(code, pre) { font-family: var(--lh-mono, ui-monospace, Consolas, monospace); }
 .lh-embed #App :not(pre) > code { background: var(--lh-muted); color: var(--lh-fg); padding: 0.1em 0.3em; border-radius: 0.25em; font-size: 0.9em; }
-.lh-embed .katex { color: inherit; }
-.lh-embed .katex-display {
-  margin: 0.55rem 0 !important;
-  padding: 0.55rem 1rem;
-  font-size: 1.18em;
-  background: color-mix(in srgb, var(--lh-muted) 68%, transparent);
-  border: 1px solid color-mix(in srgb, var(--lh-border) 68%, transparent);
+.lh-embed .katex, marimo-tex { color: inherit; }
+.lh-embed .katex-display, marimo-tex .katex-display {
+  margin: 0.45rem 0 0.65rem !important;
+  padding: 0.65rem 1.25rem !important;
+  background: color-mix(in srgb, var(--lh-muted) 60%, transparent);
+  border: 1px solid color-mix(in srgb, var(--lh-border) 62%, transparent);
   border-radius: 0.5rem;
   overflow-x: auto;
+}
+.lh-embed .katex-display .katex, marimo-tex .katex-display .katex {
+  font-size: 1.42rem !important;
 }
 .lh-embed #vg-tooltip-element { background: var(--lh-bg); color: var(--lh-fg); border-color: var(--lh-border); font-family: var(--lh-body); }
 .lh-embed #vg-tooltip-element td.key { color: var(--lh-muted-fg); }
@@ -208,8 +225,8 @@ html.lh-embed, .lh-embed body, .lh-embed #root, .lh-embed #App {
     display: grid !important;
     grid-template-columns: minmax(min-content, max-content) minmax(0, 1fr);
     column-gap: clamp(1.25rem, 2vw, 2rem);
-    row-gap: 0.5rem;
-    align-items: center;
+    row-gap: 0.6rem;
+    align-items: start !important;
   }
   .lh-embed #App .flex.flex-col:has(> .marimo-cell [data-lh-pane="left"]):has(> .marimo-cell [data-lh-pane="right"]) > .marimo-cell:not(:has(.output-area *)) {
     display: none !important;
@@ -222,6 +239,7 @@ html.lh-embed, .lh-embed body, .lh-embed #root, .lh-embed #App {
     grid-column: 1;
     width: auto;
     max-width: 100%;
+    padding-top: 0.2rem;
   }
   .lh-embed #App .flex.flex-col:has(> .marimo-cell [data-lh-pane="left"]):has(> .marimo-cell [data-lh-pane="right"]) > .marimo-cell:has([data-lh-pane="right"]) {
     grid-column: 2;
@@ -262,17 +280,29 @@ html.lh-embed, .lh-embed body, .lh-embed .marimo, :host, :host .marimo {
 :is([style*="flex-flow: wrap"], [style*="flex-wrap: wrap"]) > :is(div:has(> marimo-ui-element > marimo-plotly), marimo-ui-element:has(> marimo-plotly)) {
   min-width: min(100%, 22.5rem) !important;
 }
+:is([style*="flex-flow: wrap"], [style*="flex-direction: row"]) > :is(div:has(> marimo-ui-element > marimo-plotly.lh-square-tight), marimo-ui-element:has(> marimo-plotly.lh-square-tight)) {
+  flex: 0 0 auto !important; width: auto !important; min-width: 0 !important;
+}
 @media (max-width: 640px) {
   [style*="flex-direction: row"]:has(> div > marimo-ui-element > marimo-plotly, > marimo-ui-element > marimo-plotly) { flex-wrap: wrap !important; }
 }
 marimo-plotly { display: block !important; width: 100%; min-width: 0; container-type: inline-size; }
 marimo-plotly.lh-single-plot { max-width: 100%; }
+marimo-plotly.lh-square-tight { width: var(--lh-plot-width) !important; max-width: 100%; }
 marimo-plotly.lh-managed {
   height: var(--lh-plot-height) !important; min-height: var(--lh-plot-height) !important; flex-shrink: 0;
 }
 :host(marimo-plotly.lh-managed) .js-plotly-plot,
 :host(marimo-plotly.lh-managed) .plot-container,
 :host(marimo-plotly.lh-managed) .svg-container { height: var(--lh-plot-height) !important; }
+:host(marimo-plotly.lh-square-center) .js-plotly-plot { margin-inline: auto !important; }
+:host(marimo-tex) .katex-display {
+  margin: 0.45rem 0 0.65rem !important; padding: 0.65rem 1.25rem !important;
+  background: color-mix(in srgb, var(--lh-muted) 60%, transparent);
+  border: 1px solid color-mix(in srgb, var(--lh-border) 62%, transparent);
+  border-radius: 0.5rem; overflow-x: auto;
+}
+:host(marimo-tex) .katex-display .katex { font-size: 1.42rem !important; }
 /* Keep hover and box selection in the plot, not invisible axis drags on toolbar-free charts. */
 .js-plotly-plot:not(:has(.modebar)) .draglayer .drag:not(.nsewdrag) { pointer-events: none !important; }
 @container (max-width: 480px) {
@@ -379,7 +409,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
  if (params.get('inline') === '1') root.classList.add('lh-inline');
  const styled = new WeakSet();
  let widgetSheet;
- const widgets = 'marimo-anywidget, marimo-stat, marimo-callout-output, marimo-matrix, marimo-table, marimo-slider, marimo-range-slider, marimo-image-comparison, marimo-vega, marimo-plotly, marimo-button[data-kind*="neutral"], marimo-button:not([data-kind])';
+ const widgets = 'marimo-anywidget, marimo-stat, marimo-callout-output, marimo-matrix, marimo-table, marimo-slider, marimo-range-slider, marimo-image-comparison, marimo-vega, marimo-plotly, marimo-tex, marimo-button[data-kind*="neutral"], marimo-button:not([data-kind])';
  let plots;
  let visualSiblings;
  let layoutState = {expanded:false, availableHeight:0};
@@ -406,6 +436,24 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    }
    return best;
  };
+ const hasFluidPlotPeer = target => {
+   const row = target?.closest?.(rowSelector);
+   if (!row?.querySelectorAll) return false;
+   for (const sib of row.querySelectorAll('marimo-plotly')) {
+     if (sib === target) continue;
+     const peerMeta = sib.shadowRoot?.querySelector?.('.js-plotly-plot')?._fullLayout?.meta;
+     if (peerMeta && !peerMeta.lhSquare) return true;
+   }
+   return false;
+ };
+ const notifySquarePeers = target => {
+   const row = target?.closest?.(rowSelector);
+   if (!row?.querySelectorAll) return;
+   for (const sib of row.querySelectorAll('marimo-plotly.lh-square:not(.lh-square-tight)')) {
+     const w = sib.getBoundingClientRect().width;
+     if (w > 0) queuePlot(sib, w);
+   }
+ };
  const computeManagedSize = (target, layout, width) => {
    const {expanded, availableHeight} = layoutState;
    const expandedBudget = expanded && availableHeight > 450
@@ -414,15 +462,25 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    const paired = pairedVisualHeight(target, expandedBudget ? Math.max(expandedBudget, 580) : 480);
    if (paired >= 220) {
      const w = layout?.meta?.lhSquare ? Math.min(width, paired + 76) : width;
-     return {width: Math.round(w), height: paired};
+     return {width: Math.round(w), height: paired, squareMode: layout?.meta?.lhSquare ? 'center' : ''};
    }
    if (layout?.meta?.lhSquare) {
-     const sqCap = expandedBudget ? Math.min(expandedBudget, 640) : Math.min(450, Math.max(base, 430));
-     const height = width < 400
-       ? Math.max(240, Math.min(base, Math.round(width * 0.92)))
-       : Math.max(base, Math.min(sqCap, Math.round(width * 0.86)));
-     const cappedW = width > height + 96 ? Math.min(width, height + 84) : width;
-     return {width: Math.round(cappedW), height};
+     const fluidPeer = hasFluidPlotPeer(target);
+     const rowW = target?.closest?.(rowSelector)?.clientWidth || width;
+     const m = layout?.margin || {};
+     const mL = Number(m.l ?? 50), mR = Number(m.r ?? 16), mT = Number(m.t ?? 72), mB = Number(m.b ?? 46);
+     const sqCap = expandedBudget
+       ? Math.min(expandedBudget, 640)
+       : (fluidPeer ? Math.min(440, Math.round(base * 1.18)) : Math.min(460, Math.max(base, 440)));
+     const height = fluidPeer
+       ? (rowW < 440 ? Math.max(240, Math.min(base, Math.round(rowW * 0.92))) : Math.min(sqCap, base))
+       : (width < 400
+         ? Math.max(240, Math.min(base, Math.round(width * 0.92)))
+         : Math.max(base, Math.min(sqCap, Math.round(width * 0.86))));
+     const plotBox = Math.max(160, height - mT - mB);
+     const capW = fluidPeer ? rowW : width;
+     const tightW = Math.min(capW, Math.round(plotBox + mL + mR + 18));
+     return {width: Math.round(tightW), height, squareMode: fluidPeer ? 'tight' : 'center'};
    }
    const inlineCap = Math.min(440, Math.round(base * 1.18));
    const inlineTarget = width < 440
@@ -431,7 +489,14 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    const height = expandedBudget
      ? Math.max(inlineTarget, Math.min(expandedBudget, Math.round(Math.max(400, width * 0.65))))
      : inlineTarget;
-   return {width: Math.round(width), height};
+   return {width: Math.round(width), height, squareMode: ''};
+ };
+ const applySquareClasses = (host, {width, squareMode}) => {
+   host.classList.toggle('lh-square', !!squareMode);
+   host.classList.toggle('lh-square-tight', squareMode === 'tight');
+   host.classList.toggle('lh-square-center', squareMode === 'center');
+   if (squareMode === 'tight') host.style.setProperty('--lh-plot-width', width + 'px');
+   else host.style.removeProperty('--lh-plot-width');
  };
  const isSinglePlot = target => !layoutState.expanded && !target.closest?.(rowSelector);
  const wrapPlotlyReact = () => {
@@ -452,9 +517,12 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
            if (host.classList.contains('lh-single-plot') !== single) host.classList.toggle('lh-single-plot', single);
            const measuredW = Math.round(host.getBoundingClientRect().width);
            if (measuredW > 0) {
-             const {width, height} = computeManagedSize(host, layout, measuredW);
+             const sized = computeManagedSize(host, layout, measuredW);
+             const {width, height} = sized;
              host.classList.add('lh-managed');
              host.style.setProperty('--lh-plot-height', height + 'px');
+             applySquareClasses(host, sized);
+             if (!sized.squareMode) notifySquarePeers(host);
              expectedSizes.set(gd, {width, height});
              relayoutingPlots.add(gd);
              const result = origReact.call(this, gd, data, {...layout, autosize:false, width, height}, config);
@@ -534,9 +602,12 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
        changes = original;
      }
      if (managed) {
-       const expected = computeManagedSize(target, layout, width);
+       const sized = computeManagedSize(target, layout, width);
+       const expected = {width: sized.width, height: sized.height};
        target.classList.add('lh-managed');
        target.style.setProperty('--lh-plot-height', expected.height + 'px');
+       applySquareClasses(target, sized);
+       if (!sized.squareMode) notifySquarePeers(target);
        expectedSizes.set(plot, expected);
        if (changes || sizeChanged(plot, expected)) changes = {...changes, autosize:false, ...expected};
      } else if (changes || Math.abs(layout.width - width) >= 2) {
@@ -1328,6 +1399,18 @@ def audit_layout_quality(tree):
                 elif cname == 'accordion':
                     if any((isinstance(sub, ast.Name) and sub.id == 'FormulaAnimation') or (isinstance(sub, ast.Call) and _cname(sub) == 'FormulaAnimation') for sub in ast.walk(node)):
                         errors.append("Layout rule [expanded-derivations]: Keep FormulaAnimation expanded below the fold instead of hiding it inside mo.accordion (reserve accordions for raw data tables).")
+                elif cname == 'hstack' and node.args and isinstance(node.args[0], (ast.List, ast.Tuple)):
+                    p_heights = []
+                    for elt in node.args[0].elts:
+                        for sub in ast.walk(elt):
+                            if isinstance(sub, ast.Call) and _cname(sub) == 'lh_plotly':
+                                h_val = next((k.value.value for k in sub.keywords if k.arg == 'height' and isinstance(k.value, ast.Constant) and isinstance(k.value.value, (int, float))), None)
+                                if h_val is None and len(sub.args) >= 2 and isinstance(sub.args[1], ast.Constant) and isinstance(sub.args[1].value, (int, float)):
+                                    h_val = sub.args[1].value
+                                p_heights.append(float(h_val if h_val is not None else 360))
+                                break
+                    if len(p_heights) >= 2 and (max(p_heights) - min(p_heights)) > 10:
+                        errors.append(f"Layout rule [paired-chart-heights]: Side-by-side lh_plotly charts in mo.hstack have mismatched heights ({int(min(p_heights))} vs {int(max(p_heights))}); pass the same height=... to both so baselines align cleanly.")
                 elif cname == 'style' and node.args:
                     first_arg = node.args[0]
                     wraps_plotly = (
@@ -1343,6 +1426,26 @@ def audit_layout_quality(tree):
                                 errors.append(f"Layout rule [fluid-charts]: Do not cap lh_plotly(...) with flex='{val}'; use flex='1 1 0' or mo.hstack(..., widths='equal') so charts fill wide screens without right-side dead space.")
 
     for fn in cells:
+        has_paired_row = any(
+            isinstance(c, ast.Call) and _cname(c) == 'hstack' and c.args and isinstance(c.args[0], (ast.List, ast.Tuple))
+            and sum(1 for elt in c.args[0].elts if any(isinstance(sub, ast.Call) and _cname(sub) == 'lh_plotly' for sub in ast.walk(elt))) >= 2
+            for c in ast.walk(fn)
+        )
+        if has_paired_row:
+            top_margins = []
+            for c in ast.walk(fn):
+                if isinstance(c, ast.Call) and _cname(c) == 'update_layout':
+                    m_kw = next((k.value for k in c.keywords if k.arg == 'margin'), None)
+                    if isinstance(m_kw, ast.Call) and _cname(m_kw) == 'dict':
+                        t_val = next((mk.value.value for mk in m_kw.keywords if mk.arg == 't' and isinstance(mk.value, ast.Constant) and isinstance(mk.value.value, (int, float))), None)
+                        if t_val is not None:
+                            top_margins.append(float(t_val))
+                    elif isinstance(m_kw, ast.Dict):
+                        for mk, mv in zip(m_kw.keys, m_kw.values):
+                            if isinstance(mk, ast.Constant) and mk.value == 't' and isinstance(mv, ast.Constant) and isinstance(mv.value, (int, float)):
+                                top_margins.append(float(mv.value))
+            if len(top_margins) >= 2 and (max(top_margins) - min(top_margins)) > 12:
+                errors.append(f"Layout rule [paired-top-margins]: Paired charts in the same row have mismatched top margins ({int(min(top_margins))} vs {int(max(top_margins))}); use the same margin t (e.g. t=72) on both figures so titles and gridlines align.")
         params = {a.arg for a in fn.args.args}
         used_widgets = params & canvas_vars
         if not used_widgets:
