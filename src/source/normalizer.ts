@@ -42,7 +42,8 @@ const helpers = {
             has_legend = layout.showlegend is not False and (len(fig.data) > 1 or any(getattr(t, "showlegend", None) is True for t in fig.data))
             if layout.margin.t is not None and layout.title.text and has_legend and layout.margin.t < 70:
                 layout.margin.t = 72
-            fill(layout.margin, l=56, r=18, t=72 if layout.title.text else (38 if layout.annotations or layout.showlegend is not False else 12), b=48)
+            solid = any("scene" in t for t in fig.data)
+            fill(layout.margin, l=0 if solid else 56, r=0 if solid else 18, t=72 if layout.title.text else (38 if layout.annotations or layout.showlegend is not False else 12), b=0 if solid else 48)
             axes = (*fig.select_xaxes(), *fig.select_yaxes())
             fixed_both = any(getattr(ax, "range", None) is not None for ax in fig.select_xaxes()) and any(getattr(ax, "range", None) is not None for ax in fig.select_yaxes())
             if fixed_both:

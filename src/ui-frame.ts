@@ -155,6 +155,9 @@ function observeStage(stage: HTMLElement, child: HTMLIFrameElement, origin: stri
   signal.addEventListener("abort", () => { observer.disconnect(); cancel(); }, { once: true });
 }
 
+// Tall enough for a stacked lesson at chat width without a second scrollbar.
+const MAX_HEIGHT = 2200;
+
 function addResizeGrip(root: HTMLElement, initial: number, signal: AbortSignal) {
   const footer = element(root, "div", "size");
   const grip = element(footer, "div", "grip");
@@ -162,7 +165,7 @@ function addResizeGrip(root: HTMLElement, initial: number, signal: AbortSignal) 
   const field = element(label, "input", "number");
   field.type = "number";
   field.min = "240";
-  field.max = "1400";
+  field.max = String(MAX_HEIGHT);
   field.placeholder = "Auto";
   field.title = "Set notebook height in pixels; clear for automatic height";
   grip.tabIndex = 0;
@@ -171,13 +174,13 @@ function addResizeGrip(root: HTMLElement, initial: number, signal: AbortSignal) 
   grip.setAttribute("aria-label", "Notebook height. Use Up or Down to resize; Home to restore auto-height.");
   grip.title = "Drag to resize · Double-click to reset auto-height";
   grip.setAttribute("aria-valuemin", "240");
-  grip.setAttribute("aria-valuemax", "1400");
+  grip.setAttribute("aria-valuemax", String(MAX_HEIGHT));
   let height = initial;
   let lastAuto = initial;
   let manual = false;
   const resize = (px: number, user = false) => {
     if (user) manual = true;
-    height = Math.max(240, Math.min(user ? 1400 : 1360, Math.round(px)));
+    height = Math.max(240, Math.min(MAX_HEIGHT, Math.round(px)));
     const cssHeight = `${height}px`;
     if (root.style.height !== cssHeight) root.style.height = cssHeight;
     if (user) field.value = String(height);

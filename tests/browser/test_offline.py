@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-from run import HERE, TIMEOUT, backend, external_guard, frame_of, mount, redact, shell_server
+from harness import HERE, TIMEOUT, backend, external_guard, frame_of, mount, redact, shell_server
 
 
 def lesson(body):
@@ -135,6 +135,29 @@ def _(mo, vote):
 '''
 
 
+NARROW = '''@app.cell
+def _():
+    import marimo as mo
+    import numpy as np
+    import plotly.graph_objects as go
+    from wigglystuff import HeatmapSelect
+    return HeatmapSelect, go, mo, np
+
+@app.cell
+def _(HeatmapSelect, mo, np):
+    field = mo.ui.anywidget(HeatmapSelect(np.arange(400).reshape(20, 20), x_range=(0, 19), y_range=(0, 19), cell_width=24, cell_height=12))
+    lh_pane(field, "left")
+    return (field,)
+
+@app.cell
+def _(field, go, mo):
+    _fig = go.Figure([go.Scatter(x=[0, 1], y=[0, 1], name="Observed intensity"), go.Scatter(x=[0, 1], y=[1, 0], name="Diffraction envelope")])
+    _fig.update_layout(title="Detector screen view for one chosen wavelength")
+    lh_pane(mo.vstack([mo.md(f"Pinned: {field.pinned_cell}"), lh_plotly(_fig)]), "right")
+    return
+'''
+
+
 def visible(frame, selector):
     node = frame.locator(selector).first
     node.wait_for(state="visible")
@@ -247,6 +270,26 @@ def native_marks(frame):
     frame.get_by_text('Computed fit', exact=True).wait_for()
 
 
+def narrow_marks(frame):
+    painted(frame, 'canvas.heatmap-select__canvas')
+    canvas = frame.locator('canvas.heatmap-select__canvas')
+    fits = '''c => { const box = c.getBoundingClientRect(); return box.width > 0 && box.right <= innerWidth && Math.abs(c.width / devicePixelRatio - box.width) < 2; }'''
+    if not canvas.evaluate(fits):
+        raise AssertionError('heatmap does not fit a narrow card at its drawn scale')
+    # The 20 drawn columns and rows end at the image's far corner, so its last cell must still be selectable.
+    box = canvas.evaluate('''c => { const s = devicePixelRatio, x = c.getContext('2d'), w = c.width, h = c.height;
+        const solid = (i, j) => x.getImageData(i, j, 1, 1).data[3] > 250; let right = w - 1, top = 0;
+        while (right > 0 && !solid(right, Math.round(h * .3))) right--;
+        while (top < h && !solid(right - 3, top)) top++;
+        return [right / s, top / s]; }''')
+    canvas.click(position={'x': box[0] - 4, 'y': box[1] + 4})
+    frame.get_by_text('Pinned: (19, 19)', exact=True).or_(frame.get_by_text('Pinned: [19, 19]', exact=True)).wait_for()
+    frame.wait_for_function('''() => { const root = document.querySelector('marimo-plotly')?.shadowRoot;
+        const title = root?.querySelector('.gtitle')?.getBoundingClientRect(), legend = root?.querySelector('.legend')?.getBoundingClientRect();
+        const chart = root?.querySelector('.main-svg')?.getBoundingClientRect();
+        return title && legend && title.height > 25 && title.top >= chart.top && title.right <= chart.right && title.bottom <= legend.top + 2; }''')
+
+
 # Record production CSP rejections too: a blocked CDN attempt must not count as a clean offline render.
 MONITOR = '''
 window.offlineViolations = [];
@@ -273,7 +316,7 @@ def check(browser, boot, request, name, source, marks):
     item = request({'title': name, 'source': source})
     if not item.get('ok'):
         raise AssertionError('admission: ' + redact(item.get('error')))
-    context = browser.new_context(service_workers='block', viewport={'width': 1040, 'height': 900})
+    context = browser.new_context(service_workers='block', viewport={'width': 360 if name == 'narrow' else 1040, 'height': 900})
     errors, diagnostics = [], []
     try:
         allowed = {('127.0.0.1', boot['shell_port']), ('127.0.0.1', urlsplit(boot['runtime']['baseUrl']).port)}
@@ -320,7 +363,8 @@ def main():
         cli.error('expected a preinstalled .venv with its readiness marker and no alternate environment pointer')
     os.environ.update(UV_OFFLINE='1', UV_PYTHON_DOWNLOADS='never', PIP_NO_INDEX='1')
     groups = [('math', MATH, math_marks), ('drawing', DRAW, drawing_marks), ('controls', CONTROLS, control_marks),
-              ('charts', CHARTS, chart_marks), ('media', MEDIA, media_marks), ('native', NATIVE, native_marks)]
+              ('charts', CHARTS, chart_marks), ('media', MEDIA, media_marks), ('native', NATIVE, native_marks),
+              ('narrow', NARROW, narrow_marks)]
     failed = False
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw, shell_server() as port:
         with backend(HERE.parents[1], data, Path(tmp) / 'backend.stderr') as (boot, request), \

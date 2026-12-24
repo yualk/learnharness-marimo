@@ -47,9 +47,9 @@ Scrub the 3×3 kernel weights, then drag the divider across the input and filter
 
 ### When does a classifier overfit?
 
-Paint training points, pin a decision boundary, then change the RBF kernel width. Compare the regions with the training accuracy and fraction of support vectors.
+Paint training points, pin a decision boundary, then change the RBF kernel width. Compare the regions with accuracy on the painted points and on held-out points.
 
-![Three classes of painted points, a support-vector classifier’s decision regions and a model complexity chart](docs/screenshots/svm-boundaries.png)
+![Three classes of painted points, a support-vector classifier’s decision regions and a chart of training and held-out accuracy](docs/screenshots/svm-boundaries.png)
 
 ### Why do predators peak after prey?
 
@@ -70,7 +70,7 @@ Pick a spot price and maturity on the heatmap. The shaded gap between the price 
 
 **Execution is off by default. Upgrading a settings file that predates explicit trust does not turn it on.** A virtual environment isolates dependencies, not permissions. Validation runs generated Python, and displaying the notebook executes it again. Both can read or change files as your user. The offline guard blocks ordinary network and process calls, but there is no OS sandbox. Do not enable this mode for untrusted content.
 
-A blocked card offers **Run notebooks on this computer**. Expanding it does not authorize execution. Only the explicit **Allow local Python for all notebooks** action persists plugin-wide permission, including saved and future lessons. Source remains available without execution. You can also review or revoke trust under **Settings → Plugins → Marimo Visualizer**. After granting trust, saved cards can load; failed creation requests must be retried. See the [sandbox decision and evidence gates](docs/sandbox-decision.md). The first trusted request prepares the environment inside the plugin data directory. If `uv` is present, the plugin uses `uv venv` and `uv pip install`. Otherwise, it falls back automatically to `python -m venv` and `python -m pip install`.
+A blocked card offers **Run notebooks on this computer**. Expanding it does not authorize execution. Only the explicit **Allow local Python for all notebooks** action persists plugin-wide permission, including saved and future lessons. Source remains available without execution. You can also review or revoke trust under **Settings → Plugins → Marimo Visualizer**. After granting trust, saved cards can load; failed creation requests must be retried. The first trusted request prepares the environment inside the plugin data directory. If `uv` is present, the plugin uses `uv venv` and `uv pip install`. Otherwise, it falls back automatically to `python -m venv` and `python -m pip install`.
 
 ## Install
 
@@ -81,7 +81,7 @@ A blocked card offers **Run notebooks on this computer**. Expanding it does not 
 
 ### Install manually from a release ZIP
 
-1. Download `marimo-visualizer-0.2.0.zip` from the [GitHub Release page](https://github.com/yualk/learnharness-marimo/releases/tag/v0.2.0).
+1. Download `marimo-visualizer-0.2.1.zip` from the [GitHub Release page](https://github.com/yualk/learnharness-marimo/releases/tag/v0.2.1).
 2. In LearnHarness, open **Settings** > **Community plugins** and click the folder button next to **Installed plugins** (or open `plugins/` inside your LearnHarness data folder).
 3. Extract the archive into `marimo-visualizer/dist/` so that `plugins/marimo-visualizer/dist/manifest.json` exists. When updating later, replace only `dist/` and preserve sibling `data/`.
 4. Click **Refresh** in **Installed plugins**, enable **Marimo Visualizer**, and restart LearnHarness if you replaced already-loaded code.
@@ -137,8 +137,6 @@ When the plugin saves a notebook, it expands referenced helpers into normal `@ap
 
 The authoring help includes opt-in comparison and offline/native control recipes. Existing downloaded notebooks retain their embedded helper definitions; they are not silently rewritten. For a raster widget with insufficient contrast, provide labeled native controls and exact value/units rather than relying on its colors.
 
-The public-development [visual evaluator](bench/visual/README.md) is separate from the release bundle. Its results do not certify Windows Electron, learning outcomes, or a protected reserve.
-
 ## Settings
 
 Open **Settings** > **Plugins** > **Marimo Visualizer** to adjust plugin behavior.
@@ -166,7 +164,7 @@ In three paired Windows development runs with the same saved PID, statistics and
 
 These are fresh Chromium and Python processes with dependencies already installed, not first-install or packaged Electron timings. Fresh validation trades some authoring speed for isolation: one lightweight notebook took **1.50 s** to validate versus **0.36 s** with a standby worker.
 
-See [Design and architecture](docs/design.md) for the runtime and [visual benchmarks](bench/visual/README.md) for the measurement approach.
+See [Design and architecture](docs/design.md) for the runtime.
 
 ## Development
 
@@ -179,7 +177,7 @@ npm run build
 npm run pack:release
 ```
 
-`npm test` runs backend, frontend, storage, source normalization and runtime policy regressions. `npm run pack:release` builds `dist/` and writes `release/marimo-visualizer-0.2.0.zip`.
+`npm test` runs backend, frontend, storage, source normalization and runtime policy regressions. `npm run pack:release` builds `dist/` and writes `release/marimo-visualizer-0.2.1.zip`.
 
 ## License
 

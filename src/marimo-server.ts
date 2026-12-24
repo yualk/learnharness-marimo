@@ -139,6 +139,56 @@ except Exception:
     pass
 
 try:
+    from wigglystuff import HeatmapSelect as _LHHeatmap
+    _hm_raw = getattr(_LHHeatmap, '_esm', '')
+    _hm_esm = _hm_raw.read_text(encoding='utf-8') if isinstance(_hm_raw, Path) else str(_hm_raw)
+    # Draw smaller cells when the card is narrow. Labels stay full size and pointer math stays unscaled.
+    _hm_edits = (
+        ('  function gridWidth() {', """  let fit = 1;
+  const cellSize = name => model.get(name) * fit;
+  function refit() {
+    fit = 1;
+    draw();
+    const room = el.clientWidth;
+    if (!room || totalWidth() <= room) return;
+    fit = Math.max(0.2, (room - MARGIN.left - MARGIN.right) / gridWidth());
+    draw();
+  }
+
+  function gridWidth() {"""),
+        ('  // === EVENT BINDING ===', """  window.addEventListener("resize", refit);
+  const mounted = new ResizeObserver(() => { if (el.clientWidth) { mounted.disconnect(); refit(); } });
+  mounted.observe(el);
+
+  // === EVENT BINDING ==="""),
+        ('    window.removeEventListener("mouseup", handleUp);', """    window.removeEventListener("mouseup", handleUp);
+    window.removeEventListener("resize", refit);
+    mounted.disconnect();"""),
+    )
+    if all(_hm_esm.count(old) == 1 for old, _ in _hm_edits):
+        _hm_esm = re.sub(r'model\.get\("(cell_(?:width|height))"\)', r'cellSize("\1")', _hm_esm)
+        for _hm_old, _hm_new in _hm_edits:
+            _hm_esm = _hm_esm.replace(_hm_old, _hm_new, 1)
+        _LHHeatmap._esm = _hm_esm
+    else:
+        sys.stderr.write('[lh-marimo] HeatmapSelect scaling patch did not match\n')
+except Exception:
+    pass
+
+try:
+    from wigglystuff import ThreeWidget as _LHThree
+    _tw_raw = getattr(_LHThree, '_esm', '')
+    _tw_esm = _tw_raw.read_text(encoding='utf-8') if isinstance(_tw_raw, Path) else str(_tw_raw)
+    # Shrink the scene to a narrow card instead of cropping it.
+    _tw_old = 'function vt(){let T=i.get("width"),'
+    if _tw_esm.count(_tw_old) == 1:
+        _LHThree._esm = _tw_esm.replace(_tw_old, 'let lhWidth=0;new ResizeObserver(()=>{let w=t.clientWidth;if(w&&w!==lhWidth){lhWidth=w;vt()}}).observe(t);function vt(){let T=Math.min(i.get("width"),t.clientWidth||1/0),', 1)
+    else:
+        sys.stderr.write('[lh-marimo] ThreeWidget scaling patch did not match\n')
+except Exception:
+    pass
+
+try:
     from wigglystuff import SplineDraw as _LHSplineDraw
     _sd_raw = getattr(_LHSplineDraw, '_esm', '')
     _sd_esm = _sd_raw.read_text(encoding='utf-8') if isinstance(_sd_raw, Path) else str(_sd_raw)
@@ -326,6 +376,8 @@ html.lh-embed, .lh-embed body, .lh-embed #root, .lh-embed #App {
 .lh-embed button[data-kind*="neutral"]:hover { background: color-mix(in srgb, var(--lh-muted), var(--lh-fg) 8%) !important; }
 .lh-embed .output-area { overflow-x: auto; }
 .lh-embed .output-area:has(marimo-tex, .katex-display) { overflow: visible !important; }
+/* Let equal-width row items shrink, so their equations fit and their text wraps. */
+.lh-embed [style*="flex: 1 1 0%"][style*="min-width: 0px"] > [style*="flex-flow: column"] { min-width: 0; }
 @media (min-width: 820px) {
   .lh-embed #App .flex.flex-col:has(> .marimo-cell [data-lh-pane="left"]):has(> .marimo-cell [data-lh-pane="right"]) {
     display: grid !important;
@@ -352,6 +404,19 @@ html.lh-embed, .lh-embed body, .lh-embed #root, .lh-embed #App {
     min-width: 0;
   }
 }
+/* Between phone and paired layouts, use the row beside short controls before pushing results down. */
+@media (min-width: 480px) and (max-width: 819px) {
+  .lh-embed [data-lh-pane="left"] { width: 100% !important; }
+  .lh-embed [data-lh-pane="left"] > [style*="flex-flow: column"] {
+    flex-flow: row wrap !important; align-items: center !important; column-gap: 1.5rem !important;
+  }
+  .lh-embed [data-lh-pane="left"] > [style*="flex-flow: column"] > * { flex: 0 1 auto; min-width: 0; }
+  .lh-embed [data-lh-pane="left"] > [style*="flex-flow: column"] > :is(
+    :has(> marimo-slider, > marimo-range-slider, > marimo-number, > marimo-dropdown, > marimo-radio), .markdown, [style*="display: flex"]) {
+    display: block; flex: 1 1 14rem !important;
+  }
+  .lh-embed [data-lh-pane="left"] > [style*="flex-flow: column"] > [style*="display: flex"] { display: flex !important; }
+}
 html.lh-inline { min-height: 0 !important; height: auto !important; overflow-y: auto !important; scrollbar-gutter: stable; }
 html.lh-inline body,
 html.lh-inline body[data-scroll-locked],
@@ -367,6 +432,7 @@ html.lh-embed, .lh-embed body, .lh-embed .marimo, :host, :host .marimo {
   --muted: var(--lh-muted) !important; --muted-foreground: var(--lh-muted-fg) !important;
   --accent: color-mix(in srgb, var(--lh-muted), var(--lh-fg) 10%) !important;
   --accent-foreground: var(--lh-fg) !important;
+  --primary: var(--lh-tangle) !important; --primary-foreground: var(--lh-bg) !important;
   --secondary: var(--lh-muted) !important; --secondary-foreground: var(--lh-fg) !important;
   --border: var(--lh-border) !important; --input: var(--lh-border) !important;
   --sage-1: var(--lh-bg); --sage-2: var(--lh-muted); --sage-3: var(--lh-muted);
@@ -468,7 +534,8 @@ marimo-plotly.lh-managed {
   margin: 0.45rem 0 0.65rem !important; padding: 0.2rem 0 !important;
   background: transparent !important; border: 0 !important; overflow: visible !important;
 }
-:host(marimo-tex) .katex-display .katex { font-size: 1.44rem !important; }
+:host(marimo-tex) .katex-display .katex { font-size: calc(1.44rem * var(--lh-tex-scale, 1)) !important; }
+:host(marimo-tex) .katex-display[data-lh-scroll] { overflow-x: auto !important; overflow-y: hidden !important; }
 /* Keep hover and box selection in the plot, not invisible axis drags on toolbar-free charts. */
 .js-plotly-plot:not(:has(.modebar)) .draglayer .drag:not(.nsewdrag) { pointer-events: none !important; }
 @container (max-width: 480px) {
@@ -522,7 +589,11 @@ marimo-matrix { display: inline-block; max-width: 100%; overflow: visible !impor
 :host(marimo-slider) .text-xs.text-muted-foreground,
 :host(marimo-range-slider) .text-xs.text-muted-foreground {
   min-width: 4.5ch; text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; flex: 0 0 auto;
+  font-size: 0.875rem !important; font-weight: 500; color: var(--lh-fg) !important;
 }
+/* One accent for sliders, dials and active marks (marimo ships teal in dark mode, a lighter blue in light mode). */
+:is(:host(marimo-slider), :host(marimo-range-slider)) .bg-blue-500 { background-color: var(--lh-tangle) !important; }
+:is(:host(marimo-slider), :host(marimo-range-slider)) .border-blue-500 { border-color: var(--lh-tangle) !important; }
 :host(marimo-range-slider) .text-xs.text-muted-foreground { min-width: 9ch; }
 :host-context([data-lh-pane="left"]) .mo-label {
   display: flex !important; flex-direction: column !important; align-items: stretch !important;
@@ -691,6 +762,55 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    host.classList.toggle('lh-square-center', squareMode === 'center');
  };
  const isSinglePlot = target => !layoutState.expanded && !target.closest?.(rowSelector);
+ // On narrow charts, wrap the title and make room for every legend row above the plot.
+ const fitHeader = (data, layout, width) => {
+   const title = layout?.title?.text;
+   if (typeof title !== 'string' || !title || width >= 560 || /[$<]/.test(title)) return null;
+   const base = Number(layout.font?.size) || 12, size = Number(layout.title.font?.size) || base * 1.4;
+   const limit = Math.max(12, Math.floor((width - 12) / (size * 0.49)));
+   const lines = [''];
+   for (const word of title.split(/\s+/)) {
+     const line = lines.at(-1);
+     if (line && line.length + word.length + 1 > limit) lines.push(word);
+     else lines[lines.length - 1] = line ? line + ' ' + word : word;
+   }
+   const named = (data ?? []).filter(trace => trace.showlegend !== false);
+   const legend = layout.legend ?? {};
+   let rows = 0;
+   if (layout.showlegend !== false && (named.length > 1 || named.some(trace => trace.showlegend)) &&
+       legend.orientation === 'h' && (legend.y ?? 0) >= 1) {
+     const sizes = named.map(trace => String(trace.name ?? 'trace 0').length * base * 0.55 + 46);
+     const inner = width - Number(layout.margin?.l ?? 56) - Number(layout.margin?.r ?? 18);
+     rows = sizes.reduce((sum, value) => sum + value, 0) <= inner ? 1
+       : Math.ceil(named.length / Math.max(1, Math.floor(inner / Math.max(...sizes))));
+   }
+   const top = Number(layout.margin?.t ?? 72);
+   // Plotly anchors a wrapped title by its first line's middle; pad it back inside the chart.
+   const pad = lines.length > 1 ? Math.round(size * 0.7) : 0;
+   const extra = Math.max(0, Math.ceil(14 + pad + lines.length * size * 1.3 + (rows ? rows * base * 1.55 + 8 : 0) - top));
+   return lines.length === 1 && !extra ? null : {text: lines.join('<br>'), top: top + extra, extra, pad};
+ };
+ const authored = new WeakMap();
+ const drawn = new WeakMap();
+ // marimo re-renders each figure update several times with identical input. Draw it once.
+ // Plotly caches private fields and inferred axis types on the objects it draws. Ignore both.
+ const figureKey = (gd, data, layout) => {
+   const axes = Object.fromEntries(Object.entries(layout ?? {}).filter(([name]) => /^[xy]axis\d*$/.test(name))
+     .map(([name, axis]) => [name, {...axis, type:axis?.type ?? gd?._fullLayout?.[name]?.type ?? null}]));
+   const sort = value => value && typeof value === 'object' && !Array.isArray(value) && !ArrayBuffer.isView(value)
+     ? Object.fromEntries(Object.keys(value).sort().map(name => [name, value[name]])) : value;
+   return JSON.stringify([data, {...layout, ...axes}], (name, value) => name[0] === '_' ? undefined : sort(value));
+ };
+ const drawOnce = (react, self, gd, data, layout, config) => {
+   let key;
+   try { if (config?.displayModeBar === false) key = figureKey(gd, data, layout); } catch { /* Draw unserializable figures. */ }
+   const last = drawn.get(gd), fresh = !gd?._fullLayout;
+   if (key && gd?._fullLayout && last?.key === key && performance.now() - last.at < 250) return last.result;
+   const result = react.call(self, gd, data, layout, config);
+   if (key && fresh) key = figureKey(gd, data, layout); // Axis types are known only after the first draw.
+   if (gd && typeof gd === 'object') drawn.set(gd, {key, at: performance.now(), result: Promise.resolve(result)});
+   return result;
+ };
  const wrapPlotlyReact = () => {
    const P = window.Plotly;
    if (!P || typeof P.react !== 'function' || P.react.__lhWrapped) return;
@@ -710,13 +830,16 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
            const measuredW = Math.round(host.getBoundingClientRect().width);
            if (measuredW > 0) {
              const sized = computeManagedSize(host, layout, measuredW);
-             const {width, height} = sized;
+             const fit = fitHeader(data, layout, sized.width);
+             const width = sized.width, height = sized.height + (fit?.extra ?? 0);
+             authored.set(gd, {data, layout});
              host.classList.add('lh-managed');
              host.style.setProperty('--lh-plot-height', height + 'px');
              applySquareClasses(host, sized);
              expectedSizes.set(gd, {width, height});
              relayoutingPlots.add(gd);
-             const result = origReact.call(this, gd, data, {...layout, autosize:false, width, height}, config);
+             const result = drawOnce(origReact, this, gd, data, {...layout, autosize:false, width, height,
+               ...(fit && {title:{...layout.title, text:fit.text, pad:{...layout.title.pad, t:fit.pad}}, margin:{...layout.margin, t:fit.top}})}, config);
              Promise.resolve(result).finally(() => {
                relayoutingPlots.delete(gd);
                const nowW = Math.round(host.getBoundingClientRect().width);
@@ -727,7 +850,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
          }
        }
      } catch { /* Fall back to unmanaged Plotly.react on unexpected inputs. */ }
-     return origReact.apply(this, arguments);
+     return drawOnce(origReact, this, gd, data, layout, config);
    };
    wrapped.__lhWrapped = true;
    P.react = wrapped;
@@ -794,7 +917,13 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      }
      if (managed) {
        const sized = computeManagedSize(target, layout, width);
-       const expected = {width: sized.width, height: sized.height};
+       const source = authored.get(plot);
+       const fit = source && fitHeader(source.data, source.layout, sized.width);
+       const expected = {width: sized.width, height: sized.height + (fit?.extra ?? 0)};
+       const text = fit ? fit.text : source?.layout.title?.text;
+       if (text && plot.layout.title?.text !== text) {
+         changes = {...changes, 'title.text':text, 'title.pad.t':fit?.pad ?? 0, 'margin.t':fit ? fit.top : source.layout.margin?.t ?? null};
+       }
        target.classList.add('lh-managed');
        target.style.setProperty('--lh-plot-height', expected.height + 'px');
        applySquareClasses(target, sized);
@@ -849,6 +978,35 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
          }
        }
      }).observe(shadow, {childList:true, subtree:true, attributes:true, attributeFilter:['style','height','width']});
+   }
+   if (widget.localName === 'marimo-tex') {
+     const fit = display => {
+       const formula = display.querySelector('.katex-html');
+       if (!formula || !display.clientWidth) return;
+       display.style.removeProperty('--lh-tex-scale');
+       display.removeAttribute('data-lh-scroll');
+       const scale = display.clientWidth / formula.scrollWidth;
+       if (scale >= 1) return;
+       // Shrink to a readable size, then scroll what still doesn't fit.
+       display.style.setProperty('--lh-tex-scale', String(Math.max(0.55, scale * 0.98)));
+       if (scale * 0.98 < 0.55) display.setAttribute('data-lh-scroll', '');
+     };
+     let watched, lastWidth;
+     const sizes = new ResizeObserver(([{target, contentRect}]) => {
+       if (Math.abs(contentRect.width - (lastWidth ?? -1)) < 1) return;
+       lastWidth = contentRect.width;
+       fit(target);
+     });
+     const watch = () => {
+       const display = shadow.querySelector('.katex-display');
+       if (!display || display === watched) return;
+       if (watched) sizes.unobserve(watched);
+       watched = display; lastWidth = undefined;
+       sizes.observe(display);
+     };
+     watch();
+     new MutationObserver(watch).observe(shadow, {childList:true, subtree:true});
+     document.fonts?.ready.then(() => watched && fit(watched));
    }
    if (widget.localName === 'marimo-anywidget' || widget.localName === 'marimo-image-comparison') {
      visualSiblings ??= new ResizeObserver(entries => {
@@ -1534,6 +1692,31 @@ def audit_layout_quality(tree):
 
     if not has_controls:
         errors = [e for e in errors if '[locked-axes]' not in e]
+    # A model sweep that never uses a control should not rerun on that control's every step.
+    for fn in cells:
+        params = {a.arg for a in fn.args.args}
+        controls = {n.value.id for n in ast.walk(fn) if isinstance(n, ast.Attribute) and n.attr == 'value'
+                    and isinstance(n.value, ast.Name) and n.value.id in params}
+        loops = [n for n in ast.walk(fn) if isinstance(n, (ast.For, ast.ListComp))
+                 and any(isinstance(c, ast.Call) and _cname(c) == 'fit' for c in ast.walk(n))]
+        for control in sorted(controls) if loops else ():
+            tainted, size = {control}, 0
+            while size != len(tainted):
+                size = len(tainted)
+                for node in ast.walk(fn):
+                    if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)) and node.value is not None and any(
+                            isinstance(s, ast.Name) and s.id in tainted for s in ast.walk(node.value)):
+                        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                        tainted |= {s.id for t in targets for s in ast.walk(t) if isinstance(s, ast.Name)}
+            if any(not any(isinstance(s, ast.Name) and s.id in tainted for s in ast.walk(loop)) for loop in loops):
+                warnings.append(f"Layout note [repeated-fits]: This cell refits a model sweep whenever '{control}' changes, but the sweep doesn't use it. Compute the sweep in its own upstream cell and only draw it here.")
+                break
+    for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call) and _cname(n) == 'TangleLatex'):
+        for spec in (d for d in ast.walk(call) if isinstance(d, ast.Dict)):
+            items = {k.value: v.value for k, v in zip(spec.keys, spec.values) if isinstance(k, ast.Constant) and isinstance(v, ast.Constant)}
+            step, digits = items.get('step'), items.get('digits', 1)
+            if isinstance(step, (int, float)) and isinstance(digits, int) and abs(round(step, digits) - step) > 1e-12:
+                warnings.append(f"Layout note [tangle-digits]: TangleLatex shows {digits} decimal(s) but moves in steps of {step}, so the equation and chart can disagree. Set digits to match step.")
     if has_contour and has_sklearn_predict and not has_heatmap:
         warnings.append("Layout note [discrete-contour]: Use discrete go.Heatmap(zsmooth=False) + binary (z == i) contours for classifier regions instead of go.Contour on class integers (which invents fake middle-class border slivers).")
 

@@ -31,7 +31,7 @@ try {
    const m=JSON.parse(line); if(m.op==='stop') break;
    try {const t=performance.now(),{code}=await runtime.normalizeCode(m.source);const begin=performance.now(), v=await runtime.validateCode(code);const end=performance.now();
      if(!v.ok) {output({ok:false,error:v.error,stage:v.stage}); continue;}
-     const r=store.createVisualizer({title:m.title,summary:'Public benchmark lesson',sessionId:'bench',packages:[],code});
+     const r=store.createVisualizer({title:m.title,summary:'Browser test lesson',sessionId:'bench',packages:[],code});
      output({ok:true,record:r,normalized:code,validation_ms:end-begin,prepare_ms:end-t});
    }catch(e){output({ok:false,error:String(e)})}
  }

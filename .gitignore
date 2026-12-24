@@ -4,3 +4,4 @@ release/
 .sdk/
 data/
 *.log
+__pycache__/

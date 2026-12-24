@@ -389,6 +389,79 @@ test("single plot dimensions use the post-toggle width and expanded budget", () 
   }
 });
 
+function managedPlot() {
+  const page = inlineNotebook();
+  const drawn: { layout: any }[] = [];
+  const relayouts: any[] = [];
+  const plot: any = { layout: {}, _fullLayout: undefined };
+  const Plotly = {
+    react(gd: any, _data: unknown, layout: any) {
+      drawn.push({ layout });
+      gd.layout = layout;
+      gd._fullLayout = { ...layout, xaxis: { ...layout.xaxis, type: "linear" } };
+      return Promise.resolve(gd);
+    },
+    relayout(_gd: any, changes: any) { relayouts.push(structuredClone(changes)); return Promise.resolve(); },
+  };
+  Object.assign(page.win, { Plotly });
+  const widget = page.mountWidget("marimo-plotly", plot, true);
+  plot.getRootNode = () => ({ host: widget });
+  return { ...page, Plotly, drawn, relayouts, plot, widget };
+}
+
+const headedFigure = () => ({
+  data: [{ name: "Observed intensity", y: [1, 2] }, { name: "Diffraction envelope", y: [2, 1] }] as Record<string, unknown>[],
+  layout: { title: { text: "Detector screen view for one chosen wavelength" }, font: { size: 13 }, margin: { t: 72, l: 56, r: 18 },
+    legend: { orientation: "h", y: 1.02 }, xaxis: { title: { text: "Angle" } } as Record<string, unknown>, meta: { lhAutoHeight: true, lhBaseHeight: 300 } },
+});
+
+test("narrow charts wrap titles above every legend row and restore them when widened", async () => {
+  const { Plotly, drawn, relayouts, plot, widget, tick } = managedPlot();
+  widget.resize(280);
+  tick(0);
+  const { data, layout } = headedFigure();
+  await Plotly.react(plot, data, layout);
+  const fitted = drawn[0]!.layout;
+  assert.equal(fitted.title.text.replaceAll("<br>", " "), layout.title.text);
+  assert.match(fitted.title.text, /<br>/);
+  assert.ok(fitted.title.pad.t > 0);
+  assert.ok(fitted.margin.t > 72);
+  assert.equal(fitted.height, 240 + fitted.margin.t - 72, "the plot area keeps its height");
+  assert.equal(layout.margin.t, 72, "the authored figure is unchanged");
+  await new Promise(resolve => setImmediate(resolve));
+  widget.resize(900);
+  tick(0);
+  const wide = relayouts.at(-1);
+  assert.equal(wide["title.text"], layout.title.text);
+  assert.equal(wide["title.pad.t"], 0);
+  assert.equal(wide["margin.t"], 72);
+});
+
+test("identical chart renders draw once, while changed or later renders still draw", async () => {
+  const { Plotly, drawn, plot, widget, tick } = managedPlot();
+  widget.resize(900);
+  tick(0);
+  const quiet = { displayModeBar: false };
+  const react = Plotly.react as (gd: unknown, data: unknown, layout: unknown, config: unknown) => Promise<unknown>;
+  const first = headedFigure();
+  await react(plot, first.data, first.layout, quiet);
+  const repeat = headedFigure();
+  repeat.layout.xaxis.type = "linear";
+  repeat.data[0]!._inputArray = [1, 2];
+  assert.equal(await react(plot, repeat.data, repeat.layout, quiet), plot);
+  assert.equal(drawn.length, 1, "Plotly's cached fields do not force a redraw");
+  const changed = headedFigure();
+  changed.data[0]!.y = [1, 3];
+  await react(plot, changed.data, changed.layout, quiet);
+  assert.equal(drawn.length, 2);
+  tick(300);
+  await react(plot, changed.data, changed.layout, quiet);
+  assert.equal(drawn.length, 3);
+  await react(plot, changed.data, changed.layout, {});
+  await react(plot, changed.data, changed.layout, {});
+  assert.equal(drawn.length, 5, "charts with their own controls are never skipped");
+});
+
 test("comparison images reserve decoded height through reloads but release it on width changes", () => {
   const { mountWidget, tick } = inlineNotebook();
   const widget = mountWidget("marimo-image-comparison");
@@ -905,10 +978,10 @@ test("single-point height input, keyboard and drag share one bounded height, wit
   const frame = card.frames[0]!;
   const edit = (value: string) => { field.value = value; field.dispatchEvent(new Event("change")); };
   const value = () => handle.attributes.get("aria-valuetext");
-  edit("1505");
-  assert.equal(field.value, "1400");
+  edit("2305");
+  assert.equal(field.value, "2200");
   frame.send("lh-marimo-resize", 800);
-  assert.equal(value(), "1400 pixels, manual");
+  assert.equal(value(), "2200 pixels, manual");
   edit("403.2");
   assert.equal(value(), "403 pixels, manual");
   edit("7");
@@ -1215,7 +1288,7 @@ test("bridge checks both sender and origin; sizes and diagnostics are bounded, r
   for (const h of [NaN, -1, Infinity, "300"]) send({ ...size, height: h });
   assert.equal(grip.attributes.get("aria-valuenow"), "540");
   send({ ...size, height: 1e100 });
-  assert.equal(grip.attributes.get("aria-valuenow"), "1360");
+  assert.equal(grip.attributes.get("aria-valuenow"), "2200");
   send({ type: "lh-marimo-error", message: "x".repeat(1600) });
   send({ type: "lh-marimo-error", message: "second error" });
   assert.equal(error.textContent, "x".repeat(1500));

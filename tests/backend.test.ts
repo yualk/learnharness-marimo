@@ -842,6 +842,50 @@ def _(go, lh_plotly, mo):
       assert.equal(cappedChart.stage, "layout");
       assert.match(cappedChart.error ?? "", /\[fluid-charts\]/);
 
+      const sweep = (sweepCell: string, params: string, use: string) => `@app.cell
+def _():
+    import marimo as mo
+    from sklearn.svm import SVC
+    return SVC, mo
+
+@app.cell
+def _(mo):
+    g = mo.ui.slider(1, 5, value=2)
+    g
+    return (g,)
+
+${sweepCell}@app.cell
+def _(${params}):
+    ${use}
+    mo.md(f"{g.value}: {max(_scores)}")
+    return`;
+      const fits = "[SVC(gamma=k).fit([[0], [1]], [0, 1]).score([[0], [1]], [0, 1]) for k in (1, 2)]";
+      const repeated = await check(sweep("", "SVC, g, mo", `_scores = ${fits}`));
+      assert.ok(repeated.ok, repeated.error);
+      assert.match(repeated.warnings.join(), /\[repeated-fits\].*'g'/);
+      const split = await check(sweep(`@app.cell\ndef _(SVC):\n    scores = ${fits}\n    return (scores,)\n\n`, "g, mo, scores", "_scores = scores"));
+      assert.ok(split.ok, split.error);
+      assert.doesNotMatch(split.warnings.join(), /repeated-fits/);
+
+      const tangle = (digits: string) => check(`@app.cell
+def _():
+    import marimo as mo
+    from wigglystuff import TangleLatex
+    f = mo.ui.anywidget(TangleLatex(latex=r"\\tangle{a}x", parameters={"a": {"value": 0.33, "min_value": 0, "max_value": 1, "step": 0.01${digits}}}))
+    f
+    return`);
+      assert.match((await tangle("")).warnings.join(), /\[tangle-digits\]/);
+      assert.doesNotMatch((await tangle(', "digits": 2')).warnings.join(), /tangle-digits/);
+
+      const solid = await check(`@app.cell
+def _():
+    import plotly.graph_objects as go
+    _f = go.Figure(go.Scatter3d(x=[0, 1], y=[0, 1], z=[0, 1]))
+    lh_plotly(_f)
+    assert (_f.layout.margin.l, _f.layout.margin.r, _f.layout.margin.b) == (0, 0, 0)
+    return`);
+      assert.ok(solid.ok, solid.error);
+
       const loneSquare = await check(`@app.cell
 def _():
     import marimo as mo
