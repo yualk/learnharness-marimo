@@ -200,12 +200,14 @@ const colors = `    def _lh_colors(dark):
         row = ("#141414 #222428 #F1F5F9 #B4BAC4 #94A3B8 #60A5FA #F472B6 #2DD4BF #C084FC #FBBF24" if dark else
                "#FCFCFA #F1F2F3 #18181B #52525B #626A73 #1D4ED8 #BE185D #0F766E #7E22CE #9A3412")
         stage, deck, fg, axis, outline, blue, amber, green, purple, coral = row.split()
+        mb, ma, mg = ("#93C5FD", "#F9A8D4", "#5EEAD4") if dark else (blue, amber, green)
         grid = "rgba(255,255,255,0.08)" if dark else "rgba(15,23,42,0.08)"
         heat = [[0,"#151822"],[0.32,"#1e3a5f"],[0.68,"#2dd4bf"],[1,"#fbbf24"]] if dark else "Cividis"
         return dict(stage=stage, deck=deck, fg=fg, axis=axis, outline=outline, grid=grid, heatmap=heat,
                     active=blue, reference=amber, series=[blue,amber,green,coral], scalar="cividis",
                     blue=blue, amber=amber, green=green, purple=purple, coral=coral,
-                    text_blue=blue, text_amber=amber, text_green=green)`;
+                    text_blue=blue, text_amber=amber, text_green=green,
+                    math_blue=mb, math_amber=ma, math_green=mg)`;
 
 // Embedded in the existing Python process. Only parse/symtable/tokenize; never execute the input.
 // Keep bytes outside insertions, including comments, annotations, Unicode and string quote choices.

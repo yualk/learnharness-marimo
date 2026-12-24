@@ -150,6 +150,114 @@ try:
 except Exception:
     pass
 
+try:
+    from wigglystuff import CircularSlider as _LHCircularSlider, CircularRangeSlider as _LHCircularRangeSlider
+    for _cs_cls in (_LHCircularSlider, _LHCircularRangeSlider):
+        _cs_raw = getattr(_cs_cls, '_esm', '')
+        _cs_esm = _cs_raw.read_text(encoding='utf-8') if isinstance(_cs_raw, Path) else str(_cs_raw)
+        _cs_old = """  function setSingleFromFraction(fraction) {
+    const start = model.get("start");
+    const stop = model.get("stop");
+    const step = model.get("step");
+    const raw = fractionToValue(fraction);
+    model.set("value", snap(raw, start, stop, step));
+    model.save_changes();
+  }
+
+  function setRangeFromFraction(which, fraction) {
+    const start = model.get("start");
+    const stop = model.get("stop");
+    const step = model.get("step");
+    const raw = fractionToValue(fraction);
+    const snapped = snap(raw, start, stop, step);
+    const current = model.get("value");
+    let lo = current[0];
+    let hi = current[1];
+    if (which === "low") lo = snapped;
+    else hi = snapped;
+    model.set("value", [lo, hi]);
+    model.save_changes();
+  }"""
+        _cs_new = """  let saveTimer = null;
+  let pendingSave = false;
+  let lastSave = 0;
+  function scheduleSave(immediate = false) {
+    if (immediate) {
+      if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+      pendingSave = false;
+      lastSave = performance.now();
+      model.save_changes();
+      return;
+    }
+    const now = performance.now();
+    const wait = 55 - (now - lastSave);
+    if (wait <= 0) {
+      if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+      pendingSave = false;
+      lastSave = now;
+      model.save_changes();
+    } else {
+      pendingSave = true;
+      if (!saveTimer) {
+        saveTimer = setTimeout(() => {
+          saveTimer = null;
+          if (!pendingSave) return;
+          pendingSave = false;
+          lastSave = performance.now();
+          model.save_changes();
+        }, wait);
+      }
+    }
+  }
+
+  function setSingleFromFraction(fraction, immediate = false) {
+    const start = model.get("start");
+    const stop = model.get("stop");
+    const step = model.get("step");
+    const next = snap(fractionToValue(fraction), start, stop, step);
+    if (next === model.get("value")) return;
+    model.set("value", next);
+    scheduleSave(immediate);
+  }
+
+  function setRangeFromFraction(which, fraction, immediate = false) {
+    const start = model.get("start");
+    const stop = model.get("stop");
+    const step = model.get("step");
+    const snapped = snap(fractionToValue(fraction), start, stop, step);
+    const current = model.get("value");
+    let lo = current[0];
+    let hi = current[1];
+    if (which === "low") lo = snapped;
+    else hi = snapped;
+    if (lo === current[0] && hi === current[1]) return;
+    model.set("value", [lo, hi]);
+    scheduleSave(immediate);
+  }"""
+        if _cs_old in _cs_esm:
+            _cs_patched = (
+                _cs_esm.replace(_cs_old, _cs_new, 1)
+                .replace("setSingleFromFraction(fraction);", "setSingleFromFraction(fraction, true);", 1)
+                .replace(
+                    "      model.set(\"value\", [newLow, newHigh]);\n      model.save_changes();",
+                    "      model.set(\"value\", [newLow, newHigh]);\n      scheduleSave(false);",
+                    1,
+                )
+                .replace(
+                    "  function endDrag() {\n    dragging = null;\n    translateState = null;\n  }",
+                    "  function endDrag() {\n    if (pendingSave) scheduleSave(true);\n    dragging = null;\n    translateState = null;\n  }",
+                    1,
+                )
+                .replace(
+                    "  return () => {\n    window.removeEventListener(\"mousemove\", moveDrag);",
+                    "  return () => {\n    if (saveTimer) clearTimeout(saveTimer);\n    window.removeEventListener(\"mousemove\", moveDrag);",
+                    1,
+                )
+            )
+            _cs_cls._esm = _cs_patched
+except Exception:
+    pass
+
 asset_root = f'/lh-assets/marimo-{marimo.__version__}'
 static_dir = Path(marimo.__file__).parent / '_static'
 assets = sorted(path.name for path in (static_dir / 'assets').iterdir()

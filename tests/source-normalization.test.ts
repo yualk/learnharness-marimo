@@ -132,7 +132,7 @@ for dark in (True,False):
     p=namespace['lh_palette']()
     assert p['blue']==p['active']==p['text_blue'] and p['amber']==p['reference']==p['text_amber']
     for bg in ('stage','deck'):
-        for key in ('fg','axis','outline','active','reference','green','purple','coral'):
+        for key in ('fg','axis','outline','active','reference','green','purple','coral','math_blue','math_amber','math_green'):
             a,b=sorted((luminance(p[key]),luminance(p[bg])))
             assert (b+.05)/(a+.05) >= 4.5, (key,bg,p)
 `;
