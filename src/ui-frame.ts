@@ -125,36 +125,11 @@ export function followHostScheme(node: HTMLElement, signal: AbortSignal) {
   themes.subscribe(signal, sync);
 }
 
-const primedOrigins = new WeakMap<Document, Set<string>>();
 let traceId = 0;
-
-export function primeBrowserAssets(doc: Document, baseUrl: string) {
-  const origin = new URL(baseUrl).origin;
-  let origins = primedOrigins.get(doc);
-  if (!origins) primedOrigins.set(doc, origins = new Set());
-  if (origins.has(origin)) return;
-  if (origins.size >= 8) origins.delete(origins.values().next().value!);
-  origins.add(origin);
-
-  const win = doc.defaultView!;
-  const primer = doc.createElement("iframe");
-  primer.setAttribute("aria-hidden", "true");
-  primer.tabIndex = -1;
-  primer.referrerPolicy = "no-referrer";
-  primer.setAttribute("sandbox", "allow-scripts allow-same-origin");
-  primer.style.cssText = "display:none;position:absolute;width:0;height:0;border:0;pointer-events:none";
-  primer.src = `${baseUrl.replace(/\/+$/, "")}/lh-api/warmup`;
-  function remove() {
-    win.clearTimeout(timeout);
-    primer.remove();
-  }
-  const timeout = win.setTimeout(remove, 4000);
-  primer.addEventListener("load", remove, { once: true });
-  doc.body.append(primer);
-}
 
 function observeStage(stage: HTMLElement, child: HTMLIFrameElement, origin: string, signal: AbortSignal, onResize: () => void) {
   const win = stage.ownerDocument.defaultView!;
+  if (typeof win.ResizeObserver !== "function") return;
   let lastStageWidth = Math.round(stage.getBoundingClientRect().width);
   let debounce: number | undefined;
   let trailing: number | undefined;
@@ -165,7 +140,6 @@ function observeStage(stage: HTMLElement, child: HTMLIFrameElement, origin: stri
   function relayout() {
     child.contentWindow?.postMessage({ type: "lh-marimo-relayout" }, origin);
   }
-  if (typeof win.ResizeObserver !== "function") return;
   const observer = new win.ResizeObserver(([entry]) => {
     if (!entry) return;
     onResize();
@@ -256,8 +230,10 @@ function addResizeGrip(root: HTMLElement, initial: number, signal: AbortSignal) 
   }, { signal });
   return {
     autoResize(px: number) {
-      lastAuto = Math.min(1360, px + footer.offsetHeight);
-      if (!manual) resize(lastAuto, false);
+      const next = px + footer.offsetHeight;
+      if (next === lastAuto) return;
+      lastAuto = next;
+      if (!manual) resize(next);
     },
   };
 }
@@ -297,7 +273,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
   progress.setAttribute("role", "status");
   localExecutionChoice(status, store, signal, options.openSettings);
   const themes = themeSourceFor(doc);
-  let palette = themes.get(store.state.settings.themeMode);
+  let palette: Palette;
   let syncTheme: (() => void) | undefined;
   let expanded = false;
   let postLayout: (() => void) | undefined;
@@ -368,7 +344,6 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     applyTheme(stage);
     stage.style.color = palette.mutedFg;
   }
-  updateTheme(palette);
   themes.subscribe(signal, render);
 
   function clearFrame() {
@@ -440,7 +415,6 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
       status.hidden = false;
       onState("idle");
       progress.textContent = "This notebook starts when it comes into view. You can also load it now.";
-      if (runtime.phase === "ready" && runtime.baseUrl) primeBrowserAssets(doc, runtime.baseUrl);
       return;
     }
     if (runtime.phase !== "ready" || !runtime.baseUrl) {
@@ -465,7 +439,6 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     io = undefined;
     clearFrame();
     progress.textContent = "Opening notebook…";
-    primeBrowserAssets(doc, runtime.baseUrl);
     const url = buildNotebookUrl(runtime.baseUrl, options.routeSlug, true, theme, true);
     const origin = new URL(url).origin;
     navigation = new AbortController();

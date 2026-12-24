@@ -184,7 +184,7 @@ test("trust disclosure and dismiss never authorize Python; only explicit global 
     assert.ok(gate.children.some(n=>n.textContent.includes("saved and future") && n.textContent.includes("read or change files")));
     gate.open = false; click();
     assert.equal(c.requests.length, 1);
-    assert.equal(c.frames.length + c.warmups.length, 0);
+    assert.equal(c.frames.length, 0);
     gate.open = true; click(); click();
     assert.equal(c.requests.length, 2);
     assert.equal(c.requests[1]!.op, RPC_OPS.updateSettings);
@@ -234,7 +234,7 @@ for (const state of ["output-available", "output-error"]) {
     await flush();
     assert.equal(allow.disabled, false);
     assert.equal(gate.open, true);
-    assert.equal(c.frames.length + c.warmups.length, 0);
+    assert.equal(c.frames.length, 0);
   });
 }
 
@@ -257,7 +257,7 @@ test("offscreen cards defer until visible but have a trusted manual recovery wit
   assert.equal(guarded.hidden, true);
   guarded.dispatchEvent(new Event("click"));
   assert.equal(off.requests.length, 1);
-  assert.equal(off.warmups.length + off.frames.length, 0);
+  assert.equal(off.frames.length, 0);
 });
 
 test("stalled first settings snapshot and a failed resync remain recoverable without starting Python", async t => {
@@ -273,5 +273,5 @@ test("stalled first settings snapshot and a failed resync remain recoverable wit
   c.requests[1]!.reject(new Error("offline"));
   await new Promise<void>(r=>setImmediate(r));
   assert.equal(banner.hidden, false);
-  assert.equal(c.frames.length + c.warmups.length, 0);
+  assert.equal(c.frames.length, 0);
 });

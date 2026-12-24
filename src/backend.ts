@@ -93,8 +93,6 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
     if (!record) throw new Error("Visualizer not found in this chat");
     return record;
   }
-  // Quietly warm the local ASGI server if the venv is already prepared (zero network transfer).
-  if (settings.trustLocalPython && runtime.status.venvReady) void runtime.ensureStarted(settings).catch(() => {});
 
   async function save(input: unknown, sessionId: string, update: boolean, signal: AbortSignal) {
     signal.throwIfAborted();

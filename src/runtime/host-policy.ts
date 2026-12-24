@@ -123,9 +123,9 @@ class _RunLease:
             self.cancelled=True
             if self.proc is not None: kill_validator(self.proc)
 
-async def run_connected(request, code, timeout, profile):
+async def run_connected(request, code, timeout):
     lease=_RunLease()
-    job=asyncio.create_task(asyncio.to_thread(dry_run,code,timeout,profile,lease))
+    job=asyncio.create_task(asyncio.to_thread(dry_run,code,timeout,lease))
     try:
         while not job.done():
             await asyncio.wait({job},timeout=.08)

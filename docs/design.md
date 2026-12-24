@@ -49,14 +49,11 @@ The result stays short during model generation and runs directly in standalone `
 
 Every call to `marimo_visualize` or `marimo_update_visualizer` validates the notebook before LearnHarness shows the card. Validation checks Python syntax, marimo graph rules, and real cell execution. The plugin does not automatically retry validation after a transport failure: the notebook may already have executed and produced side effects. Review the error and source before retrying.
 
-The original Windows measurement of cold Python validation was `1.3` to `1.4` seconds on Plotly notebooks because package imports dominate startup. To cut that wait without sharing state across runs, the host keeps one warm disposable worker pre-imported for the detected library profile. Each validation consumes that worker and spawns a fresh replacement in the background. That baseline measured warm Plotly validation at `132` to `158 ms`, and every check still runs in a separate process (with the same user permissions, not OS sandboxing).
+Each validation starts a separate Python process on demand, with the same user permissions (not OS sandboxing). Opening saved notebooks does not start a standby validator. New and edited notebooks pay the cost of importing their own dependencies during validation.
 
-## Browser caching, theme sync, and resize recovery
+## Browser delivery, theme sync, and resize recovery
 
-Inline iframes pay a frontend hydration cost whenever marimo loads its JavaScript bundles. Several mechanisms reduce repeat load cost and prevent UI glitches:
-
-- **Stable loopback port and immutable assets:** The host prefers `127.0.0.1:38421` and falls back to an ephemeral loopback port if busy. It serves marimo static files from `/lh-assets/marimo-<version>` with `Cache-Control: public, max-age=31536000, immutable`.
-- **Module preloading and warmup:** Inline HTML injects `<link rel="modulepreload">` tags for marimo's lazy entry and Plotly bundles. A one-shot hidden warmup frame primes the browser cache once per server start.
+- **On-demand assets:** The host prefers `127.0.0.1:38421` and falls back to an ephemeral loopback port if busy. Versioned marimo assets use `Cache-Control: no-store` and negotiate gzip for large files. The plugin does not open hidden frames or preload chart bundles.
 - **Deferred virtual-file eviction:** AnyWidget components such as `HeatmapSelect` serve temporary `.js` and `.css` modules from marimo's in-memory storage. The host delays removing those bundles by 15 seconds on one background thread so reactive re-runs do not cut off active browser imports.
 - **Shadow-DOM theme and chrome sync:** Marimo ships sage-tinted card tokens (`--sage-*`, `--card`) that clash with neutral dark surfaces. The embedded bridge overrides those tokens inside light DOM and open shadow roots (`marimo-stat`, `marimo-anywidget`, `marimo-button`, `marimo-callout-output`, `marimo-vega`) so stat cards, formula boxes, neutral buttons, and tables match LearnHarness surfaces while floating Vega action menus stay hidden.
 - **Anti-jitter height stabilization and resize recovery:** Inline cards suppress transient height changes during active slider scrubs, ignore sub-8px oscillation noise, and debounce shrinks by 300 ms with a 350 ms post-release grace window. A `ResizeObserver` on the host card posts width-only relayout messages, and the bridge resizes shadow-DOM Plotly instances directly and adapts narrow subplot headers so charts never stick or overflow after window resizes.

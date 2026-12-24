@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright
 
 def run(chromium=None, widget_js=None):
     source = (Path(__file__).resolve().parents[2] / "src/marimo-server.ts").read_text(encoding="utf-8")
-    bridge = source.split("BRIDGE_HTML = preloads + r'''", 1)[1].split("'''", 1)[0]
+    bridge = source.split("BRIDGE_HTML = r'''", 1)[1].split("'''", 1)[0]
     # Check source selectors, not CSSOM alone: the browser silently drops invalid rules.
     styles = re.search(r'<style[^>]*id="lh-widget-styles"[^>]*>(.*?)</style>', bridge, re.S)[1]
     selectors = [m[1].strip() for m in re.finditer(r'([^{}]+)\{\s*text-align:\s*center;\s*\}', styles)

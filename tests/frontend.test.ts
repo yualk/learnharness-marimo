@@ -4,7 +4,7 @@ import { runInNewContext } from "node:vm";
 import assert from "node:assert/strict";
 import { DEFAULT_SETTINGS, RPC_OPS, TOPICS, type VisualizerRecord } from "../src/contract.ts";
 import { initialState, hydrate, reduceNotification } from "../src/ui-state.ts";
-import { buildHostThemePalette, primeBrowserAssets, resolveDark } from "../src/ui-frame.ts";
+import { buildHostThemePalette, resolveDark } from "../src/ui-frame.ts";
 import { extractToolDetails, extractToolDiagnostic, toolRenderer } from "../src/ui-card.ts";
 
 import { bridge, first, mountedCard } from "./loading-ui-fixture.ts";
@@ -593,25 +593,13 @@ test("stage width changes request relayout twice, ignoring height-only changes a
   assert.ok(!card.timers.has(60) && !card.timers.has(260));
 });
 
-test("streaming and mounted cards prime once per document and origin, cleaning up on load or timeout", async t => {
+test("streaming cards never navigate and mounted cards open only the requested notebook", async t => {
   for (const state of ["input-streaming", "output-available"]) {
     const card = await mountedCard(false, [first], state);
     t.after(() => card.activation.abort());
-    const [warmup] = card.warmups;
-    assert.ok(warmup);
-    assert.equal(warmup.src, `${card.runtime.baseUrl}/lh-api/warmup`);
-    assert.equal(warmup.attributes.get("aria-hidden"), "true");
-    assert.ok(warmup.attributes.has("sandbox"));
+    card.emit({ topic: TOPICS.runtimeStatus, data: card.runtime });
     assert.equal(card.frames.length, state === "input-streaming" ? 0 : 1);
-    primeBrowserAssets(card.doc, `${card.runtime.baseUrl}/`);
-    warmup.dispatchEvent(new Event("load"));
-    assert.equal(warmup.removed, true);
-    assert.equal(card.timers.has(4000), false);
-    primeBrowserAssets(card.doc, card.runtime.baseUrl);
-    assert.equal(card.warmups.length, 1);
-    primeBrowserAssets(card.doc, "http://127.0.0.1:9001");
-    card.timers.get(4000)!();
-    assert.equal(card.warmups[1]!.removed, true);
+    if (state === "output-available") assert.ok(card.frames[0]!.src.includes(first.routeSlug));
   }
 });
 
@@ -763,9 +751,8 @@ test("scrolling past during Python startup defers mounting without evicting a mo
   card.visible(false);
   card.emit({ topic: TOPICS.runtimeStatus, data: card.runtime });
   assert.equal(card.frames.length, 0);
-  assert.equal(card.warmups.length, 1);
   card.visible(true);
-  assert.equal(card.warmups.length, 1);
+  assert.equal(card.frames.length, 1);
   card.visible(false);
   card.emit({ topic: TOPICS.runtimeStatus, data: card.runtime });
   assert.equal(card.frames.length, 1);
@@ -1044,14 +1031,13 @@ test("simultaneously mounted notebooks share one startup; live status wins over 
 
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 
-test("untrusted cards never prime, navigate or restart Python; source still works offline", async t => {
+test("untrusted cards never navigate or restart Python; source still works offline", async t => {
   for (const state of ["input-streaming", "output-available"]) {
     const card = await mountedCard(false, [first], state, false);
     t.after(() => card.activation.abort());
     card.nodes.find(node => node.title === "Reload")?.dispatchEvent(new Event("click"));
     assert.equal(card.requests.length, 1);
     assert.equal(card.frames.length, 0);
-    assert.equal(card.warmups.length, 0);
     if (state === "output-available") {
       card.nodes.find(node => node.title === "View Python Source")!.dispatchEvent(new Event("click"));
       assert.deepEqual(card.requests[1]!.input, { id: first.id, expectedRevision: 1 });
@@ -1062,9 +1048,8 @@ test("untrusted cards never prime, navigate or restart Python; source still work
     const change = (value: boolean, revision: number) => card.emit({ topic: TOPICS.settingsChanged,
       data: { ...DEFAULT_SETTINGS, revision, trustLocalPython: value } });
     change(true, 2);
-    assert.equal(card.warmups.length, 1);
+    assert.equal(card.frames.length, state === "output-available" ? 1 : 0);
     if (state === "output-available") {
-      assert.equal(card.frames.length, 1);
       change(false, 3);
       assert.equal(card.frames[0]!.removed, true);
       assert.equal(card.nodes.find(n => n.className === "lh-marimo-frame")?.dataset.inactive, "true");
@@ -1089,7 +1074,7 @@ test("Open Settings only opens the plugin settings, for a saved card or a failed
     assert.equal(opens, 1);
     assert.equal(card.store.state.settings.trustLocalPython, false);
     assert.deepEqual(card.requests.map(r => r.op), [RPC_OPS.getState]);
-    assert.equal(card.warmups.length + card.frames.length, 0);
+    assert.equal(card.frames.length, 0);
     card.emit({ topic: TOPICS.settingsChanged, data: { ...DEFAULT_SETTINGS, trustLocalPython: true, revision: 5 } });
     assert.equal(action.hidden, true);
     card.activation.abort();

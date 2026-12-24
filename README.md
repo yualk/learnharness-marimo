@@ -1,70 +1,66 @@
 # Marimo Visualizer for LearnHarness
 
-Marimo Visualizer adds live reactive Python notebooks to LearnHarness teaching and practice sessions. Instead of generating one-off HTML and Canvas snippets, your tutor writes compact Python notebooks powered by [marimo](https://marimo.io) and renders them inline inside the chat.
+Ask your LearnHarness tutor for an experiment, then change the inputs right in the chat. [marimo](https://marimo.io) runs the Python on your computer and recalculates the parts that depend on each change. **Moving a slider doesn’t require another model call.**
 
-![Fourier synthesis visualizer with draggable KaTeX formula, circular phase dial, KPI cards, Plotly spectrum, and native audio](docs/screenshots/fourier-tanglelatex-audio.png)
+![Double-slit lab with wavelength and slit controls, a phase dial, an intensity graph and green interference fringes](docs/screenshots/double-slit.png)
 
-## Why marimo instead of single-file HTML
+> Try asking: “Show me double-slit interference. Let me change wavelength, slit spacing and phase. Plot the intensity next to what I’d see on the screen.”
 
-![Side by side comparison of a built-in HTML canvas demo and a Marimo Visualizer Bayesian notebook](docs/screenshots/html-vs-marimo.png)
+[Install](#install) · [Offline use](#does-it-work-offline) · [Gallery](#gallery) · [Agent tools](#agent-tools) · [Settings](#settings)
 
-Single-file HTML demos force the language model to hand-code solvers, charts, dark-mode styles, and controls from scratch in JavaScript. In four project examples, the model wrote about half as many output tokens in Python as in HTML. It can use real `numpy`, `scipy`, and `scikit-learn` calculations. Learners get draggable LaTeX equations, circular dials, wipe sliders, editable matrices, and playable audio, and every notebook exports as a standalone `.py` file for `marimo edit`.
+## Does it work offline?
 
-## What it renders
+**Self-contained lessons can run offline after setup.** The plugin doesn’t require a cloud notebook service. It also doesn’t enforce a no-internet policy.
 
-With local execution enabled, the plugin creates a Python environment with `marimo`, `numpy`, `scipy`, `scikit-learn`, `pandas`, `plotly`, `altair`, `matplotlib`, `networkx`, and `wigglystuff`. Every notebook follows LearnHarness light and dark themes, fits narrow and wide chat panes, and exports as a standalone `.py` file.
+| What happens | Where it runs |
+| --- | --- |
+| Ask the tutor to write or revise a notebook | LearnHarness uses your configured model. A hosted model needs internet. |
+| Prepare Python or install packages | `uv` or `pip` normally downloads dependencies. `uv` may also download Python. The plugin reuses the installed environment on later launches. |
+| Open a saved card | The chat loads the notebook and local assets over HTTP from `127.0.0.1` (your own computer). |
+| Drag a control or brush a chart | A local WebSocket carries events and results between the card and Python. Neither the HTTP transfer nor the WebSocket uses internet bandwidth. |
+| Load external data or widget assets | Notebook code can call APIs. Some charts request MathJax, and widgets such as `FormulaAnimation` can load KaTeX from a CDN. Those features may be incomplete offline. |
 
-### Draggable equations, circular dials, and native audio
+For offline study, prepare the environment first. Ask the tutor for **native marimo controls, local data and no remote assets**, then try the lesson disconnected. The `offline` recipe in `marimo_widget_help` shows how to pair a native slider with an equation. This is authoring guidance, not a network sandbox.
 
-The hero example above embeds a live `TangleLatex` equation so you can drag harmonic coefficients directly inside the formula. A `CircularSlider` dial rotates phase from `0` to `360` degrees, `mo.stat` and `mo.callout` summarize harmonic distortion, and `mo.audio` plays the synthesized NumPy waveform directly in the card.
+## Gallery
 
-### Image comparison sliders and animated derivations
+These are live notebook cards captured in Chromium using the plugin’s renderer with external browser requests blocked. Each notebook can be downloaded as a `.py` file and opened with `marimo edit` once its dependencies are installed.
 
-![SVD image compression visualizer with before and after wipe slider, scree plot, and FormulaAnimation derivation](docs/screenshots/svd-image-compare.png)
+### How much extra travel buys a safer route?
 
-Scrub the SVD rank while `@mo.cache` keeps the decomposition memoized in memory. Drag the `mo.image_compare` handle across original and rank-$k$ reconstructions, inspect the singular value decay, and step through the Eckart-Young proof with `FormulaAnimation`.
+Increase the clearance penalty and compare the robot’s route with the shortest path. The dip in the graph shows where the robot comes closest to a wall.
 
-### Stateful experiments, KPI cards, and regime alerts
+![Voronoi corridor map with two routes and a graph of obstacle clearance at each step](docs/screenshots/robot-clearance.png)
 
-![Stateful Bayesian updating visualizer with coin flip buttons, TangleDistribution prior, KPI cards, and callout](docs/screenshots/bayes-state-callout.png)
+### Which flowers survive the filter?
 
-Click **Flip +1** or **Flip +10** to stream new coin flips into `mo.state`, scrub the `TangleDistribution` Beta prior, and watch the 95% credible interval tighten in the Plotly density chart, `mo.stat` cards, and `mo.callout` alert.
+Drag along the petal-length axis. This selection keeps 83 of 150 flowers and excludes every Setosa. The bars and table describe only the selected rows.
 
-### Control systems and differential equations
+![Five labeled parallel axes with a petal-length brush selecting 34 Versicolor and 49 Virginica flowers](docs/screenshots/iris-brush.png)
 
-![PID servo control visualizer showing step response and phase portrait in dark mode](docs/screenshots/hero-pid-control.png)
+### What does an edge detector see?
 
-Integrate a damped servo with `scipy.integrate.solve_ivp`. Tune proportional, integral, and derivative gains with `mo.ui.slider`, flip disturbance or saturation switches, and watch the step response and phase portrait update together.
+Scrub the 3×3 kernel weights, then drag the divider across the input and filtered images. Pink weights subtract, blue weights add, and gray weights contribute zero.
 
-### Grid search and pathfinding
+![Signed Laplacian kernel beside a split image of detected edges and a pixel-intensity histogram](docs/screenshots/convolution.png)
 
-![Maze pathfinding visualizer comparing Dijkstra, A*, and Greedy Best-First search](docs/screenshots/search-griddraw.png)
+### When does a classifier overfit?
 
-Draw walls directly on a `wigglystuff.GridDraw` board and scrub the expansion step. Dijkstra, A*, and Greedy Best-First search race side by side around a U-shaped trap.
+Paint training points, pin a decision boundary, then change the RBF kernel width. Compare the regions with the training accuracy and fraction of support vectors.
 
-### Linear algebra and Markov chains
+![Three classes of painted points, a support-vector classifier’s decision regions and a model complexity chart](docs/screenshots/svm-boundaries.png)
 
-![Markov chain visualizer with editable transition matrix and convergence plots](docs/screenshots/markov-matrix.png)
+### Why do predators peak after prey?
 
-Edit transition probabilities directly in `mo.ui.matrix`, set an exact step count with `mo.ui.number`, and compare time evolution against the stationary distribution computed from eigenvectors.
+Drag the red point to choose starting populations. Follow the orbit on the left and compare the timing of the two peaks on the right.
 
-### Direct manipulation on 2D phase planes
+![Lotka–Volterra phase portrait with a draggable point and linked predator and prey time series](docs/screenshots/ecology-chartpuck.png)
 
-![Lotka-Volterra predator-prey phase plane with draggable ChartPuck and time series](docs/screenshots/ecology-chartpuck.png)
+### How much of an option’s price is time value?
 
-Drag a `ChartPuck` point across a Matplotlib vector field to pick new initial prey and predator populations. Both the phase trajectory and the coupled Plotly time series update immediately.
+Pick a spot price and maturity on the heatmap. The shaded gap between the price curve and intrinsic payoff shows the time value. This card uses the light theme.
 
-### Linked statistical brushing
-
-![Simpson's Paradox visualizer using Altair interval brushing and a reactive data table](docs/screenshots/simpson-altair-brush.png)
-
-Drag a selection box on an `mo.ui.altair_chart` scatter plot to filter subgroups. The fitted slope reverses live across the summary metrics and `mo.ui.table` below.
-
-### Light theme parity and interactive heatmaps
-
-![Black-Scholes option pricing visualizer in light mode with HeatmapSelect and payoff slice](docs/screenshots/light-mode-finance.png)
-
-Switch LearnHarness to light mode or lock a theme in **Settings**. Inline `TangleChoice` switches between call and put contracts. Pin any cell in `HeatmapSelect` to inspect its payoff and time value slice.
+![Light-mode Black–Scholes delta heatmap and payoff chart with one call price pinned](docs/screenshots/light-mode-finance.png)
 
 ## Requirements
 
@@ -88,7 +84,7 @@ A blocked card offers **Run notebooks on this computer**. Expanding it does not 
 2. In LearnHarness, open **Settings** > **Community plugins** and click the folder button next to **Installed plugins** (or open `plugins/` inside your LearnHarness data folder).
 3. Extract the archive into `marimo-visualizer/dist/` so that `plugins/marimo-visualizer/dist/manifest.json` exists. When updating later, replace only `dist/` and preserve sibling `data/`.
 4. Click **Refresh** in **Installed plugins**, enable **Marimo Visualizer**, and restart LearnHarness if you replaced already-loaded code.
-5. For this development branch, review and enable trusted local execution in settings, then ask for an interactive diagram or simulation. The first run prepares the Python virtual environment using `uv` or `pip`, and later sessions start from the cached environment.
+5. Review the execution permissions, enable local Python if you trust the notebooks, then ask for an interactive diagram or simulation.
 
 ### Install from source
 
@@ -121,7 +117,7 @@ Agent read/update tools are host-scoped to the current chat. The local settings 
 
 ## Portable helpers
 
-Authoring cells can call eight short helpers. When the plugin saves a notebook, it expands any referenced helper into a normal `@app.cell` inside the `.py` file. Because the helper code lives in the file itself, downloaded notebooks run in standalone `marimo edit` with their public Python dependencies and no private LearnHarness module.
+When the plugin saves a notebook, it expands referenced helpers into normal `@app.cell` definitions. Downloaded notebooks need their public Python dependencies but no private LearnHarness module.
 
 | Helper | Behavior |
 | --- | --- |
@@ -131,6 +127,10 @@ Authoring cells can call eight short helpers. When the plugin saves a notebook, 
 | `lh_mpl(figsize=(5.5, 3.6))` | Creates an isolated Matplotlib `Figure` and `Axes` without touching global `pyplot` state. |
 | `lh_altair(chart)` | Returns a themed final Altair composition with local defaults and preserves authored settings; wrap once with `mo.ui.altair_chart` if interaction is needed. |
 | `lh_line(label, reference=False, engine="plotly")` | Returns named solid/dashed line arguments for Plotly, Matplotlib (`engine="mpl"`) or Altair (`engine="altair"`). |
+| `lh_metrics(*items)` | Displays a responsive strip of labels, values, optional units and notes. |
+| `lh_table(data, **options)` | Shows a compact table without pagination for small datasets. |
+| `lh_pane(el, side="left", width=None)` | Places content in a left or right pane with an optional width limit. |
+| `lh_compare(before, after, before_label="Original", after_label="After", value=50.0)` | Compares two image arrays with a draggable divider. |
 | `lh_scatter_xy(widget)` | Extracts a clean `(N, 2)` NumPy array from a `ScatterWidget`. |
 | `lh_graph_from(widget)` | Builds a `networkx` graph from an `EdgeDraw` widget while keeping isolated vertices. |
 
@@ -157,23 +157,15 @@ In **Notebook maintenance**, turn off Python and wait for shutdown before removi
 
 Below the settings rows, the **Python runtime** panel shows runtime health, whether `uv` or `pip` manages the environment, the installed `marimo` version, and a **Restart** button. A **Restart required** notice distinguishes saved server settings (session retention and source visibility) from the currently running configuration. Restarting ends existing kernels. The panel lists any staged names separately from installed packages; **Discard staged packages** abandons that pending batch without stopping sessions or uninstalling active packages. Discard also works with Python turned off.
 
-## Size and measured performance
+## Startup and performance
 
-Historical developer measurements on Windows at baseline `0cb2da6`, not numbers for this upgrade. They do not establish patch-token savings, a latency floor, or a speedup in this branch.
+The plugin starts Python on demand. Opening several cards shares one local server, but each card still loads its own notebook frontend. A fresh process validates each new or revised notebook before saving it.
 
-| Metric | Value | Notes |
-| --- | --- | --- |
-| Built plugin size (`dist/`) | `112.2 KB` | `main.js` (`19.4 KB`), `backend.cjs` (`83.5 KB`), `styles.css` (`7.6 KB`), manifest, and license files. |
-| Release archive (`marimo-visualizer-0.1.0.zip`) | `40.9 KB` | Contains only the six `dist/` files. |
-| Permanent agent prompt overhead | `2,722` chars | Concept-to-widget routing map and preinstalled package list. Full recipes load on demand through `marimo_widget_help`. |
-| Concept-to-widget routing and first-try validation | `15/15` (`100%`) | Tested across 15 STEM prompts on both fast (`gpt-6.3-astra` low) and budget (`gpt-6.2-sol` low) model tiers with zero validation warnings. |
-| Authored output tokens vs. HTML | `49.0%` fewer | Four-domain benchmark (economics, quantum mechanics, Markov chains, softmax): `3,823` tokens for Marimo vs. `7,497` tokens for HTML. |
-| Warm notebook validation | `132` to `158 ms` | Measured on Plotly notebooks using the warm validation worker. |
-| Warm inline notebook render | `850` to `950 ms` | Python kernel startup and execution take about `42 ms`. The rest is marimo frontend and Plotly bundle hydration. |
+In three paired Windows development runs with the same saved PID, statistics and finance cards, median server startup fell from **3.31 s to 1.42 s**. All three cards responded to verified input in **6.36 s**, down from **6.92 s**. Compressed assets reduced local HTTP traffic from **36.2 MB to 13.5 MB**. Those bytes crossed the loopback interface, not the internet.
 
-Saved HTML demos still paint faster in the browser (about `43 ms` once written) because they skip notebook frontend hydration. During live chat generation, shorter Python code and real scientific libraries reduce generation time and avoid re-implementing solvers in JavaScript.
+These are fresh Chromium and Python processes with dependencies already installed, not first-install or packaged Electron timings. Fresh validation trades some authoring speed for isolation: one lightweight notebook took **1.50 s** to validate versus **0.36 s** with a standby worker.
 
-See [Design and architecture](docs/design.md) for how the local server, `uv` and `pip` bootstrap, asset cache, warm validator, and resize bridge work.
+See [Design and architecture](docs/design.md) for the runtime and [visual benchmarks](bench/visual/README.md) for the measurement approach.
 
 ## Development
 

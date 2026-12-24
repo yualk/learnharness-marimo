@@ -1,6 +1,6 @@
 import type { PluginToolRenderer, PluginToolRenderProps, PluginUi } from "learnharness-plugin-api";
 import { isMarimoToolDetails, type VisualizerRecord } from "./contract.ts";
-import { button, element, followHostScheme, localExecutionChoice, mountMarimoFrame, primeBrowserAssets } from "./ui-frame.ts";
+import { button, element, followHostScheme, localExecutionChoice, mountMarimoFrame } from "./ui-frame.ts";
 import { message, type PluginStore } from "./ui-state.ts";
 
 type ToolOutput = Pick<PluginToolRenderProps, "state" | "result" | "output" | "errorText">;
@@ -279,11 +279,6 @@ export function toolRenderer(toolName: string, store: PluginStore, ui?: Highligh
         store.subscribe(tool.signal, state => {
           error.textContent = state.error ? `Couldn't refresh settings: ${state.error}` : "";
           retry.hidden = !state.error;
-        });
-      }
-      if (tool.state === "input-streaming") {
-        store.subscribe(tool.signal, ({ runtime, settings, loaded }) => {
-          if (loaded && settings.trustLocalPython && runtime.phase === "ready" && runtime.baseUrl) primeBrowserAssets(root.ownerDocument, runtime.baseUrl);
         });
       }
     } else {

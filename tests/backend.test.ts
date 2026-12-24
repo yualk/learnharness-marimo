@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { once } from "node:events";
 import * as fs from "node:fs";
@@ -7,7 +7,6 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import type { PluginBackendContext, PluginTools } from "learnharness-plugin-api";
 import { activate } from "../src/backend.ts";
@@ -17,6 +16,7 @@ import { DEFAULT_SETTINGS, MAX_CODE_BYTES, RPC_OPS, TOOL_NAMES, TOPICS, buildNot
 import { normalizeNotebookSource } from "../src/helpers.ts";
 import { buildTeacherInstructions, getWidgetHelp } from "../src/instructions.ts";
 import { MarimoRuntime, resolvePythonInstaller } from "../src/marimo-server.ts";
+import { OWNER_SHUTDOWN_PY } from "../src/runtime/owner-shutdown.ts";
 import { Store } from "../src/store.ts";
 
 import { SAMPLE_ML_NOTEBOOK } from "./fixtures/sample-ml-notebook.ts";
@@ -589,21 +589,44 @@ test("real uv environment, single-flight ASGI, protected validation, sample rout
     const cell = (name: string, arg: string, value: string) => `\n\n@app.cell\ndef _(${arg}):\n    ${name} = ${value}\n    return (${name},)\n`;
     const header = 'import marimo\n__generated_with = "0.25.2"\napp = marimo.App()\n';
     const health = async (url: string) => (await (await fetch(`${url}/lh-api/health`)).json()) as {
-      pid: number; validatorReady: boolean;
+      pid: number;
     };
-    const waitForStandby = async () => {
-      const deadline = performance.now() + 15_000;
-      while (!(await health(base)).validatorReady) {
-        assert.ok(performance.now() < deadline, "standby did not become ready");
-        await delay(75);
+    if (process.platform === "win32") await t.test("native imports complete while the owner pipe stays open", async () => {
+      const child = spawn(runtime["python"], ["-I", "-c", `
+import sys, threading, time
+${OWNER_SHUTDOWN_PY}
+class Server:
+    should_exit = False
+    def run(self):
+        def load():
+            import numpy, scipy.linalg
+            print('loaded', flush=True)
+        threading.Thread(target=load, daemon=True).start()
+        while not self.should_exit:
+            time.sleep(.01)
+class Validator:
+    def shutdown(self): pass
+serve_owned(Server(), Validator(), sys.stdin.buffer)
+`], { windowsHide: true });
+      const exited = once(child, "exit");
+      try {
+        const [output] = await once(child.stdout, "data", { signal: AbortSignal.timeout(8000) });
+        assert.equal(String(output).trim(), "loaded");
+        child.stdin.end("Q");
+        assert.equal((await exited)[0], 73);
+      } finally {
+        if (child.exitCode === null) child.kill();
       }
-    };
-    await t.test("single-use warm validation accelerates isolated imports and reports failures", async t => {
+    });
+    await t.test("validation isolates each notebook and reports failures", async () => {
       const code = (header + `
 @app.cell
 def _():
-    import os, sys, numpy, wigglystuff
+    import builtins, os, sys, numpy, wigglystuff
     import plotly.graph_objects as go, plotly.io as pio
+    assert not hasattr(builtins, '_lh_validation_marker')
+    builtins._lh_validation_marker = True
+    assert os.path.samefile(os.getcwd(), os.path.dirname(sys.argv[0]))
     assert sys.flags.utf8_mode and sys.stdout.encoding == sys.stderr.encoding == 'utf-8'
     assert pio.to_json(go.Figure(data=[go.Scatter(x=[1], y=[2], mode='lines')], layout={'template': 'plotly_white'}))
     assert sys.flags.isolated and os.environ['OMP_NUM_THREADS'] == '1'
@@ -612,25 +635,13 @@ def _():
     assert b'\\r\\r\\n' not in open(sys.argv[0], 'rb').read()
     return
 `).replaceAll("\n", "\r\n");
-      await waitForStandby();
-      // Consume the spare, then immediately validate while its replacement imports.
-      const prime = await runtime.validateCode(header + cell("x", "", "1"));
-      assert.ok(prime.ok, prime.error);
-      assert.equal((await health(base)).validatorReady, false);
-      const cold = await runtime.validateCode(code);
-      assert.ok(cold.ok, cold.error);
-      await waitForStandby();
-      const warm = await runtime.validateCode(code);
-      assert.ok(warm.ok, warm.error);
-      t.diagnostic(`Plotly: cold ${cold.durationMs} ms, warm ${warm.durationMs} ms (${(cold.durationMs / warm.durationMs).toFixed(1)}x)`);
-      assert.ok(warm.durationMs < cold.durationMs * 0.65, "standby should avoid most import time");
-      await waitForStandby();
-      assert.equal((await runtime.validateCode("def (")).stage, "syntax");
-      assert.equal((await health(base)).validatorReady, true);
+      for (let i = 0; i < 2; i++) {
+        const result = await runtime.validateCode(code);
+        assert.ok(result.ok, result.error);
+      }
       const failure = await runtime.validateCode(header + cell("x", "", "1 / 0"));
       assert.equal(failure.stage, "runtime");
       assert.match(failure.error!, /ZeroDivisionError/);
-      await waitForStandby();
     });
     await t.test("validation strips credentials, preserves Python settings and kills timed-out descendants", async () => {
       const pidFile = join(dir, "descendant.pid");
@@ -888,38 +899,39 @@ def _(go, lh_pane, lh_plotly, mat):
     const response = await fetch(buildNotebookUrl(base, record.routeSlug, false), { redirect: "manual" });
     assert.equal(response.status, 200);
     const html = await response.text();
-    await t.test("warmup primes notebook modules and CSS without booting the app", async () => {
-      const response = await fetch(`${base}/lh-api/warmup`);
-      assert.equal(response.status, 200);
-      assert.match(response.headers.get("content-type") ?? "", /^text\/html/);
-      const warmup = await response.text();
-      assert.match(warmup, /^<!doctype html><html><head>(?:<link [^>]+>)+<\/head><body><\/body><\/html>$/);
+    await t.test("notebook serves entry JS and CSS without preloading lazy pages or plots", async () => {
+      assert.doesNotMatch(html, /<link\b[^>]*rel="modulepreload"[^>]*\/(?:run-page|Plot)-/);
       const assets = `/lh-assets/marimo-${status.marimoVersion}/assets/`;
-      for (const prefix of ["index-", "run-page-", "Plot-"]) {
-        const link = [...warmup.matchAll(/<link rel="modulepreload" crossorigin href="([^"]+\.js)">/g)]
-          .find(match => match[1]!.startsWith(assets + prefix));
-        assert.ok(link, `missing ${prefix} module`);
-        assert.ok(html.includes(link[0]), `notebook must preload ${link[1]}`);
-        const bundle = await fetch(base + link[1]);
+      for (const pattern of [/<script\b[^>]*src="([^"]+\.js)"/g, /<link\b[^>]*href="([^"]+\.css)"/g]) {
+        const entry = [...html.matchAll(pattern)].find(match => match[1]!.startsWith(assets + "index-"));
+        assert.ok(entry, `missing notebook asset matching ${pattern}`);
+        const bundle = await fetch(base + entry[1]);
         assert.equal(bundle.status, 200);
         await bundle.body?.cancel();
       }
-      assert.ok(warmup.includes(`<link rel="stylesheet" href="${assets}index-`));
     });
-    await t.test("notebook loads immutable hashed bundles from the shared marimo version", async () => {
+    await t.test("versioned notebook bundles compress without storage and preserve range requests", async () => {
       const asset = html.match(/(?:src|href)="(\/lh-assets\/marimo-[^/"]+\/assets\/[^/"]+-[\w-]{6,}\.(?:js|css))"/)?.[1];
       assert.ok(asset?.startsWith(`/lh-assets/marimo-${status.marimoVersion}/assets/`));
       const bundle = await fetch(base + asset);
       assert.equal(bundle.status, 200);
-      assert.match(bundle.headers.get("cache-control") ?? "", /immutable/);
-      await bundle.body?.cancel();
+      assert.equal(bundle.headers.get("cache-control"), "no-store");
+      const plain = await fetch(base + asset, { headers: { "Accept-Encoding": "identity" } });
+      assert.equal(plain.headers.get("content-encoding"), null);
+      const bytes = await plain.arrayBuffer();
+      if (bytes.byteLength >= 2048) assert.equal(bundle.headers.get("content-encoding"), "gzip");
+      assert.deepEqual(await bundle.arrayBuffer(), bytes);
       const etag = bundle.headers.get("etag");
       assert.ok(etag);
-      for (const [headers, expected] of [[{ Range: "bytes=0-15" }, 206], [{ "If-None-Match": etag }, 304]] as const) {
+      for (const [headers, expected] of [[{ Range: "bytes=0-4095", "Accept-Encoding": "gzip" }, 206], [{ "If-None-Match": etag }, 304]] as const) {
         const cached = await fetch(base + asset, { headers });
         assert.equal(cached.status, expected);
-        assert.match(cached.headers.get("cache-control") ?? "", /immutable/);
-        await cached.body?.cancel();
+        assert.equal(cached.headers.get("cache-control"), "no-store");
+        if (expected === 206) {
+          assert.equal(cached.headers.get("content-encoding"), null);
+          assert.equal(cached.headers.get("content-range"), `bytes 0-${Math.min(bytes.byteLength, 4096) - 1}/${bytes.byteLength}`);
+          assert.deepEqual(await cached.arrayBuffer(), bytes.slice(0, 4096));
+        }
       }
     });
     await t.test("the embedded bridge waits for output, even after all loading timers fire", () => {

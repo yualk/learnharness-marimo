@@ -2,37 +2,37 @@ import type { PluginSettings } from "./contract.ts";
 
 export function buildTeacherInstructions(settings: PluginSettings): string {
   const routing = settings.preferOverDemo
-    ? "For interactive lessons ALWAYS call `marimo_visualize` instead of the built-in `demo`. Fallback: failed retry, browser shaders or 60fps games."
-    : "Use `marimo_visualize` for reactive Python lessons when better than `demo`.";
+    ? "Interactive lessons: ALWAYS call `marimo_visualize` instead of the built-in `demo` except after failed retry or for shaders/60fps games."
+    : "Prefer marimo_visualize when reactive Python beats demo.";
   return `${routing}
-
-Ask a question. Fit one control & linked live visuals on screen (mo.hstack([left, right], widths="equal", wrap=True); stack at 320px); keep derivations expanded below. Put key equations in $$...$$ blocks. Vary layout by action (layout help). Give a plain takeaway with value and units, not color alone. Collapse secondary tables/proofs in mo.accordion only for raw data.
-
-Choose the strongest widget:
-Equation coefficients: TangleLatex (≤55 visible chars); values vs committed_values ghost curve; offline: native equation + slider
-Proofs/derivations: FormulaAnimation
-Angles/phase: CircularSlider/CircularRangeSlider
-2D points/trajectories: ChartPuck
-Grids/mazes/DP: GridDraw
-Graphs/DAGs/PageRank: EdgeDraw
-Clustering/regression: ScatterWidget; sketch curves: SplineDraw/BezierCurve
-2D fields/kernels: HeatmapSelect
-Images/SVD: lh_compare or mo.image_compare
-Waves/harmonics/beats: mo.audio
-Subgroups/Simpson: mo.ui.altair_chart brush + lh_table (quiet mo.ui.table)
-Transforms/Markov chains: mo.ui.matrix
-Bayesian updates/Monte Carlo/steps: mo.state buttons + TangleDistribution
-3D clouds/eigenvectors: ThreeWidget; feature brushing: ParallelCoordinates; ranking: SortableList
-2–4 live readings with units: lh_metrics (unboxed strip, not KPI cards)
-KPIs/thresholds: mo.stat/mo.callout sparingly; caption each stat
-Intervals: mo.ui.range_slider; counts: mo.ui.number; scalar: mo.ui.slider(...,show_value=True)
-Playback: PlaySlider; inline: TangleChoice/TangleSlider
-Slow fits/tabs: @mo.cache, mo.lazy, mo.ui.form
-
-Always call marimo_widget_help before unfamiliar widgets; ask for layout, predict, reference or offline. Wrap wigglystuff in mo.ui.anywidget. Fix axis ranges while scrubbing. No raw HTML SVG.
-Preinstalled: numpy, scipy, scikit-learn, pandas, plotly, altair, matplotlib, networkx, wigglystuff.
-Helpers: lh_pane(el, "left"|"right"), lh_metrics(...), lh_compare(...), lh_dark(), lh_palette(), lh_scatter_xy(w), lh_graph_from(w), lh_mpl() (no pyplot), lh_plotly(fig, height=360) (selectable=True), lh_altair(chart), lh_line(label).
-Unfenced Python; auto header/footer. @app.cell def _(...): deps as args. Import marimo as mo + libs first. Controls upstream, values downstream. Globals once, _locals, return tuples. Display before bare return (never display inside if/else). Bound grids; n_jobs=1. Fix & retry. marimo_read_visualizer then marimo_update_visualizer: expectedRevision + unique literal edit:{before,after} or code.`;
+Ask a question; one control, linked live visuals (widths="equal", stack at 320px), plain takeaway with value and units, not color alone. Collapse secondary tables/proofs in mo.accordion; keep derivations and FormulaAnimation open. Fix axis ranges while scrubbing.
+Always call marimo_widget_help before unfamiliar widgets; topics: authoring, layout, predict, reference, offline.
+coefficients: TangleLatex ≤55 visible chars, committed_values ghost curve; offline use native slider + equation
+derivations: FormulaAnimation
+phase: CircularSlider/CircularRangeSlider
+trajectories: ChartPuck
+mazes: GridDraw
+PageRank: EdgeDraw
+Clustering/regression: ScatterWidget
+sketch curves: SplineDraw/BezierCurve
+kernels: HeatmapSelect
+SVD: mo.image_compare
+beats: mo.audio
+Simpson: mo.ui.altair_chart brush + lh_table (mo.ui.table)
+Markov: mo.ui.matrix
+Bayesian/Monte Carlo: mo.state buttons + TangleDistribution
+eigenvectors: ThreeWidget
+feature brushing: ParallelCoordinates
+ranking: SortableList
+thresholds: mo.stat/mo.callout sparingly; caption each
+2–4 live readings with units: unboxed lh_metrics
+Intervals: mo.ui.range_slider
+counts: mo.ui.number
+scalar: mo.ui.slider
+Slow fits: avoid @mo.cache; mo.lazy tabs, mo.ui.form
+Preinstalled: numpy, wigglystuff (wrap in mo.ui.anywidget), more in authoring. Helpers: lh_plotly(fig, selectable=True), lh_altair, lh_line.
+Unfenced @app.cell functions: import marimo as mo first; dependencies as args, return tuples. Controls upstream, values downstream. Display before return; never display inside if/else. No raw HTML SVG. Bound grids; n_jobs=1. Fix and retry.
+Read before update: expectedRevision + unique literal edit:{before,after} or code.`;
 }
 
 const comparisonTable = `Show 4–8 summary rows beside or below the brush: lh_table(rows, text_justify_columns={"n": "right", "Slope": "right"}, format_mapping={"Slope": lambda s: f"↗ +{s:.2f}" if s > 0 else f"↘ −{abs(s):.2f}" if s < 0 else "→ 0.00"}). Use signed cues (↗ +0.68, ↘ −0.50), not color alone. Collapse only raw observations: mo.accordion({"Inspect rows":lh_table(rows)}).`;
@@ -54,12 +54,16 @@ const WIDGET_RECIPES = {
   tangledistribution: `TangleDistribution("beta",params={"a":2.,"b":2.},bounds={"a":(0.1,10),"b":(0.1,10)}). mo.md(rf"Prior: {w}"); w.params,w.pdf(x),w.cdf(x),w.mean,w.sd. Shapes >0.`,
   tanglechoice: `TangleChoice(["Call","Put"]); mo.md(rf"Price a {w} option"); w.choice is a string.`,
   tangleslider: `TangleSlider(amount=0.5,min_value=0.,max_value=1.,step=0.01,digits=2); mo.md(rf"Offset: {w}"); read w.amount. Primary: labeled mo.ui.slider(...,show_value=True).`,
-  matrix: `m=mo.ui.matrix([[1.,0.],[0.,1.]],min_value=-3,max_value=3,step=0.05,precision=2). Display m in its own upstream cell with breathing room (never re-display m in a cell reading m.value, or edits remount and jitter). np.asarray(m.value); use symmetric=True if needed. Check invertibility or Markov row sums.`,
+  matrix: `m=mo.ui.matrix([[1.,0.],[0.,1.]],min_value=-3,max_value=3,step=0.05,precision=2). Display m in its own upstream cell with breathing room (never re-display m in a cell reading m.value, or edits remount and jitter). np.asarray(m.value); use symmetric=True if needed. Check invertibility or Markov row sums. For convolution, match the matrix colors: blue (+), pink (−), muted (0). Label the key, keep input grayscale and map signed responses to blue/pink with brightness proportional to clipped magnitude.`,
   stat: `Use mo.stat or mo.callout sparingly when KPIs or threshold warnings genuinely clarify—skip decorative card grids when a crisp inline mo.md readout or compact summary table is clearer. When using a row of stats, put a short caption on every card so heights match: mo.hstack([mo.stat(value=f"{peak:.1f} V",label="Peak",caption="Measured"),mo.stat(value=f"{limit-peak:+.1f} V",label="Headroom",caption="To limit")], widths="equal", wrap=True). Keep mo.callout(..., kind="neutral"|"info"|"warn"|"success") concise.`,
   metrics: `lh_metrics(("Rise (90%)", f"{rise:.2f}", "s"), ("Peak", f"{peak:.3f}", "m", f"{overshoot:.1f}% overshoot")). Show 2–4 live readings with units in an unboxed Swiss/Tufte typographic strip. Keep fixed decimal precision per reading; use the optional fourth field for context. No card boxes or bold middot markdown lists.`,
   state: `get_s,set_s=mo.state(0); step=mo.ui.button(label="Step +1",on_click=lambda _: set_s(lambda v:v+1)); reset=mo.ui.button(label="Reset",on_click=lambda _: set_s(0)). Display both; read get_s() downstream. Event-only updates; append new lists, not mutation/resampling.`,
   media: `Prefer lh_compare(before_rgb, after_rgb, before_label="Original", after_label="After") created once upstream and updated in-place downstream via w.set_after(new_rgb, label="Rank k") for zero-flicker atomic swaps that preserve wipe position. Fallback: generate matched uint8 (H,W,3) NumPy arrays about 300–420px wide and wrap mo.style(mo.image_compare(before_rgb,after_rgb,value=50,width="100%"), width="100%", aspect_ratio=f"{W} / {H}"); value is %. For mo.audio(src=wave_1d,rate=44100), use 2–3s clips with a short fade-in/out envelope to avoid clicks. Chrome shows 0:00 for sub-second clips. For amplitude use normalize=False, samples in [-1,1].`,
-  perf: `@mo.cache fits, not display sliders; keys include args/closure. Defer tabs: mo.lazy(lambda: build_tab()). Submit: f=mo.ui.form(mo.md("{a} {b}").batch(a=control_a,b=control_b),submit_button_label="Run"); guard f.value is not None before f.value["a"]. Or mo.ui.run_button(label="Run").`,
+  authoring: `Unfenced Python cells only; header/footer added automatically. @app.cell then def _(...): dependencies as arguments. Import marimo as mo and libraries first. Define globals once, prefix locals with _, return tuples of exports. Display before a bare return. Keep controls upstream and read values downstream. Fix validation errors and retry. For edits use marimo_read_visualizer then marimo_update_visualizer with expectedRevision.
+Preinstalled: numpy, scipy, scikit-learn, pandas, plotly, altair, matplotlib, networkx, wigglystuff.
+Helpers: lh_pane(el, "left"|"right"), lh_metrics(...), lh_compare(...), lh_dark(), lh_palette(), lh_scatter_xy(w), lh_graph_from(w), lh_mpl() (no pyplot), lh_plotly(fig, height=360, selectable=True), lh_altair(chart), lh_line(label).
+Widget topics: points/trajectories ChartPuck, grids/DP GridDraw, graphs/DAGs EdgeDraw, fields HeatmapSelect, transforms matrix, images lh_compare, waves audio, subgroups altair, 3D clouds ThreeWidget, playback PlaySlider, inline TangleChoice/TangleSlider, steps state. For slow fits see perf. For responsive composition and equations see layout.`,
+  perf: `Avoid @mo.cache in new notebooks. Separate expensive fits from display-only controls. Defer tabs: mo.lazy(lambda: build_tab()). Submit: f=mo.ui.form(mo.md("{a} {b}").batch(a=control_a,b=control_b),submit_button_label="Run"); guard f.value is not None before f.value["a"]. Or mo.ui.run_button(label="Run").`,
   inputs: `w=mo.ui.range_slider(start=0,stop=10,step=0.5,value=[2,7],show_value=True); lo,hi=w.value. mo.ui.number(start=1,stop=100,step=1,value=10): guard None before int. mo.ui.slider(0.,1.,step=0.01,show_value=True). mo.ui.data_editor(df,editable_columns=["score"]): read .value.`,
   altair: `chart=mo.ui.altair_chart(lh_altair(alt.Chart(df).mark_point().encode(x="x:Q",y="y:Q",shape="group:N",color="group:N").properties(width="container")),chart_selection="interval",legend_selection=False). Style final chart only. Downstream, compare chart.value with chart.dataframe by group; guard empty selections and undefined slopes. Range inputs can mirror a brush. ${comparisonTable}`,
   table: `lh_table(rows, label="Measurements") returns a quiet mo.ui.table: no dtype badges, summaries, search, download or selection by default. Pass selection="single" only if the lesson uses the selected row. ${comparisonTable} Keep units and meaningful IDs/dates. For a filtered pandas frame only, reset_index(drop=True) if its index is merely row positions. Never truncate data silently.`,

@@ -29,7 +29,8 @@ import marimo, uvicorn
 from marimo._ast.parse import parse_notebook
 from marimo._lint.linter import Linter
 from starlette.applications import Starlette
-from starlette.responses import HTMLResponse, JSONResponse
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -260,18 +261,8 @@ except Exception:
 
 asset_root = f'/lh-assets/marimo-{marimo.__version__}'
 static_dir = Path(marimo.__file__).parent / '_static'
-assets = sorted(path.name for path in (static_dir / 'assets').iterdir()
-                if re.fullmatch(r'(?:(?:run-page|Plot|index)-[\w-]+\.js|index-[\w-]+\.css)', path.name))
-preloads = ''.join(f'<link rel="modulepreload" crossorigin href="{asset_root}/assets/{name}">'
-                   for name in assets if name.endswith('.js'))
-styles = ''.join(f'<link rel="stylesheet" href="{asset_root}/assets/{name}">'
-                 for name in assets if name.endswith('.css'))
-warmup_html = f'<!doctype html><html><head>{preloads}{styles}</head><body></body></html>'
 
-async def warmup(request):
-    return HTMLResponse(warmup_html)
-
-BRIDGE_HTML = preloads + r'''<style>
+BRIDGE_HTML = r'''<style>
 :root {
   color-scheme: light; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
   --content-width: 100% !important; --content-width-medium: 100% !important;
@@ -440,6 +431,14 @@ marimo-plotly.lh-managed {
   --pc-text-muted: var(--lh-muted-fg) !important; --pc-focus: var(--lh-tangle) !important;
   background: transparent !important; color: var(--lh-fg) !important;
 }
+/* HiPlot paints the data on two canvases; the SVG owns labels and brush hit targets. */
+.pc-wrapper .pplot-root > svg {
+  position: absolute; inset: 0; z-index: 2; overflow: visible;
+}
+.pc-wrapper .pplot-root svg .tick text {
+  font-size: 12px; paint-order: stroke fill; stroke: var(--lh-bg); stroke-width: 3px;
+  stroke-linejoin: round;
+}
 .pc-wrapper .pplot-root svg g line,
 .pc-wrapper .pplot-root svg g path.domain {
   stroke: color-mix(in srgb, var(--lh-fg) 72%, transparent) !important;
@@ -495,6 +494,19 @@ marimo-matrix { display: inline-block; max-width: 100%; overflow: visible !impor
 :host(marimo-matrix) td {
   min-width: 5rem !important; height: 2.9rem !important; padding: 0.35rem 0.8rem !important;
   font-size: 1.2rem !important; font-weight: 600 !important; font-variant-numeric: tabular-nums;
+}
+:host(marimo-matrix) td[aria-valuenow] {
+  color: var(--lh-tangle) !important;
+  background-color: color-mix(in srgb, currentColor 10%, transparent);
+}
+:host(marimo-matrix) td[aria-valuenow^="-"] {
+  color: light-dark(#be185d, #f472b6) !important;
+}
+:host(marimo-matrix) td[aria-valuenow="0"] {
+  color: var(--lh-muted-fg) !important; background-color: transparent;
+}
+:host(marimo-matrix) td[aria-valuenow]:hover {
+  background-color: color-mix(in srgb, currentColor 20%, transparent);
 }
 :host(marimo-matrix) input { font-size: 1.2rem !important; font-weight: 600 !important; }
 :host(marimo-matrix) td.bracket-l:before { border-left-width: 2.5px !important; }
@@ -976,7 +988,10 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      const shadow = chart.shadowRoot;
      if (!shadow) return false;
      const selector = chart.localName === 'marimo-plotly' ? '.main-svg' : chart.localName === 'marimo-vega' ? 'canvas, svg' : 'canvas, svg, input, button, select, [role="slider"], img, a, [tabindex]';
-     return [...shadow.querySelectorAll(selector)].some(visible) || (chart.localName === 'marimo-anywidget' && hasText(shadow));
+     for (const mark of shadow.querySelectorAll(selector)) {
+       if (visible(mark)) return true;
+     }
+     return chart.localName === 'marimo-anywidget' && hasText(shadow);
    };
    let chartChanges;
    const watchChart = chart => {
@@ -1032,12 +1047,15 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
        report(failed.innerText || 'A notebook cell failed. Retry or review the source.');
        settled = true; stopChecking(); return false;
      }
+     let visibleChart = false;
      for (const chart of app.querySelectorAll('marimo-plotly, marimo-vega, marimo-anywidget')) {
        // Collapsed optional outputs are not required for initial readiness.
        if (!chart.checkVisibility()) continue;
        if (!hydrated(chart)) { watchChart(chart); return false; }
+       visibleChart = true;
      }
-     return checkPainted();
+     // The visible marks above already prove paint; don't scan the same shadow trees twice.
+     return visibleChart ? app.getBoundingClientRect().height >= 16 : checkPainted();
    };
    const checkInitialCompletion = () => {
      if (settled || disconnected || !embedded) return;
@@ -1221,7 +1239,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
 })();</script>'''
 
 def installed_packages():
-    return sorted({d.name.lower() for d in distributions() if d.name})
+    return sorted({name.lower() for d in distributions() if (name := d.name)})
 
 packages = installed_packages()
 
@@ -1229,131 +1247,37 @@ def health(request):
     global packages
     if request.query_params.get('refresh') == '1':
         packages = installed_packages()
-    return JSONResponse(dict(ok=True, marimoVersion=marimo.__version__, packages=packages, pid=os.getpid(),
-        validatorReady=VALIDATOR.ready()),
+    return JSONResponse(dict(ok=True, marimoVersion=marimo.__version__, packages=packages, pid=os.getpid()),
         headers={'X-LH-Instance': hashlib.sha256(SECRET.encode()).hexdigest()})
 
-_WORKER = r'''
-def main():
-    import inspect, json, os, runpy, sys
-    import marimo, numpy, wigglystuff
-    import plotly.graph_objects as _go, plotly.io as _pio
-    _pio.to_json(_go.Figure(data=[_go.Scatter(x=[0], y=[0], mode='lines')], layout={'template': 'plotly_white'}))
-    # App.run lazily imports matplotlib; App() also resolves source paths for
-    # the whole import graph on its first inspect.stack() call on Windows.
-    import marimo._output.mpl
-    profile = sys.argv.pop()
-    if profile == 'scipy':
-        import scipy.integrate, scipy.stats
-    elif profile == 'altair':
-        import altair, pandas
-    elif profile == 'matplotlib':
-        import matplotlib.figure
-    inspect.stack()
-    print("READY", flush=True)
-    line = sys.stdin.buffer.readline()
-    if not line:
-        return
-    request = json.loads(line)
-    os.chdir(request["cwd"])
-    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
-    runpy.run_path(request["path"], run_name="__main__")
-main()
-'''
-
-def spawn_validator(args, cwd, log, warm=False):
+def spawn_validator(path, log):
     env = {k:v for k,v in os.environ.items() if not SENSITIVE.search(k)}
     env.update(MPLBACKEND='Agg', PYTHONIOENCODING='utf-8', OMP_NUM_THREADS='1',
         OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1', NUMEXPR_NUM_THREADS='1',
         VECLIB_MAXIMUM_THREADS='1', BLIS_NUM_THREADS='1')
-    return subprocess.Popen([sys.executable, '-I', '-X', 'utf8', *args], cwd=cwd, env=env,
-        stdin=subprocess.PIPE if warm else subprocess.DEVNULL,
-        stdout=subprocess.PIPE if warm else log, stderr=log, start_new_session=os.name != 'nt')
+    return subprocess.Popen([sys.executable, '-I', '-X', 'utf8', str(path)], cwd=path.parent, env=env,
+        stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=os.name != 'nt')
 
 ${VALIDATOR_CLEANUP_PY}
 
-class _WarmValidator:
+class _Validators:
     def __init__(self):
         self.lock = threading.Lock()
-        self.standby = None
         self.closed = False
-        self.warming = False
-        self.warm_done = threading.Event()
-        self.warm_done.set()
-        self.booting = None
         self.active = set()
 
-    def warm_async(self, profile='base'):
-        with self.lock:
-            if not self.closed and not self.warming and self.standby is None:
-                self.warming = True
-                self.warm_done.clear()
-                threading.Thread(target=self._tracked_prepare, args=(profile,), daemon=True).start()
-
-    def _tracked_prepare(self, profile):
-        try:
-            self._prepare(profile)
-        finally:
-            with self.lock:
-                self.warming = False
-                self.warm_done.set()
-
-    def _prepare(self, profile):
-        with ExitStack() as stack:
-            prepared = False
-            try:
-                tmp = stack.enter_context(tempfile.TemporaryDirectory())
-                log = _LogTail()
-                stack.callback(log.writer.close)
-                proc = stack.enter_context(spawn_validator(['-c', _WORKER, profile], tmp, log, warm=True))
-                log.writer.close()
-                stack.callback(kill_validator, proc)
-                with self.lock:
-                    if self.closed:
-                        return
-                    self.booting = proc
-                watchdog = threading.Timer(15, kill_validator, args=(proc,))
-                watchdog.start()
-                try:
-                    ready = proc.stdout.readline().strip() == b'READY'
-                finally:
-                    watchdog.cancel()
-                    watchdog.join()
-                if not ready or proc.poll() is not None:
-                    raise RuntimeError('Worker exited before READY')
-                prepared = True
-            except Exception as exc:
-                sys.stderr.write(f'[lh-marimo] validator prewarm skipped: {exc}\n')
-            finally:
-                with self.lock:
-                    self.booting = None
-                    if prepared and not self.closed:
-                        self.standby = (proc, log, stack.pop_all())
-
-    def ready(self):
-        with self.lock:
-            return self.standby is not None and self.standby[0].poll() is None
-
-    def checkout(self, stack, path):
+    def start(self, stack, path):
         with self.lock:
             if self.closed:
                 raise RuntimeError('Validator is shutting down')
-            worker, self.standby = self.standby, None
-            if worker and worker[0].poll() is not None:
-                worker[2].close()
-                worker = None
-            if worker:
-                proc, log, resources = worker
-                stack.enter_context(resources)
-            else:
-                log = _LogTail()
-                stack.callback(log.writer.close)
-                proc = stack.enter_context(spawn_validator([str(path)], path.parent, log))
-                log.writer.close()
+            log = _LogTail()
+            with log.writer:
+                proc = stack.enter_context(spawn_validator(path, log))
+                self.active.add(proc)
+                # Keep the process registered until tree cleanup has finished.
+                stack.callback(self.release, proc)
                 stack.callback(kill_validator, proc)
-            self.active.add(proc)
-            stack.callback(self.release, proc)
-        return proc, log, worker is not None
+        return proc, log
 
     def release(self, proc):
         with self.lock:
@@ -1362,96 +1286,33 @@ class _WarmValidator:
     def shutdown(self):
         with self.lock:
             self.closed = True
-            worker, self.standby = self.standby, None
             processes = self.active.copy()
-            if self.booting:
-                processes.add(self.booting)
         for proc in processes:
             kill_validator(proc)
-        if worker:
-            worker[2].close()
-        # A worker that passed spawn but has not yet published self.booting
-        # must finish registering/closing its ExitStack before we attest.
-        if not self.warm_done.wait(3) or _UNCERTAIN_VALIDATOR_CLEANUP.is_set():
+        if _UNCERTAIN_VALIDATOR_CLEANUP.is_set():
             raise RuntimeError('Could not verify cleanup of managed validators')
 
 if __name__ == '__main__':
-    VALIDATOR = _WarmValidator()
+    VALIDATOR = _Validators()
     atexit.register(VALIDATOR.shutdown)
-    VALIDATOR.warm_async()
 
 ${KERNEL_STARTUP_PY}
 if sys.platform == 'win32':
-    import importlib.util
-    for _mod in ('numpy', 'numpy.fft', 'scipy', 'scipy.special', 'scipy.linalg',
-                 'scipy.sparse', 'scipy.integrate', 'scipy.stats', 'pandas', 'plotly',
-                 'altair', 'matplotlib', 'wigglystuff'):
-        try:
-            if importlib.util.find_spec(_mod) is not None:
-                importlib.import_module(_mod)
-        except Exception:
-            sys.stderr.write(f'[lh-marimo] prewarm {_mod} skipped\n')
-
     try:
         from marimo._runtime.runtime import Kernel
         _serialize_startup(Kernel)
     except (ImportError, AttributeError, TypeError):
         sys.stderr.write('[lh-marimo] kernel startup guard unavailable\n')
 
-# Finish formatter-sensitive imports before threaded kernels inspect sys.modules.
-for _mod in (
-    'IPython.display',
-    'anywidget',
-    'wigglystuff',
-    'numpy',
-    # Concurrent Plotly formatting can otherwise see pandas before Series exists.
-    'pandas',
-    'plotly.graph_objects',
-    'plotly.subplots',
-    # ChartPuck and marimo's post-cell cleanup both import Figure on first use.
-    'matplotlib.figure',
-):
-    try:
-        __import__(_mod)
-    except Exception as _err:
-        sys.stderr.write(f'[lh-marimo] prewarm {_mod} skipped: {_err}\n')
-
-try:
-    import plotly.graph_objects as go, plotly.io as pio
-    pio.to_json(go.Figure(data=[go.Scatter(x=[0], y=[0], mode='lines')], layout={'template': 'plotly_white'}))
-except Exception as exc:
-    sys.stderr.write(f'[lh-marimo] Plotly serializer prewarm skipped: {exc}\n')
-
-def validation_profile(tree):
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            modules = (alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and not node.level:
-            modules = (node.module,)
-        else:
-            continue
-        for module in modules:
-            root = module.partition('.')[0]
-            if root == 'pandas':
-                return 'altair'
-            if root in ('scipy', 'altair', 'matplotlib'):
-                return root
-    return 'base'
-
-def dry_run(code, timeout, profile, lease):
+def dry_run(code, timeout, lease):
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         path = Path(tmp) / 'visualizer.py'
         path.write_bytes(code.encode('utf-8'))
-        proc, log, warm = VALIDATOR.checkout(stack, path)
+        proc, log = VALIDATOR.start(stack, path)
         lease.bind(proc)
-        VALIDATOR.warm_async(profile)
-        if warm:
-            proc.stdin.write(json.dumps(dict(path=str(path), cwd=tmp)).encode() + b'\n')
-            proc.stdin.close()
         try:
             proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            kill_validator(proc)
             return f'Notebook validation timed out after {timeout:g} seconds'
         if proc.returncode:
             return log.finish() or f'Python exited {proc.returncode}'
@@ -1672,19 +1533,20 @@ async def validate(request,data):
             target.append(f'{d.code} line {d.line}: {d.message}')
         if errors:
             raise ValueError('; '.join(errors))
+        # Reject static layout violations before starting a Python subprocess.
+        layout_errors, layout_warnings = audit_layout_quality(tree)
+        warnings.extend(layout_warnings)
+        if layout_errors:
+            return reply(ok=False, stage='layout', error='; '.join(layout_errors))
         # A missing run guard would let Python silently skip every cell.
         if not any(_lh_guard(n) or (isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)
                    and _lh_attr(n.value.func, 'app', 'run')) for n in tree.body):
             code += '\napp.run()\n'
         stage = 'runtime'
         timeout = min(12, max(0.1, float(data.get('timeoutSeconds', 12))))
-        error = await run_connected(request, code, timeout, validation_profile(tree))
+        error = await run_connected(request, code, timeout)
         if error:
             return reply(ok=False, stage=stage, error=error)
-        layout_errors, layout_warnings = audit_layout_quality(tree)
-        warnings.extend(layout_warnings)
-        if layout_errors:
-            return reply(ok=False, stage='layout', error='; '.join(layout_errors))
         return reply(ok=True)
     except Exception as exc:
         return reply(ok=False, stage=stage, error=str(exc)[-1500:])
@@ -1692,10 +1554,11 @@ async def validate(request,data):
 class SharedStatic(StaticFiles):
     async def get_response(self, path, scope):
         response = await super().get_response(path, scope)
-        if Path(path).parts[:1] == ('assets',) and response.status_code in (200, 206, 304):
-            response.headers['Cache-Control'] = 'public, max-age=31536000, immutable'
+        response.headers['Cache-Control'] = 'no-store'
         return response
 
+# Compress public distribution files only, never capability-bearing HTML or notebook data.
+static_assets = GZipMiddleware(SharedStatic(directory=static_dir), minimum_size=2048, compresslevel=1)
 notebooks_dir = str(Path(__file__).parent / 'notebooks')
 notebooks = marimo.create_asgi_app(quiet=True, include_code=sys.argv[2]=='true', session_ttl=int(sys.argv[3]),
     show_tracebacks=True, html_head=BRIDGE_HTML, asset_url=asset_root).with_dynamic_directory(path='/nb', directory=notebooks_dir).build()
@@ -1703,12 +1566,11 @@ private = Starlette(routes=[
     Route('/lh-api/health', health),
     Route('/lh-api/validate', source_request, methods=['POST']),
     Route('/lh-api/normalize', source_request, methods=['POST']),
-    Route('/lh-api/warmup', warmup),
-    Mount(asset_root, app=SharedStatic(directory=static_dir)),
+    Mount(asset_root, app=static_assets),
     Mount('/', app=notebooks),
 ])
 # No bare-origin fallback: browser capability guards every notebook HTTP/WS endpoint.
-app = Starlette(routes=[Mount(CAP_PATH,app=private), Mount(asset_root,app=SharedStatic(directory=static_dir))])
+app = Starlette(routes=[Mount(CAP_PATH,app=private), Mount(asset_root,app=static_assets)])
 app.add_middleware(LocalPerimeter, origin='http://127.0.0.1:'+sys.argv[1])
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1'])
 ${OWNER_SHUTDOWN_PY}

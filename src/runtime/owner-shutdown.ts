@@ -4,8 +4,22 @@ export const OWNER_SHUTDOWN_PY = String.raw`
 def serve_owned(server, validator, control):
     import os as _lh_os, sys as _lh_sys, time as _lh_time
     requested = threading.Event()
+    def read_command():
+        if _lh_os.name == 'nt':
+            # A pending synchronous stdin read can stall native DLL initialization
+            # on Windows. This pipe has one reader; read only when a byte is ready.
+            import _winapi, msvcrt
+            handle = msvcrt.get_osfhandle(control.fileno())
+            try:
+                while not _winapi.PeekNamedPipe(handle, 0)[0]:
+                    _lh_time.sleep(0.1)
+            except OSError:
+                # Broken pipe or unreadable owner channel: stop without a receipt.
+                return b''
+        return control.read(1)
+
     def listen():
-        if control.read(1) == b'Q':
+        if read_command() == b'Q':
             requested.set()
         server.should_exit = True
         # Bound waiting on open WebSockets so graceful shutdown completes cleanly.

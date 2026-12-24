@@ -115,9 +115,8 @@ export async function mountedCard(lazy = false, visualizers: VisualizerRecord[] 
         origin: new URL(this.src).origin, data: { type, height, message: "Notebook error" } }));
     }
   }
-  const warmups: NodeElement[] = [];
   const doc = {
-    body: { append(node: NodeElement) { warmups.push(node); } },
+    body: { append(node: NodeElement) { if (node.src) frames.push(node); } },
     defaultView: win,
     documentElement: { classList: { contains: () => host.dark } },
     createDocumentFragment(): NodeElement { return new NodeElement(); },
@@ -134,7 +133,7 @@ export async function mountedCard(lazy = false, visualizers: VisualizerRecord[] 
   renderer.mount(new NodeElement() as unknown as HTMLElement, {
     signal: api.activation.signal, state, output: { ...first, visualizerId: first.id },
   } as Parameters<typeof renderer.mount>[1]);
-  return { ...api, traces, copied: () => copied, host, changed, frames, timers, messages, nodes, runtime, doc: doc as unknown as Document, warmups,
+  return { ...api, traces, copied: () => copied, host, changed, frames, timers, messages, nodes, runtime, doc: doc as unknown as Document,
     resize: () => resize?.(),
     visible: (isIntersecting: boolean) => { if (!disconnected) intersect([{ isIntersecting }]); },
     paint: () => animation?.(),
