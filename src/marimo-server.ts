@@ -168,12 +168,12 @@ BRIDGE_HTML = preloads + r'''<style>
   color-scheme: light; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
   --content-width: 100% !important; --content-width-medium: 100% !important;
   --lh-bg: #fcfcfa; --lh-fg: #18181b; --lh-muted: #f1f2f3; --lh-muted-fg: #52525b;
-  --lh-border: #d8dadd; --lh-tangle: #0369a1; --lh-tangle-border: rgba(3,105,161,0.5);
+  --lh-border: #d8dadd; --lh-tangle: #1d4ed8; --lh-tangle-border: rgba(29,78,216,0.5);
   --lh-body: var(--lh-sans, Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif);
 }
 :root.dark {
   color-scheme: dark; --lh-bg: #141414; --lh-fg: #e8eaed; --lh-muted: #222428; --lh-muted-fg: #b4bac4;
-  --lh-border: #393c41; --lh-tangle: #38bdf8; --lh-tangle-border: rgba(56,189,248,0.55);
+  --lh-border: #393c41; --lh-tangle: #60a5fa; --lh-tangle-border: rgba(96,165,250,0.55);
 }
 .lh-embed .marimo-watermark,
 .lh-embed #marimo-footer,
@@ -204,14 +204,17 @@ html.lh-embed, .lh-embed body, .lh-embed #root, .lh-embed #App {
 .lh-embed .katex, marimo-tex { color: inherit; }
 .lh-embed .katex-display, marimo-tex .katex-display {
   margin: 0.45rem 0 0.65rem !important;
-  padding: 0.65rem 1.25rem !important;
-  background: color-mix(in srgb, var(--lh-muted) 60%, transparent);
-  border: 1px solid color-mix(in srgb, var(--lh-border) 62%, transparent);
-  border-radius: 0.5rem;
-  overflow-x: auto;
+  padding: 0.2rem 0 !important;
+  background: transparent !important;
+  border: 0 !important;
+  overflow: visible !important;
 }
 .lh-embed .katex-display .katex, marimo-tex .katex-display .katex {
-  font-size: 1.42rem !important;
+  font-size: 1.44rem !important;
+}
+.lh-embed [data-lh-pane="left"] marimo-ui-element:has(> marimo-slider),
+.lh-embed [data-lh-pane="left"] marimo-slider {
+  display: block !important; width: 100% !important;
 }
 .lh-embed #vg-tooltip-element { background: var(--lh-bg); color: var(--lh-fg); border-color: var(--lh-border); font-family: var(--lh-body); }
 .lh-embed #vg-tooltip-element td.key { color: var(--lh-muted-fg); }
@@ -220,6 +223,7 @@ html.lh-embed, .lh-embed body, .lh-embed #root, .lh-embed #App {
 .lh-embed marimo-button[data-kind*="neutral"] button:hover,
 .lh-embed button[data-kind*="neutral"]:hover { background: color-mix(in srgb, var(--lh-muted), var(--lh-fg) 8%) !important; }
 .lh-embed .output-area { overflow-x: auto; }
+.lh-embed .output-area:has(marimo-tex, .katex-display) { overflow: visible !important; }
 @media (min-width: 820px) {
   .lh-embed #App .flex.flex-col:has(> .marimo-cell [data-lh-pane="left"]):has(> .marimo-cell [data-lh-pane="right"]) {
     display: grid !important;
@@ -247,7 +251,11 @@ html.lh-embed, .lh-embed body, .lh-embed #root, .lh-embed #App {
   }
 }
 html.lh-inline { min-height: 0 !important; height: auto !important; overflow-y: auto !important; scrollbar-gutter: stable; }
-.lh-inline body, .lh-inline #root, .lh-inline #App { min-height: 0 !important; height: auto !important; overflow: visible !important; }
+html.lh-inline body,
+html.lh-inline body[data-scroll-locked],
+html.lh-inline #root,
+html.lh-inline #App { min-height: 0 !important; height: auto !important; overflow: visible !important; margin-right: 0 !important; padding-right: 0 !important; }
+html.lh-inline body[data-scroll-locked] { position: static !important; }
 </style><style id="lh-widget-styles">
 /* Marimo redeclares its palette inside .marimo, including in open shadow roots. */
 html.lh-embed, .lh-embed body, .lh-embed .marimo, :host, :host .marimo {
@@ -255,6 +263,9 @@ html.lh-embed, .lh-embed body, .lh-embed .marimo, :host, :host .marimo {
   --card: var(--lh-bg) !important; --card-foreground: var(--lh-fg) !important;
   --popover: var(--lh-bg) !important; --popover-foreground: var(--lh-fg) !important;
   --muted: var(--lh-muted) !important; --muted-foreground: var(--lh-muted-fg) !important;
+  --accent: color-mix(in srgb, var(--lh-muted), var(--lh-fg) 10%) !important;
+  --accent-foreground: var(--lh-fg) !important;
+  --secondary: var(--lh-muted) !important; --secondary-foreground: var(--lh-fg) !important;
   --border: var(--lh-border) !important; --input: var(--lh-border) !important;
   --sage-1: var(--lh-bg); --sage-2: var(--lh-muted); --sage-3: var(--lh-muted);
   --sage-4: color-mix(in srgb, var(--lh-muted), var(--lh-border) 35%);
@@ -299,16 +310,55 @@ marimo-plotly.lh-managed {
   --dd-border-color: var(--lh-border) !important;
   --dd-svg-border: 1px solid var(--lh-border) !important;
   --dd-svg-border-radius: 0.5rem !important;
-  --dd-input-bg: var(--lh-muted) !important;
+  --dd-input-bg: color-mix(in srgb, var(--lh-fg) 24%, transparent) !important;
   padding: 0 !important;
 }
-:host(marimo-tex) .katex-display {
-  margin: 0.45rem 0 0.65rem !important; padding: 0.65rem 1.25rem !important;
-  background: color-mix(in srgb, var(--lh-muted) 60%, transparent);
-  border: 1px solid color-mix(in srgb, var(--lh-border) 62%, transparent);
-  border-radius: 0.5rem; overflow-x: auto;
+.dd-scatter-container input[type="range"] {
+  -webkit-appearance: none !important; appearance: none !important;
+  height: 6px !important; border-radius: 999px !important;
+  background: color-mix(in srgb, var(--lh-fg) 26%, transparent) !important;
+  border: 1px solid color-mix(in srgb, var(--lh-fg) 18%, transparent) !important;
+  cursor: pointer;
 }
-:host(marimo-tex) .katex-display .katex { font-size: 1.42rem !important; }
+.dd-scatter-container input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none !important; appearance: none !important;
+  width: 14px !important; height: 14px !important; border-radius: 50% !important;
+  background: var(--lh-tangle) !important; border: 2px solid var(--lh-bg) !important;
+  box-shadow: 0 0 0 1px var(--lh-tangle) !important;
+}
+.pc-wrapper, .pc-wrapper .hip_thm--dark, .pc-wrapper .hip_thm--light {
+  --pc-bg: var(--lh-bg) !important; --pc-bg-secondary: var(--lh-muted) !important;
+  --pc-border: var(--lh-border) !important; --pc-text: var(--lh-fg) !important;
+  --pc-text-muted: var(--lh-muted-fg) !important; --pc-focus: var(--lh-tangle) !important;
+  background: transparent !important; color: var(--lh-fg) !important;
+}
+.pc-wrapper .pplot-root svg g line,
+.pc-wrapper .pplot-root svg g path.domain {
+  stroke: color-mix(in srgb, var(--lh-fg) 72%, transparent) !important;
+  stroke-width: 2px !important;
+}
+.pc-wrapper .pplot-root svg .tick line {
+  stroke: color-mix(in srgb, var(--lh-fg) 58%, transparent) !important;
+  stroke-width: 1.5px !important;
+}
+.pc-wrapper .pplot-root svg text {
+  fill: var(--lh-fg) !important; font-weight: 500;
+  text-shadow: 0 1px 2px var(--lh-bg), 1px 0 2px var(--lh-bg), -1px 0 2px var(--lh-bg), 0 -1px 2px var(--lh-bg) !important;
+}
+.pc-wrapper .pplot-root svg rect.overlay {
+  fill: color-mix(in srgb, var(--lh-fg) 7%, transparent) !important;
+  stroke: color-mix(in srgb, var(--lh-border) 75%, transparent) !important;
+  stroke-width: 1px !important; rx: 4px;
+}
+.pc-wrapper .pplot-root svg rect.overlay:hover {
+  fill: color-mix(in srgb, var(--lh-tangle) 16%, transparent) !important;
+  stroke: var(--lh-tangle) !important;
+}
+:host(marimo-tex) .katex-display {
+  margin: 0.45rem 0 0.65rem !important; padding: 0.2rem 0 !important;
+  background: transparent !important; border: 0 !important; overflow: visible !important;
+}
+:host(marimo-tex) .katex-display .katex { font-size: 1.44rem !important; }
 /* Keep hover and box selection in the plot, not invisible axis drags on toolbar-free charts. */
 .js-plotly-plot:not(:has(.modebar)) .draglayer .drag:not(.nsewdrag) { pointer-events: none !important; }
 @container (max-width: 480px) {
@@ -348,19 +398,45 @@ marimo-matrix { display: inline-block; max-width: 100%; overflow: visible !impor
 .griddraw button[title="Toggle theme"], .griddraw button[aria-label="Toggle theme"] { display: none !important; }
 :host(marimo-slider) .text-xs.text-muted-foreground,
 :host(marimo-range-slider) .text-xs.text-muted-foreground {
-  min-width: 4.5ch; text-align: start; font-variant-numeric: tabular-nums; white-space: nowrap; flex: 0 0 auto;
+  min-width: 4.5ch; text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; flex: 0 0 auto;
 }
 :host(marimo-range-slider) .text-xs.text-muted-foreground { min-width: 9ch; }
+:host-context([data-lh-pane="left"]) .mo-label {
+  display: flex !important; flex-direction: column !important; align-items: stretch !important;
+  width: 100% !important; gap: 0.35rem !important; padding-right: 0 !important;
+}
+:host-context([data-lh-pane="left"]) .mo-label > [part="label"] {
+  font-size: 0.84rem; color: var(--lh-muted-fg); line-height: 1.3;
+}
+:host-context([data-lh-pane="left"]) .mo-label > :last-child {
+  display: flex !important; align-items: center !important; width: 100% !important; gap: 0.65rem !important;
+}
+:host-context([data-lh-pane="left"]) .mo-label > :last-child > :first-child {
+  flex: 1 1 auto !important; width: 100% !important; min-width: 0 !important;
+}
 :host(marimo-table) table { min-inline-size: 100%; font-size: 0.875rem; font-variant-numeric: tabular-nums; }
 :host(marimo-table) th {
   font-size: 0.8125rem; font-weight: 600; color: var(--lh-fg);
   border-bottom: 1px solid var(--lh-border); padding: 0.5rem 0.75rem;
 }
 :host(marimo-table) td {
-  padding: 0.5rem 0.75rem; line-height: 1.45;
+  padding: 0.5rem 0.75rem; line-height: 1.45; color: var(--lh-fg);
   border-bottom: 1px solid color-mix(in srgb, var(--lh-fg) 10%, transparent);
 }
 :host(marimo-table) tbody tr:hover { background: color-mix(in srgb, var(--lh-fg) 4%, transparent); }
+:host(marimo-table) td:focus,
+:host(marimo-table) td:focus-within,
+:host(marimo-table) td[data-state="open"],
+:host(marimo-table) td[data-selected],
+:host(marimo-table) td[aria-selected="true"],
+:host(marimo-table) tr[data-state="selected"] td {
+  background: color-mix(in srgb, var(--lh-tangle) 16%, var(--lh-bg)) !important;
+  color: var(--lh-fg) !important;
+}
+:host(marimo-table) [role="menu"],
+:host(marimo-table) [data-radix-popper-content-wrapper] > * {
+  background: var(--lh-bg) !important; color: var(--lh-fg) !important; border-color: var(--lh-border) !important;
+}
 :host(marimo-anywidget) { display: block; max-width: 100%; }
 marimo-callout-output, marimo-image-comparison, marimo-anywidget { display: block; max-width: 100%; }
 marimo-ui-element:has(> marimo-anywidget) { display: block; max-width: 100%; min-width: 0; }

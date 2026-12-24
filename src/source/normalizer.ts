@@ -197,13 +197,13 @@ const helpers = {
 
 // Generated color function must be public: marimo live kernels isolate underscore-prefixed cell globals.
 const colors = `    def _lh_colors(dark):
-        row = ("#141414 #222428 #F1F5F9 #B4BAC4 #94A3B8 #38BDF8 #F59E0B #34D399 #B794F6 #FB7185" if dark else
-               "#FCFCFA #F1F2F3 #18181B #52525B #626A73 #03669A #9A4500 #006B58 #69479A #A83155")
+        row = ("#141414 #222428 #F1F5F9 #B4BAC4 #94A3B8 #60A5FA #F472B6 #2DD4BF #C084FC #FBBF24" if dark else
+               "#FCFCFA #F1F2F3 #18181B #52525B #626A73 #1D4ED8 #BE185D #0F766E #7E22CE #9A3412")
         stage, deck, fg, axis, outline, blue, amber, green, purple, coral = row.split()
         grid = "rgba(255,255,255,0.08)" if dark else "rgba(15,23,42,0.08)"
-        heat = [[0,"#1a1f28"],[0.35,"#0e4f6e"],[0.7,"#0284c7"],[1,"#38bdf8"]] if dark else "Blues"
+        heat = [[0,"#151822"],[0.32,"#1e3a5f"],[0.68,"#2dd4bf"],[1,"#fbbf24"]] if dark else "Cividis"
         return dict(stage=stage, deck=deck, fg=fg, axis=axis, outline=outline, grid=grid, heatmap=heat,
-                    active=blue, reference=amber, series=[blue,amber,green,purple], scalar="cividis",
+                    active=blue, reference=amber, series=[blue,amber,green,coral], scalar="cividis",
                     blue=blue, amber=amber, green=green, purple=purple, coral=coral,
                     text_blue=blue, text_amber=amber, text_green=green)`;
 
