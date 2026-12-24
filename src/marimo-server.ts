@@ -280,15 +280,11 @@ html.lh-embed, .lh-embed body, .lh-embed .marimo, :host, :host .marimo {
 :is([style*="flex-flow: wrap"], [style*="flex-wrap: wrap"]) > :is(div:has(> marimo-ui-element > marimo-plotly), marimo-ui-element:has(> marimo-plotly)) {
   min-width: min(100%, 22.5rem) !important;
 }
-:is([style*="flex-flow: wrap"], [style*="flex-direction: row"]) > :is(div:has(> marimo-ui-element > marimo-plotly.lh-square-tight), marimo-ui-element:has(> marimo-plotly.lh-square-tight)) {
-  flex: 0 0 auto !important; width: auto !important; min-width: 0 !important;
-}
 @media (max-width: 640px) {
   [style*="flex-direction: row"]:has(> div > marimo-ui-element > marimo-plotly, > marimo-ui-element > marimo-plotly) { flex-wrap: wrap !important; }
 }
 marimo-plotly { display: block !important; width: 100%; min-width: 0; container-type: inline-size; }
 marimo-plotly.lh-single-plot { max-width: 100%; }
-marimo-plotly.lh-square-tight { width: var(--lh-plot-width) !important; max-width: 100%; }
 marimo-plotly.lh-managed {
   height: var(--lh-plot-height) !important; min-height: var(--lh-plot-height) !important; flex-shrink: 0;
 }
@@ -296,6 +292,16 @@ marimo-plotly.lh-managed {
 :host(marimo-plotly.lh-managed) .plot-container,
 :host(marimo-plotly.lh-managed) .svg-container { height: var(--lh-plot-height) !important; }
 :host(marimo-plotly.lh-square-center) .js-plotly-plot { margin-inline: auto !important; }
+.dd-scatter-container {
+  --dd-bg-color: transparent !important;
+  --dd-svg-bg: color-mix(in srgb, var(--lh-muted) 45%, var(--lh-bg)) !important;
+  --dd-text-color: var(--lh-fg) !important;
+  --dd-border-color: var(--lh-border) !important;
+  --dd-svg-border: 1px solid var(--lh-border) !important;
+  --dd-svg-border-radius: 0.5rem !important;
+  --dd-input-bg: var(--lh-muted) !important;
+  padding: 0 !important;
+}
 :host(marimo-tex) .katex-display {
   margin: 0.45rem 0 0.65rem !important; padding: 0.65rem 1.25rem !important;
   background: color-mix(in srgb, var(--lh-muted) 60%, transparent);
@@ -446,14 +452,6 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    }
    return false;
  };
- const notifySquarePeers = target => {
-   const row = target?.closest?.(rowSelector);
-   if (!row?.querySelectorAll) return;
-   for (const sib of row.querySelectorAll('marimo-plotly.lh-square:not(.lh-square-tight)')) {
-     const w = sib.getBoundingClientRect().width;
-     if (w > 0) queuePlot(sib, w);
-   }
- };
  const computeManagedSize = (target, layout, width) => {
    const {expanded, availableHeight} = layoutState;
    const expandedBudget = expanded && availableHeight > 450
@@ -466,21 +464,19 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    }
    if (layout?.meta?.lhSquare) {
      const fluidPeer = hasFluidPlotPeer(target);
-     const rowW = target?.closest?.(rowSelector)?.clientWidth || width;
      const m = layout?.margin || {};
      const mL = Number(m.l ?? 50), mR = Number(m.r ?? 16), mT = Number(m.t ?? 72), mB = Number(m.b ?? 46);
      const sqCap = expandedBudget
        ? Math.min(expandedBudget, 640)
        : (fluidPeer ? Math.min(440, Math.round(base * 1.18)) : Math.min(460, Math.max(base, 440)));
      const height = fluidPeer
-       ? (rowW < 440 ? Math.max(240, Math.min(base, Math.round(rowW * 0.92))) : Math.min(sqCap, base))
+       ? (width < 400 ? Math.max(240, Math.min(base, Math.round(width * 0.92))) : Math.min(sqCap, base))
        : (width < 400
          ? Math.max(240, Math.min(base, Math.round(width * 0.92)))
          : Math.max(base, Math.min(sqCap, Math.round(width * 0.86))));
      const plotBox = Math.max(160, height - mT - mB);
-     const capW = fluidPeer ? rowW : width;
-     const tightW = Math.min(capW, Math.round(plotBox + mL + mR + 18));
-     return {width: Math.round(tightW), height, squareMode: fluidPeer ? 'tight' : 'center'};
+     const tightW = Math.min(width, Math.max(Math.round(plotBox + mL + mR + 24), Math.min(width, 410)));
+     return {width: Math.round(tightW), height, squareMode: 'center'};
    }
    const inlineCap = Math.min(440, Math.round(base * 1.18));
    const inlineTarget = width < 440
@@ -491,12 +487,9 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      : inlineTarget;
    return {width: Math.round(width), height, squareMode: ''};
  };
- const applySquareClasses = (host, {width, squareMode}) => {
+ const applySquareClasses = (host, {squareMode}) => {
    host.classList.toggle('lh-square', !!squareMode);
-   host.classList.toggle('lh-square-tight', squareMode === 'tight');
    host.classList.toggle('lh-square-center', squareMode === 'center');
-   if (squareMode === 'tight') host.style.setProperty('--lh-plot-width', width + 'px');
-   else host.style.removeProperty('--lh-plot-width');
  };
  const isSinglePlot = target => !layoutState.expanded && !target.closest?.(rowSelector);
  const wrapPlotlyReact = () => {
@@ -522,7 +515,6 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
              host.classList.add('lh-managed');
              host.style.setProperty('--lh-plot-height', height + 'px');
              applySquareClasses(host, sized);
-             if (!sized.squareMode) notifySquarePeers(host);
              expectedSizes.set(gd, {width, height});
              relayoutingPlots.add(gd);
              const result = origReact.call(this, gd, data, {...layout, autosize:false, width, height}, config);
@@ -607,7 +599,6 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
        target.classList.add('lh-managed');
        target.style.setProperty('--lh-plot-height', expected.height + 'px');
        applySquareClasses(target, sized);
-       if (!sized.squareMode) notifySquarePeers(target);
        expectedSizes.set(plot, expected);
        if (changes || sizeChanged(plot, expected)) changes = {...changes, autosize:false, ...expected};
      } else if (changes || Math.abs(layout.width - width) >= 2) {
