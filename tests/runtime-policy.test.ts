@@ -437,6 +437,7 @@ test("private owner shutdown receipt requires the stop byte and completed cleanu
 test("Windows validator leader fallback permanently invalidates a clean tree receipt", () => {
   const code = [
     "import threading, signal, subprocess, types, os",
+    "from contextlib import nullcontext as _offline_allow_process",
     "os=types.SimpleNamespace(name='nt',path=os.path,environ={})",
     VALIDATOR_CLEANUP_PY,
     "class Proc:",

@@ -651,9 +651,15 @@ def _():
     import os, subprocess, sys, time
     assert 'LH_TEST_API_KEY' not in os.environ and 'LH_MARIMO_SECRET' not in os.environ
     assert os.environ['MPLBACKEND'] == 'Agg' and os.environ['PATH']
-    _proc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(15)'])
+    try:
+        subprocess.Popen([sys.executable, '-c', 'pass'])
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError('notebook started a process')
+    # On Windows the venv launcher starts this interpreter as its descendant.
     with open(${JSON.stringify(pidFile)}, 'w') as _file:
-        _file.write(str(_proc.pid))
+        _file.write(str(os.getpid()))
     time.sleep(15)
     return
 `;
@@ -664,6 +670,29 @@ def _():
       assert.match(body.error, /timed out/);
       const pid = Number(fs.readFileSync(pidFile, "utf8"));
       assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    });
+    await t.test("validation refuses network access from notebook code", async () => {
+      const result = await runtime.validateCode(header + `
+@app.cell
+def _():
+    import urllib.request
+    urllib.request.urlopen('https://example.invalid/data.csv')
+    return
+`);
+      assert.equal(result.stage, "runtime");
+      assert.match(result.error!, /Offline visualizer: network access is disabled/);
+    });
+    await t.test("math assets are served locally and CDN references are rewritten", async () => {
+      const origin = new URL(base).origin;
+      const page = await (await fetch(`${origin}/lh-assets/marimo-0.25.2/index.html`)).text();
+      const entry = page.match(/assets\/index-[^"']+\.js/)?.[0];
+      assert.ok(entry, "marimo entry script");
+      const script = await fetch(`${origin}/lh-assets/marimo-0.25.2/${entry}`);
+      const source = await script.text();
+      assert.match(script.headers.get("content-type") ?? "", /javascript/);
+      assert.doesNotMatch(source, /cdn\.jsdelivr\.net\/npm\/mathjax/);
+      assert.ok(source.includes("/lh-assets/math/mathjax/tex-mml-svg.js"));
+      assert.match(script.headers.get("content-security-policy") ?? "", /default-src 'none'/);
     });
     for (const [stage, code] of [
       ["syntax", "def ("], ["marimo", "import marimo\n"],
@@ -952,7 +981,7 @@ def _(go, lh_pane, lh_plotly, mat):
       runInNewContext(bridge, {
         window: {}, location: { search: "" }, URLSearchParams, HTMLElement: class {}, NodeFilter: { SHOW_TEXT: 4 },
         parent: { postMessage: ({ type }: { type: string }) => messages.push(type) },
-        document: { documentElement: root, body: root, readyState: "complete", getElementById: () => app,
+        document: { addEventListener() {}, documentElement: root, body: root, readyState: "complete", getElementById: () => app,
           createTreeWalker: () => { const nodes = [text]; return { nextNode: () => nodes.pop() }; }, querySelectorAll: () => [],
           querySelector: (selector: string) => disconnected && selector.includes("disconnected-indicator") },
         addEventListener() {}, ResizeObserver: class { observe() {} disconnect() {} },
@@ -1001,7 +1030,7 @@ def _(go, lh_pane, lh_plotly, mat):
         window: win, parent, Event, addEventListener: win.addEventListener.bind(win),
         location: { search: "" }, URLSearchParams, HTMLElement: class {},
         document: {
-          documentElement: root, body: root, readyState: "complete", getElementById: () => app,
+          addEventListener() {}, documentElement: root, body: root, readyState: "complete", getElementById: () => app,
           querySelector: (sel: string) => (sel === "marimo-vega" && hasVega ? {} : null),
           querySelectorAll: () => [],
         },

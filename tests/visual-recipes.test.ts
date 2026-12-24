@@ -86,7 +86,7 @@ test("offline fallback is a standalone notebook, not a CDN recovery instruction"
   assert.equal(normalizeNotebookSource(code).code, code);
   assert.doesNotMatch(code, /https?:|wigglystuff|lh_|TangleLatex/);
   assert.match(code, /mo\.ui\.slider\(1, 4.*label="Speed \(m\/s\)".*show_value=True/);
-  assert.match(getWidgetHelp(["TangleLatex"]), /CDN.*offline recipe/);
+  assert.match(getWidgetHelp(["TangleLatex"]), /KaTeX is bundled.*offline recipe/);
   // Execute the exact authored cell bodies with a local readout recorder, not copied math.
   // This checks both visible values, units and signed delta, not notebook frontend behavior.
   const harness = `import ast,sys

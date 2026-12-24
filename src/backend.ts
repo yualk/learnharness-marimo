@@ -46,7 +46,7 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
   let settings: PluginSettings, runtime: MarimoRuntime;
   try {
     settings = store.loadSettings();
-    runtime = new MarimoRuntime(ctx.dataDirectory, status => ctx.events.emit(TOPICS.runtimeStatus, status), settings, {}, releaseActivation);
+    runtime = new MarimoRuntime(ctx.dataDirectory, status => ctx.events.emit(TOPICS.runtimeStatus, status), settings, {}, releaseActivation, ctx.directory);
   } catch (error) { releaseActivation(); throw error; }
   const agents: PluginTools["agents"] = ["teacher", "practice"];
   const unregister: Array<() => void> = [];

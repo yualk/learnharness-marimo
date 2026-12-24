@@ -12,6 +12,7 @@ import { DEFAULT_ML_PACKAGES, DEFAULT_SETTINGS, MAX_CODE_BYTES, normalizePackage
 import { processState, system32, type ActivationLease } from "./storage/claims.ts";
 import { OWNER_SHUTDOWN_PY, VALIDATOR_CLEANUP_PY } from "./runtime/owner-shutdown.ts";
 import { HOST_POLICY_PY, KERNEL_STARTUP_PY } from "./runtime/host-policy.ts";
+import { OFFLINE_ASSETS_PY, OFFLINE_PY } from "./runtime/offline.ts";
 import { NORMALIZER_PY } from "./source/normalizer.ts";
 import { childEnvironment, envPython, readEnvPointer, writeEnvPointer, type EnvPointer } from "./runtime/environment.ts";
 
@@ -25,6 +26,7 @@ const HOST = String.raw`import ast, asyncio, atexit, hashlib, hmac, json, os, re
 from contextlib import ExitStack
 from importlib.metadata import distributions
 from pathlib import Path
+${OFFLINE_PY}
 import marimo, uvicorn
 from marimo._ast.parse import parse_notebook
 from marimo._lint.linter import Linter
@@ -259,6 +261,7 @@ try:
 except Exception:
     pass
 
+${OFFLINE_ASSETS_PY}
 asset_root = f'/lh-assets/marimo-{marimo.__version__}'
 static_dir = Path(marimo.__file__).parent / '_static'
 
@@ -1188,6 +1191,11 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      if (event.composedPath().some(node => node.matches?.(popup))) return;
      parent.postMessage({type:'lh-marimo-escape'}, '*');
    }, true);
+   // CSP does not cover navigation: an external link would load inside this frame.
+   addEventListener('click', event => {
+     const link = event.composedPath().find(node => node.matches?.('a[href], area[href]'));
+     if (link && /^https?:$/.test(new URL(link.href, location.href).protocol) && new URL(link.href, location.href).origin !== location.origin) event.preventDefault();
+   }, true);
    let relayouting = false, timers = [];
    const remeasure = () => {
      if (relayouting || (!inline && painted)) return;
@@ -1231,6 +1239,17 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
        }));
      } else if (data.type === 'lh-marimo-relayout') remeasure();
    });
+   // Plotly leaves raw TeX in charts drawn before marimo's MathJax script loads. Script load events don't bubble.
+   document.addEventListener('load', async event => {
+     if (event.target.localName !== 'script' || !event.target.src.endsWith('/mathjax/tex-mml-svg.js')) return;
+     await window.MathJax?.startup?.promise;
+     for (const target of document.querySelectorAll('marimo-plotly')) {
+       const plot = target.shadowRoot?.querySelector('.js-plotly-plot');
+       const raw = [...plot?.querySelectorAll('text[data-math="N"]') ?? []].some(node =>
+         /\$[^$]+\$/.test(node.dataset.unformatted ?? '') && !node.parentNode.querySelector('[data-math="Y"]'));
+       if (raw) await window.Plotly?.redraw?.(plot);
+     }
+   }, true);
    if (app) resize.observe(app);
    schedule();
  };
@@ -1250,13 +1269,23 @@ def health(request):
     return JSONResponse(dict(ok=True, marimoVersion=marimo.__version__, packages=packages, pid=os.getpid()),
         headers={'X-LH-Instance': hashlib.sha256(SECRET.encode()).hexdigest()})
 
+# Install the same guard before the notebook, while keeping its __main__ semantics.
+VALIDATOR_RUNNER = ${JSON.stringify(OFFLINE_PY)} + '''
+import runpy, sys
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+'''
+
 def spawn_validator(path, log):
     env = {k:v for k,v in os.environ.items() if not SENSITIVE.search(k)}
     env.update(MPLBACKEND='Agg', PYTHONIOENCODING='utf-8', OMP_NUM_THREADS='1',
         OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1', NUMEXPR_NUM_THREADS='1',
         VECLIB_MAXIMUM_THREADS='1', BLIS_NUM_THREADS='1')
-    return subprocess.Popen([sys.executable, '-I', '-X', 'utf8', str(path)], cwd=path.parent, env=env,
-        stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=os.name != 'nt')
+    runner = path.with_name('_lh_offline_runner.py')
+    runner.write_text(VALIDATOR_RUNNER, encoding='utf-8')
+    with _offline_allow_process():
+        return subprocess.Popen([sys.executable, '-I', '-X', 'utf8', str(runner), str(path)], cwd=path.parent, env=env,
+            stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=os.name != 'nt')
 
 ${VALIDATOR_CLEANUP_PY}
 
@@ -1551,7 +1580,13 @@ async def validate(request,data):
     except Exception as exc:
         return reply(ok=False, stage=stage, error=str(exc)[-1500:])
 
+localized_scripts = _localized_scripts(static_dir, Path(__file__).parent / '_lh_marimo_assets')
+
 class SharedStatic(StaticFiles):
+    def lookup_path(self, path):
+        local = localized_scripts.get(path.replace(os.sep, '/')) if self.directory == static_dir else None
+        return (local, os.stat(local)) if local else super().lookup_path(path)
+
     async def get_response(self, path, scope):
         response = await super().get_response(path, scope)
         response.headers['Cache-Control'] = 'no-store'
@@ -1559,6 +1594,7 @@ class SharedStatic(StaticFiles):
 
 # Compress public distribution files only, never capability-bearing HTML or notebook data.
 static_assets = GZipMiddleware(SharedStatic(directory=static_dir), minimum_size=2048, compresslevel=1)
+math_assets = GZipMiddleware(SharedStatic(directory=sys.argv[4], check_dir=False), minimum_size=2048, compresslevel=1)
 notebooks_dir = str(Path(__file__).parent / 'notebooks')
 notebooks = marimo.create_asgi_app(quiet=True, include_code=sys.argv[2]=='true', session_ttl=int(sys.argv[3]),
     show_tracebacks=True, html_head=BRIDGE_HTML, asset_url=asset_root).with_dynamic_directory(path='/nb', directory=notebooks_dir).build()
@@ -1570,7 +1606,7 @@ private = Starlette(routes=[
     Mount('/', app=notebooks),
 ])
 # No bare-origin fallback: browser capability guards every notebook HTTP/WS endpoint.
-app = Starlette(routes=[Mount(CAP_PATH,app=private), Mount(asset_root,app=static_assets)])
+app = Starlette(routes=[Mount(CAP_PATH,app=private), Mount(asset_root,app=static_assets), Mount(MATH_ROOT,app=math_assets)])
 app.add_middleware(LocalPerimeter, origin='http://127.0.0.1:'+sys.argv[1])
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1'])
 ${OWNER_SHUTDOWN_PY}
@@ -1705,7 +1741,9 @@ export class MarimoRuntime {
 
   constructor(private readonly directory: string, private readonly onStatusChange?: (status: RuntimeStatus) => void,
     private settings: PluginSettings = DEFAULT_SETTINGS, private readonly installerOptions: InstallerProbeOptions = {},
-    private readonly activationLease?: ActivationLease) {
+    private readonly activationLease?: ActivationLease,
+    // The plugin's built code directory, which contains the math/ assets.
+    private readonly codeDirectory = join(process.cwd(), "dist")) {
     this.env = readEnvPointer(directory);
     const venvReady = fs.existsSync(this.python) && fs.existsSync(this.marker);
     let packageManager: "uv" | "pip" | null = null;
@@ -2039,7 +2077,7 @@ export class MarimoRuntime {
       const env = childEnvironment(process.env);
       const spawned = this.activationLease?.beforeSpawn("server");
       const child = this.server = spawn(envPython(this.directory, generation), [script, String(port), String(launch.includeCode),
-        String(launch.sessionTtlSeconds)], { cwd: this.directory, windowsHide: true, detached: !windows,
+        String(launch.sessionTtlSeconds), join(this.codeDirectory, "math")], { cwd: this.directory, windowsHide: true, detached: !windows,
         stdio: ["pipe", "ignore", "pipe"], env: {
           ...env, LH_MARIMO_SECRET: this.secret, LH_MARIMO_CAPABILITY: capability, PYTHONUTF8: "1", MPLBACKEND: "Agg",
           OMP_NUM_THREADS: "1", OPENBLAS_NUM_THREADS: "1", MKL_NUM_THREADS: "1", NUMEXPR_NUM_THREADS: "1",

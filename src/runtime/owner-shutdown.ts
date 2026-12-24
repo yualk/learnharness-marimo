@@ -56,8 +56,9 @@ def kill_validator(proc):
     try:
         if os.name == 'nt':
             taskkill = os.path.join(os.environ.get('SystemRoot') or 'C:\\Windows', 'System32', 'taskkill.exe')
-            subprocess.run([taskkill, '/PID', str(proc.pid), '/T', '/F'], check=True,
-                timeout=2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            with _offline_allow_process():
+                subprocess.run([taskkill, '/PID', str(proc.pid), '/T', '/F'], check=True,
+                    timeout=2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else:
             os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:

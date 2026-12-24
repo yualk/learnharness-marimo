@@ -51,6 +51,19 @@ from starlette.exceptions import HTTPException
 class LocalPerimeter:
     def __init__(self, app, origin):
         self.app, self.origin = app, origin.encode()
+        ws = origin.replace('http://', 'ws://', 1)
+        self.headers = [
+            (b'referrer-policy', b'no-referrer'),
+            (b'x-dns-prefetch-control', b'off'),
+            (b'content-security-policy', (
+                "default-src 'none'; base-uri 'self'; form-action 'none'; "
+                "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; "
+                "style-src 'self' 'unsafe-inline' blob: data:; "
+                "font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' data: blob:; "
+                "frame-src 'self' blob: data:; worker-src 'self' blob:; manifest-src 'self'; "
+                f"connect-src 'self' {ws} data: blob:"
+            ).encode()),
+        ]
     async def __call__(self, scope, receive, send):
         kind = scope['type']
         if kind not in ('http','websocket'):
@@ -70,7 +83,8 @@ class LocalPerimeter:
             return await Response(status_code=403)(scope,receive,send)
         async def safe_send(msg):
             if msg['type'] == 'http.response.start':
-                msg = dict(msg,headers=[h for h in msg.get('headers',()) if h[0] != b'referrer-policy'] + [(b'referrer-policy',b'no-referrer')])
+                msg = dict(msg, headers=[h for h in msg.get('headers',()) if h[0] not in
+                    (b'referrer-policy', b'x-dns-prefetch-control')] + self.headers)
             await send(msg)
         return await self.app(scope,receive,safe_send)
 

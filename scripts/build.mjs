@@ -54,6 +54,30 @@ for (const file of ["manifest.json", "LICENSE", "THIRD-PARTY.md"]) {
 }
 fs.copyFileSync(path.join(root, "src/styles.css"), path.join(output, "styles.css"));
 
+// Preserve relative URLs for CSS fonts and MathJax's on-demand component loader.
+function copyMathAssets(name, source, entries) {
+  const dependency = path.join(root, "node_modules", name);
+  const destination = path.join(output, "math", name);
+  fs.mkdirSync(destination, { recursive: true });
+  fs.copyFileSync(path.join(dependency, "LICENSE"), path.join(destination, "LICENSE"));
+  for (const entry of entries) {
+    fs.cpSync(path.join(dependency, source, entry), path.join(destination, entry), { recursive: true });
+  }
+}
+
+copyMathAssets("katex", "dist", ["katex.mjs", "katex.min.css", "fonts"]);
+copyMathAssets("mathjax", "es5", [
+  "tex-mml-svg.js",
+  "input/tex",
+  "input/mml",
+  "ui",
+  "a11y",
+  "sre/mathmaps",
+  // The MathJax menu can switch the SVG renderer to CommonHTML.
+  "output/chtml.js",
+  "output/chtml",
+]);
+
 for (const entry of ["main.js", "backend.cjs", "styles.css"]) {
   console.log(`${entry}: ${fs.statSync(path.join(output, entry)).size} bytes`);
 }

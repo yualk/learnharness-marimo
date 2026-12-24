@@ -12,7 +12,7 @@ Browser Python runtimes such as Pyodide avoid a local Python process. However, d
 
 Marimo Visualizer takes the local desktop path instead:
 
-- After explicit local trust, one ASGI server runs from a dedicated virtual environment. It does not isolate local files, networking or subprocesses.
+- After explicit local trust, one ASGI server runs from a dedicated virtual environment. It is not an OS sandbox; the offline guard below blocks ordinary network and process calls.
 - Every chat visualizer mounts as a route on that shared server, so multiple cards in one chat do not spawn separate Python servers.
 - Agents write short declarative Python cells backed by `numpy`, `scipy`, `scikit-learn`, `plotly`, `altair`, `matplotlib`, `networkx`, and `wigglystuff`.
 
@@ -61,6 +61,18 @@ Each validation starts a separate Python process on demand, with the same user p
 
 - **Initial render state:** bridge connection, paint hint and initial output settlement are separate. The UI keeps a deadline after fallback reveal; failure leaves an explicit Retry diagnostic rather than an endless loading indicator. Settlement is a bounded DOM heuristic, not a mathematical or interaction oracle. The public multi-card benchmark separately verifies actual marks and updated values.
 - **Learner-first tables:** `lh_table` uses marimo public options; collapse secondary evidence with `mo.accordion`. Fixed-size canvases keep their pointer coordinate map rather than stretching pixel data. Legacy notebooks are preserved; old raw tables need a source revision to adopt quiet defaults.
+
+## Offline by default
+
+After installation, displaying and running a lesson makes no outbound request. Three layers enforce this:
+
+- **Bundled assets:** `dist/math/` contains KaTeX and MathJax. The host rewrites the CDN addresses hardcoded in marimo and wigglystuff to `/lh-assets/math` in memory, without changing installed packages. If an upgrade changes those addresses, the host logs that a patch did not match and the request is blocked.
+- **Browser policy:** A Content Security Policy limits scripts, styles, fonts, images, frames and connections to the loopback origin. The iframe can't open popups, and the bridge cancels clicks on external links. A script that deliberately navigates its own frame is not covered.
+- **Python guard:** `src/runtime/offline.ts` installs an audit hook and socket wrappers before marimo or notebook code is imported, in both the server and the validator. Only the host's own validator launch and process cleanup may start a process.
+
+Installers run outside the guard because they need the network. Audit hooks are not a sandbox: native extensions and hostile code can bypass them. See the [sandbox decision](sandbox-decision.md).
+
+Run `python bench/visual/test_offline.py --data DIR --chromium PATH` to render the widget catalog in cold browser contexts with external requests blocked and reported. `DIR` must be a disposable data directory with a prepared `.venv`. Run `npm run build` first.
 
 ## Trade-offs
 

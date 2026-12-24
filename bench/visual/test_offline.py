@@ -1,0 +1,341 @@
+"""Render the tutor widget catalog with a preinstalled disposable runtime and cold Chromium contexts."""
+import argparse
+import os
+import sys
+import tempfile
+from pathlib import Path
+from textwrap import dedent, indent
+from urllib.parse import urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+from run import HERE, TIMEOUT, backend, external_guard, frame_of, mount, redact, shell_server
+
+
+def lesson(body):
+    return ("@app.cell\ndef _():\n    import marimo as mo\n    return (mo,)\n\n"
+            "@app.cell\ndef _(mo):\n" + indent(dedent(body).strip(), "    ") + "\n    return\n")
+
+
+MATH = r'''@app.cell
+def _():
+    import marimo as mo
+    from wigglystuff import FormulaAnimation, TangleLatex
+    return FormulaAnimation, TangleLatex, mo
+
+@app.cell
+def _(FormulaAnimation, TangleLatex, mo):
+    coefficient = mo.ui.anywidget(TangleLatex(latex=r"f(x)=\tangle{a}x^2",
+        parameters={"a": {"value": 1.5, "min_value": 0, "max_value": 4, "step": 0.05, "digits": 2}}))
+    solution = mo.ui.anywidget(FormulaAnimation(title="Solve for x", steps=[
+        {"tex": "2x+4=10", "note": "Start"}, {"tex": "2x=6", "note": "Subtract four"},
+        {"tex": "x=3", "note": "Divide by two"}], spotlight=False, height=240))
+    mo.vstack([coefficient, solution])
+    return coefficient, solution
+
+@app.cell
+def _(coefficient, mo, solution):
+    import plotly.graph_objects as go
+    _a = coefficient.committed_values["a"]
+    _fig = go.Figure(go.Scatter(x=[0, 1, 2], y=[0, _a, 4*_a], mode="lines+markers", **lh_line("Quadratic")))
+    _fig.update_layout(title_text="$E=mc^2$")
+    _fig.update_xaxes(range=[-0.25, 2.25])
+    _fig.update_yaxes(range=[-1, 17])
+    mo.vstack([mo.md(f"Solution index: {solution.step}"), lh_plotly(_fig, selectable=True)])
+    return
+'''
+
+DRAW = lesson('''
+    import numpy as np
+    from wigglystuff import BezierCurve, ChartPuck, EdgeDraw, GridDraw, HeatmapSelect, ScatterWidget, SplineDraw
+    _points = [{"x": 30, "y": 40, "color": "#1f77b4"}, {"x": 120, "y": 100, "color": "#1f77b4"}]
+    _spline = SplineDraw(spline_fn=lambda x, y: (x, y), width=260, height=180)
+    _spline.data = _points
+    _widgets = [
+        ChartPuck.from_callback(lambda ax, puck: ax.axvline(puck.x[0]), (-3, 3), (-2, 2), x=0., y=0., figsize=(3, 2)),
+        GridDraw(rows=4, cols=4, width=220, height=220, dots=[[1, 2]]),
+        EdgeDraw(names=["A", "B", "C"], directed=True, links=[("A", "B")], width=300, height=220),
+        ScatterWidget(data=_points, width=260, height=180), _spline,
+        BezierCurve(points=[{"x": 0.1, "y": 0.2}, {"x": 0.5, "y": 0.9}, {"x": 0.9, "y": 0.3}],
+                    x_bounds=(0, 1), y_bounds=(0, 1), show_axes=True, width=260, height=200),
+        HeatmapSelect(np.arange(64).reshape(8, 8), x_range=(0, 1), y_range=(0, 1), cell_width=16, cell_height=16),
+    ]
+    mo.vstack([mo.ui.anywidget(_widget) for _widget in _widgets])
+''')
+
+CONTROLS = lesson('''
+    from wigglystuff import (CircularSlider, CircularRangeSlider, PlaySlider, SortableList, TangleChoice,
+                             TangleSlider, TangleDistribution, ThreeWidget, ParallelCoordinates)
+    _rows = [{"length": 1, "mass": 2, "label": "A"}, {"length": 3, "mass": 1, "label": "B"},
+             {"length": 2, "mass": 4, "label": "C"}]
+    _widgets = [
+        TangleChoice(["Call", "Put"]), TangleSlider(amount=0.5, min_value=0., max_value=1., step=0.01, digits=2),
+        TangleDistribution("beta", params={"a": 2., "b": 2.}, template="Prior mean {mean:.2f}"),
+        CircularSlider(start=0, stop=360, step=5, value=45, size=140),
+        CircularRangeSlider(start=0, stop=360, step=5, value=(30, 150)),
+        PlaySlider(value=2, min_value=0, max_value=5, step=1, loop=False),
+        SortableList(["Linear", "Constant", "Quadratic"]),
+        ThreeWidget(data=[{"x": 1., "y": 2., "z": 3., "size": 0.2, "color": "#38bdf8"}],
+                    width=300, height=300, show_grid=True, show_axes=True, axis_labels=["X", "Y", "Z"]),
+        ParallelCoordinates(data=_rows, color_by="label", height=360),
+    ]
+    mo.vstack([mo.ui.anywidget(_widget) for _widget in _widgets])
+''')
+
+CHARTS = lesson(r'''
+    import altair as alt
+    import pandas as pd
+    _df = pd.DataFrame({"x": [0, 1, 2], "score": [1, 3, 2], "label": ["North", "South", "East"]})
+    _chart = alt.Chart(_df).mark_point(filled=True).encode(x="x:Q", y="score:Q").properties(width="container", height=200)
+    _fig, _ax = lh_mpl(figsize=(3, 2))
+    _ax.plot([0, 1], [1, 2])
+    mo.vstack([
+        mo.ui.altair_chart(lh_altair(_chart), chart_selection="interval", legend_selection=False),
+        lh_table(_df), mo.ui.data_editor(_df, editable_columns=["score"]),
+        mo.mermaid("flowchart LR\n A[Input] --> B[Output]"), _fig,
+    ])
+''')
+
+MEDIA = lesson('''
+    import numpy as np
+    _before = np.zeros((120, 240, 3), dtype=np.uint8)
+    _after = _before + 200
+    mo.vstack([lh_compare(_before, _after), mo.image_compare(_before, _after, value=50, width=240),
+               mo.audio(src=np.zeros(16000), rate=8000, normalize=False)])
+''')
+
+NATIVE = lesson(r'''
+    get_count, set_count = mo.state(0)
+    _prediction = mo.ui.radio(["Increases", "Decreases"], label="Predict").form(submit_button_label="Commit prediction")
+    mo.vstack([
+        mo.md(r"$$E=\frac{1}{2}mv^2$$"),
+        mo.ui.slider(1, 4, value=1, step=1, label="Speed", show_value=True),
+        mo.ui.range_slider(start=0, stop=10, value=[2, 7], step=0.5), mo.ui.number(start=1, stop=100, value=10),
+        mo.ui.matrix([[1., 0.], [0., 1.]], min_value=-3, max_value=3, step=0.05, precision=2),
+        mo.ui.button(label="Advance count", on_click=lambda _: set_count(lambda n: n+1)),
+        _prediction, mo.ui.checkbox(label="Skip prediction"), mo.ui.run_button(label="Run fit"),
+        mo.stat(value="12 V", label="Peak", caption="Measured voltage"), mo.callout(mo.md("Limit reached"), kind="warn"),
+        lh_metrics(("Rise", "2.30", "s"), ("Height", "4.80", "m")),
+        mo.accordion({"Inspect notes": mo.md("Raw observations")}),
+        mo.tabs({"Summary": mo.md("Ready"), "Fit": mo.lazy(lambda: mo.md("Computed fit"))}),
+    ])
+''')
+
+NATIVE += '''
+@app.cell
+def _(mo):
+    vote = mo.ui.radio(["Yes", "No"], label="Vote").form(submit_button_label="Commit vote")
+    vote
+    return (vote,)
+
+@app.cell
+def _(mo, vote):
+    mo.md(f"Recorded vote: {vote.value}")
+    return
+'''
+
+
+def visible(frame, selector):
+    node = frame.locator(selector).first
+    node.wait_for(state="visible")
+    return node
+
+
+def painted(frame, selector):
+    # A sized canvas alone can be the empty shell left behind by a failed lazy import.
+    node = visible(frame, selector)
+    node.scroll_into_view_if_needed()
+    node.evaluate('''async canvas => {
+        const ctx = canvas.getContext('2d');
+        const end = performance.now() + 10000;
+        do {
+            const {width, height} = canvas;
+            if (width && height) {
+                const pixels = new Uint32Array(ctx.getImageData(0, 0, width, height).data.buffer);
+                if (pixels.some(color => color !== pixels[0])) return;
+            }
+            await new Promise(requestAnimationFrame);
+        } while (performance.now() < end);
+        throw Error('Empty canvas: ' + canvas.className);
+    }''')
+
+
+def math_marks(frame):
+    param = visible(frame, '.latex-tangle__formula .katex-html [data-tangle-param="a"]')
+    steps = frame.locator('.formula-animation__slot')
+    expect(steps.first.locator('.katex-html')).to_have_text('2x+4=10')
+    expect(steps.first).to_have_css('opacity', '1')
+    frame.get_by_text('Solution index: 0', exact=True).wait_for()
+    point = frame.locator('.js-plotly-plot .scatterlayer .points path.point').nth(2)
+    point.wait_for()
+    before = point.get_attribute('transform')
+    plot = frame.locator('.js-plotly-plot').first
+    # Plotly emits this group only after MathJax has typeset the title.
+    frame.locator('.js-plotly-plot .gtitle-math-group svg path').first.wait_for(state='attached')
+    if plot.evaluate('el => el.data[0].y[2]') != 6:
+        raise AssertionError('wrong initial quadratic value')
+    param.press('Enter')
+    editor = frame.locator('.latex-tangle__editor')
+    editor.fill('2.5')
+    editor.press('Enter')
+    expect(point).not_to_have_attribute('transform', before)
+    point.wait_for()
+    if plot.evaluate('el => el.data[0].y[2]') != 10:
+        raise AssertionError('coefficient edit did not update Plotly')
+    frame.get_by_role('button', name='Next step', exact=True).click()
+    expect(steps.nth(1)).to_have_css('opacity', '1')
+    expect(steps.nth(1).locator('.katex-html')).to_have_text('2x=6')
+    frame.get_by_text('Solution index: 1', exact=True).wait_for()
+
+
+def drawing_marks(frame):
+    painted(frame, 'marimo-anywidget canvas:not(.heatmap-select__canvas)')
+    visible(frame, '.gd-canvas .gd-dots circle')
+    visible(frame, 'svg path.link[d]')
+    visible(frame, '.dd-scatter-svg:not(:has(.spline-curve-group)) circle.drawn')
+    visible(frame, 'path.spline-curve[d]')
+    visible(frame, 'circle.bezier-curve-point')
+    painted(frame, 'canvas.heatmap-select__canvas')
+
+
+def control_marks(frame):
+    for label in ['Call', '0.50', 'Prior mean 0.50']:
+        frame.locator('.tangle-value').get_by_text(label, exact=True).first.wait_for()
+    expect(frame.locator('.circular-slider-label')).to_have_text(['45', '30 – 150'])
+    expect(frame.locator('.play-slider-range')).to_have_value('2')
+    expect(frame.locator('.item-label')).to_have_text(['Linear', 'Constant', 'Quadratic'])
+    canvas = visible(frame, 'canvas[data-engine^="three.js"]')
+    if not canvas.evaluate('''c => { const gl = c.getContext('webgl2');
+        return gl && !gl.isContextLost() && !!gl.getParameter(gl.CURRENT_PROGRAM); }'''):
+        raise AssertionError('ThreeWidget did not render a WebGL scene')
+    painted(frame, '.pc-wrapper canvas')
+
+
+def chart_marks(frame):
+    painted(frame, 'marimo-vega canvas')
+    frame.locator('marimo-table').get_by_text('South', exact=True).first.wait_for()
+    painted(frame, 'marimo-data-editor canvas')
+    visible(frame, 'marimo-mermaid svg g.node')
+    visible(frame, 'img').evaluate('image => image.decode()')
+
+
+def media_marks(frame):
+    for selector in ['.lh-smooth-compare img', 'marimo-image-comparison img']:
+        images = frame.locator(selector)
+        expect(images).to_have_count(2)
+        for image in images.all():
+            image.evaluate('image => image.decode()')
+            expect(image).to_have_js_property('naturalWidth', 240)
+    expect(visible(frame, 'audio')).to_have_js_property('duration', 2)
+
+
+def native_marks(frame):
+    for selector in ['.katex-html .frac-line', 'marimo-slider [role=slider]', 'marimo-number input',
+                     'marimo-radio [role=radio]', 'marimo-checkbox [role=checkbox]', 'dl dd']:
+        visible(frame, selector)
+    expect(frame.locator('marimo-range-slider [role=slider]')).to_have_count(2)
+    expect(frame.locator('marimo-matrix td[data-testid^="matrix-cell-"]')).to_have_count(4)
+    for label in ['Advance count', 'Commit prediction', 'Run fit', 'Measured voltage', 'Limit reached', 'Rise', 'Height']:
+        frame.get_by_text(label, exact=True).first.wait_for()
+    vote = frame.locator('marimo-form').filter(has_text='Commit vote')
+    vote.get_by_role('radio', name='Yes', exact=True).click()
+    vote.get_by_role('button', name='Commit vote', exact=True).click()
+    frame.get_by_text('Recorded vote: Yes', exact=True).wait_for()
+    frame.get_by_text('Inspect notes', exact=True).click()
+    frame.get_by_role('region', name='Inspect notes').get_by_text('Raw observations', exact=True).wait_for()
+    frame.get_by_text('Fit', exact=True).click()
+    frame.get_by_text('Computed fit', exact=True).wait_for()
+
+
+# Record production CSP rejections too: a blocked CDN attempt must not count as a clean offline render.
+MONITOR = '''
+window.offlineViolations = [];
+addEventListener('securitypolicyviolation', event => {
+    if (event.disposition === 'enforce' && /^(https?|wss?):/.test(event.blockedURI)) {
+        window.offlineViolations.push([event.effectiveDirective, new URL(event.blockedURI).hostname]);
+    }
+});
+'''
+
+
+def sentinel(frame):
+    # Keep the route guards active. Only enforced CSP events, not a failed request or DNS error, pass.
+    # Playwright replaces WebSocket for its own guard; connect-src covers both APIs.
+    frame.evaluate('''() => {
+        fetch('https://fetch.invalid/probe').catch(() => {});
+        new Image().src = 'https://image.invalid/probe';
+    }''')
+    frame.wait_for_function('''() => [['connect-src','fetch.invalid'], ['img-src','image.invalid']].every(([rule, host]) =>
+            offlineViolations.some(([r, h]) => r === rule && h === host))''', timeout=5000)
+
+
+def check(browser, boot, request, name, source, marks):
+    item = request({'title': name, 'source': source})
+    if not item.get('ok'):
+        raise AssertionError('admission: ' + redact(item.get('error')))
+    context = browser.new_context(service_workers='block', viewport={'width': 1040, 'height': 900})
+    errors, diagnostics = [], []
+    try:
+        allowed = {('127.0.0.1', boot['shell_port']), ('127.0.0.1', urlsplit(boot['runtime']['baseUrl']).port)}
+        external_guard(context, errors, allowed)
+        context.add_init_script(MONITOR)
+        if name == 'math':
+            # Hold MathJax until the chart has drawn, so the late-load redraw is exercised.
+            def late(route):
+                frame_of(page).locator('.js-plotly-plot .gtitle').first.wait_for(state='attached')
+                route.continue_()
+            context.route('**/mathjax/tex-mml-svg.js', late)
+        page = context.new_page()
+        page.set_default_timeout(TIMEOUT)
+        page.on('pageerror', lambda exc: errors.append(redact(exc)))
+        page.on('console', lambda msg: diagnostics.append(redact(msg.text)) if msg.type == 'error' else None)
+        page.on('response', lambda r: errors.append(f'HTTP {r.status}: {redact(urlsplit(r.url).path)}') if r.status >= 400 else None)
+        mount(page, boot, item, 'light')
+        frame = frame_of(page)
+        marks(frame)
+        frame.evaluate('async () => { await document.fonts.ready; await new Promise(requestAnimationFrame); }')
+        for current in page.frames:
+            errors.extend(f'CSP: {rule} {host}' for rule, host in current.evaluate('window.offlineViolations || []'))
+        if name == 'math':
+            sentinel(frame)
+    except Exception as exc:
+        errors.append(redact(exc))
+        if 'frame' in locals() and not frame.is_detached():
+            diagnostics.append(redact(frame.locator('body').inner_text(timeout=2000)))
+    finally:
+        context.close()
+    if errors:
+        raise AssertionError('\n'.join(dict.fromkeys(errors + diagnostics)))
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument('--data', type=Path, required=True, help='disposable data directory containing the preinstalled .venv')
+    cli.add_argument('--chromium', type=Path, required=True, help='installed Chromium executable')
+    args = cli.parse_args()
+    data = args.data.resolve()
+    venv = data / '.venv'
+    python = venv / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    if not python.is_file() or not (venv / '.lh-marimo-0.25.2-v2').is_file() or (data / '.lh-env.json').exists():
+        cli.error('expected a preinstalled .venv with its readiness marker and no alternate environment pointer')
+    os.environ.update(UV_OFFLINE='1', UV_PYTHON_DOWNLOADS='never', PIP_NO_INDEX='1')
+    groups = [('math', MATH, math_marks), ('drawing', DRAW, drawing_marks), ('controls', CONTROLS, control_marks),
+              ('charts', CHARTS, chart_marks), ('media', MEDIA, media_marks), ('native', NATIVE, native_marks)]
+    failed = False
+    with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw, shell_server() as port:
+        with backend(HERE.parents[1], data, Path(tmp) / 'backend.stderr') as (boot, request), \
+                pw.chromium.launch(executable_path=str(args.chromium.resolve()), args=['--enable-unsafe-swiftshader']) as browser:
+            boot['shell_port'] = port
+            for name, source, marks in groups:
+                try:
+                    check(browser, boot, request, name, source, marks)
+                except Exception as exc:
+                    print(f'FAIL {name}: {exc}', file=sys.stderr, flush=True)
+                    failed = True
+                else:
+                    print(f'PASS {name}', flush=True)
+    return int(failed)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

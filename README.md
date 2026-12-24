@@ -10,17 +10,18 @@ Ask your LearnHarness tutor for an experiment, then change the inputs right in t
 
 ## Does it work offline?
 
-**Self-contained lessons can run offline after setup.** The plugin doesn’t require a cloud notebook service. It also doesn’t enforce a no-internet policy.
+**Yes, after setup.** Lessons run without internet access. The plugin bundles its math renderers, limits the notebook page to your own computer, and blocks ordinary Python network calls.
 
-| What happens | Where it runs |
+| What happens | Internet needed? |
 | --- | --- |
-| Ask the tutor to write or revise a notebook | LearnHarness uses your configured model. A hosted model needs internet. |
-| Prepare Python or install packages | `uv` or `pip` normally downloads dependencies. `uv` may also download Python. The plugin reuses the installed environment on later launches. |
-| Open a saved card | The chat loads the notebook and local assets over HTTP from `127.0.0.1` (your own computer). |
-| Drag a control or brush a chart | A local WebSocket carries events and results between the card and Python. Neither the HTTP transfer nor the WebSocket uses internet bandwidth. |
-| Load external data or widget assets | Notebook code can call APIs. Some charts request MathJax, and widgets such as `FormulaAnimation` can load KaTeX from a CDN. Those features may be incomplete offline. |
+| Ask the tutor to write or revise a notebook | Yes, if you use a hosted model |
+| Prepare Python or install a package you approved | Normally yes. Later launches reuse the installed environment. |
+| Open a saved card, run a simulation or move a control | No. The card talks to Python over `127.0.0.1` (your own computer). |
+| Show equations in charts, `TangleLatex` or `FormulaAnimation` | No. MathJax and KaTeX ship with the plugin. |
 
-For offline study, prepare the environment first. Ask the tutor for **native marimo controls, local data and no remote assets**, then try the lesson disconnected. The `offline` recipe in `marimo_widget_help` shows how to pair a native slider with an equation. This is authoring guidance, not a network sandbox.
+Lessons can't fetch remote data, load a script or image from another site, or start other programs. Put the data in the notebook instead. Older notebooks that download data will show an error. A few `wigglystuff` widgets that load their code from a CDN, such as `Excalidraw` and `ObservablePlot`, don't work, and neither do Plotly maps that download their outlines.
+
+**This is a guard against accidental requests, not a security sandbox.** Python still runs with your permissions, so native extensions or deliberately hostile code can get around it. Downloaded `.py` files opened outside LearnHarness don't have these limits and may load KaTeX or MathJax from a CDN.
 
 ## Gallery
 
@@ -67,7 +68,7 @@ Pick a spot price and maturity on the heatmap. The shaded gap between the price 
 - LearnHarness `0.9.0` or newer
 - Either [`uv`](https://docs.astral.sh/uv/) (recommended for faster first-run setup) or Python `3.10` or newer with `venv` and `pip` on your `PATH`
 
-**Execution is off by default. Upgrading a settings file that predates explicit trust does not turn it on.** A virtual environment isolates dependencies, not permissions. Validation runs generated Python, and displaying the notebook executes it again. Both can read or change files, access networks and start processes as your user. There is no OS sandbox. Do not enable this mode for untrusted content.
+**Execution is off by default. Upgrading a settings file that predates explicit trust does not turn it on.** A virtual environment isolates dependencies, not permissions. Validation runs generated Python, and displaying the notebook executes it again. Both can read or change files as your user. The offline guard blocks ordinary network and process calls, but there is no OS sandbox. Do not enable this mode for untrusted content.
 
 A blocked card offers **Run notebooks on this computer**. Expanding it does not authorize execution. Only the explicit **Allow local Python for all notebooks** action persists plugin-wide permission, including saved and future lessons. Source remains available without execution. You can also review or revoke trust under **Settings → Plugins → Marimo Visualizer**. After granting trust, saved cards can load; failed creation requests must be retried. See the [sandbox decision and evidence gates](docs/sandbox-decision.md). The first trusted request prepares the environment inside the plugin data directory. If `uv` is present, the plugin uses `uv venv` and `uv pip install`. Otherwise, it falls back automatically to `python -m venv` and `python -m pip install`.
 
@@ -80,7 +81,7 @@ A blocked card offers **Run notebooks on this computer**. Expanding it does not 
 
 ### Install manually from a release ZIP
 
-1. Download `marimo-visualizer-0.1.0.zip` from the [GitHub Release page](https://github.com/yualk/learnharness-marimo/releases/tag/v0.1.0).
+1. Download `marimo-visualizer-0.2.0.zip` from the [GitHub Release page](https://github.com/yualk/learnharness-marimo/releases/tag/v0.2.0).
 2. In LearnHarness, open **Settings** > **Community plugins** and click the folder button next to **Installed plugins** (or open `plugins/` inside your LearnHarness data folder).
 3. Extract the archive into `marimo-visualizer/dist/` so that `plugins/marimo-visualizer/dist/manifest.json` exists. When updating later, replace only `dist/` and preserve sibling `data/`.
 4. Click **Refresh** in **Installed plugins**, enable **Marimo Visualizer**, and restart LearnHarness if you replaced already-loaded code.
@@ -178,7 +179,7 @@ npm run build
 npm run pack:release
 ```
 
-`npm test` runs backend, frontend, storage, source normalization and runtime policy regressions. `npm run pack:release` builds `dist/` and writes `release/marimo-visualizer-0.1.0.zip`.
+`npm test` runs backend, frontend, storage, source normalization and runtime policy regressions. `npm run pack:release` builds `dist/` and writes `release/marimo-visualizer-0.2.0.zip`.
 
 ## License
 

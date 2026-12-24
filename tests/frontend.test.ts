@@ -182,7 +182,7 @@ function inlineNotebook() {
     },
     location: { search: "" }, URLSearchParams, HTMLElement: Widget, CSS: { supports: () => true },
     CSSStyleSheet: class { replaceSync() {} },
-    document: { documentElement: root, body: root, readyState: "complete", getElementById: () => app,
+    document: { addEventListener() {}, documentElement: root, body: root, readyState: "complete", getElementById: () => app,
       querySelector: (selector: string) => app.busy && selector.includes(app.busy),
       querySelectorAll: (selector: string) => widgets.filter(widget => widget.matches(selector)) },
     ResizeObserver: class {

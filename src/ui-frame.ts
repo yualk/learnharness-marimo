@@ -448,7 +448,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     child.title = options.title;
     child.inert = true;
     child.referrerPolicy = "no-referrer";
-    child.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-downloads allow-popups");
+    child.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-downloads");
     applyTheme(child);
     let ready = false;
     let revealed = false;
