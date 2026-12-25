@@ -681,7 +681,11 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
   --fa-box-bg: var(--lh-bg) !important; --fa-box-ink: var(--lh-fg) !important;
   --fa-btn-bg: var(--lh-bg) !important; --fa-btn-hover: var(--lh-border) !important;
 }
-.latex-tangle__stage { grid-template-columns: minmax(0, 1fr); padding-inline: clamp(8px, 1.5vw, 18px) !important; }
+/* The formula is the control, so it reads like the page's other math: no box, and underlines on what drags. */
+.latex-tangle__stage { grid-template-columns: minmax(0, 1fr); min-height: 0 !important; padding: 2px clamp(8px, 1.5vw, 18px) !important; border: 0 !important; background: none !important; }
+.latex-tangle__formula [data-tangle-param] { border-bottom: 2px dotted color-mix(in srgb, currentColor 65%, transparent); }
+.latex-tangle__footer { min-height: 0 !important; padding: 0 !important; justify-content: center !important; }
+.latex-tangle__reset { background: none !important; color: var(--lh-muted-fg) !important; font-weight: 500 !important; }
 .latex-tangle__formula { font-size: clamp(.95rem, 1.7vw, 1.38rem) !important; }
 .formula-animation__formula { font-size: clamp(1.05rem, 2.2vw, 1.8rem) !important; }
 .formula-animation__controls { flex-wrap: wrap; }
@@ -1880,7 +1884,8 @@ def audit_layout_quality(tree):
                         name = _cname(sub)
                         if name in widget_ctors: is_widget = True
                         if name in canvas_ctors: is_canvas = True
-                        if isinstance(sub.func, ast.Attribute) and sub.func.attr == 'matrix':
+                        row = sub.args[0].elts[0] if sub.args and isinstance(sub.args[0], ast.List) and sub.args[0].elts else None
+                        if isinstance(sub.func, ast.Attribute) and sub.func.attr == 'matrix' and not (isinstance(row, ast.List) and len(row.elts) > 4):
                             is_widget = is_canvas = is_matrix = True
                         if name == 'lh_plotly': is_plotly = True
                 for tgt in node.targets:
@@ -1999,6 +2004,19 @@ def audit_layout_quality(tree):
                 warnings.append(f"Authoring note [no-cache]: Remove mo.{node.attr}. Compute slow results in an earlier cell that does not read the control.")
     if cells and not shown:
         warnings.insert(0, NOTHING_SHOWN)
+    calls = [_cname(n) for fn in cells if not fn.body or not (isinstance(fn.body[0], ast.FunctionDef) and fn.body[0].name.startswith('lh_')) for n in ast.walk(fn) if isinstance(n, ast.Call)]
+    if 'lh_title' in calls or 'lh_steps' in calls:
+        views = sum(calls.count(name) for name in ('lh_plotly', 'lh_altair', 'lh_board', 'lh_compare', 'lh_steps', 'image', 'image_compare', *canvas_ctors, 'ThreeWidget'))
+        missing = [text for ok, text in (
+            ('lh_title' in calls, 'lh_title with the question and its color-linked formula'),
+            (views >= 2, 'a second linked view of the same state'),
+            ('lh_metrics' in calls, 'live readings with lh_metrics')) if not ok]
+        if missing:
+            warnings.append('Lesson note [unfinished]: Still missing ' + '; '.join(missing) + '.')
+        prose = sum(len(re.sub(r'\$\$.*?\$\$', '', part.value, flags=re.S)) for fn in cells for n in ast.walk(fn) if isinstance(n, ast.Call) and _cname(n) == 'md'
+                    for part in ast.walk(n) if isinstance(part, ast.Constant) and isinstance(part.value, str))
+        if prose > 700:
+            warnings.append(f'Lesson note [wall-of-text]: {prose} characters of text push the instrument off the screen. Keep the question and one live sentence; move the rest to your chat reply.')
 
     if not has_controls:
         errors = [e for e in errors if '[locked-axes]' not in e]

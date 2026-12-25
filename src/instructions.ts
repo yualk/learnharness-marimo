@@ -6,28 +6,52 @@ export function buildTeacherInstructions(settings: PluginSettings): string {
     : "Prefer marimo_visualize when reactive Python beats demo.";
   return `${routing}
 Write code as plain Python cells split by "# %%". Imports, wiring, theme and layout are added for you. Fix a failed draft with a small edit, not a rewrite.
-Teach one question: one main control, linked live charts with fixed axis ranges, a plain takeaway with value and units. Never rely on color alone. Local data only.
-Unsure: marimo_widget_help(["choose"]). Before a CamelCase widget or lh_board, ask marimo_widget_help for it.
-trace an algorithm, tree or matrix: s = lh_steps(graph={"S": {"A": 4}}); inside the real algorithm s.add("Expand S", on="S", path="SA", done=seen, tag={"S": "g=0"}, vars={"cost": 0}, lists={"Queue": q}, grids={"W": w}, mark={"W": (row, col)}, ask="Next?"); last line s
-number: mo.ui.slider
-equation: TangleLatex; derivation: FormulaAnimation
-angle: CircularSlider
-drag things on a map: lh_board; drag on a chart: ChartPuck
-maze: GridDraw; graph: EdgeDraw
-clusters, classifier: ScatterWidget
-field, kernel: HeatmapSelect
-matrix: mo.ui.matrix
-sketched curve: SplineDraw, BezierCurve
-images: lh_compare; sound: mo.audio
-subgroups: mo.ui.altair_chart; many features: ParallelCoordinates
-prior: TangleDistribution; order: SortableList
-true 3D only: ThreeWidget
-Helpers: lh_plotly(fig), lh_metrics((label, value, unit)), lh_line(name), lh_table(rows), lh_altair(chart).`;
+A lesson is an instrument to play with, not a page to read. Build it in this order, to fit one screen:
+1. lh_title("One question?", r"\\blue{y} = \\pink{a}x + \\teal{b}"): color each term like its trace in the charts.
+2. One hands-on control. Best: drag the thing itself or the numbers in its formula, eq = lh_formula(r"y = \\tangle{a}x", a=(2, 0, 5, 0.1, "pink")), then eq.values["a"]. A formula the learner drags replaces the one in lh_title.
+3. Two linked views of a real model, side by side: the thing itself (scene, field, map, 3D) and the curve that explains it, with the current state marked. Fixed axis ranges.
+4. lh_metrics((label, value, unit, note), ...): 3-4 live readings.
+5. One sentence with live numbers saying what just happened. Put all other explanation in your chat reply.
+Never rely on color alone. Local data only.
+Before your first lesson, call marimo_widget_help(["example"]) and ask for each CamelCase widget or lh_board you use.
+coefficient: lh_formula; angle: CircularSlider; matrix: mo.ui.matrix; else mo.ui.slider
+map, geometry: lh_board; point on a chart: ChartPuck; maze: GridDraw; graph: EdgeDraw
+clusters, classifier: ScatterWidget; field, kernel: HeatmapSelect; curve: SplineDraw, BezierCurve
+surface, landscape, cloud, spatial motion: Plotly 3D or ThreeWidget
+algorithm over time: record every state, then one step slider drives both views. Small tree or table traced by hand: lh_steps beside a chart
+images: lh_compare; sound: mo.audio; derivation: FormulaAnimation; prior: TangleDistribution
+subgroups: mo.ui.altair_chart; many features: ParallelCoordinates; order: SortableList
+Helpers: lh_plotly(fig), lh_line(name), lh_table(rows), lh_altair(chart), lh_palette()["blue"|"pink"|"teal"|"gold"|"fg"|"outline"|"heatmap"].`;
 }
 
 const comparisonTable = `Show 4–8 summary rows beside or below the brush: lh_table(rows, text_justify_columns={"n": "right", "Slope": "right"}, format_mapping={"Slope": lambda s: f"↗ +{s:.2f}" if s > 0 else f"↘ −{abs(s):.2f}" if s < 0 else "→ 0.00"}). Use signed cues (↗ +0.68, ↘ −0.50), not color alone. Collapse only raw observations: mo.accordion({"Inspect rows":lh_table(rows)}).`;
 
 const WIDGET_RECIPES = {
+  formula: `lh_title("Question?", r"\\blue{y} = \\pink{a}x") shows the question and a formula tinted \\blue, \\pink, \\teal, \\gold or \\purple, the same colors as lh_palette() and lh_line. eq = lh_formula(r"\\blue{y} = \\tangle{a}x", a=(2, 0, 5, 0.1, "pink")): each name=(value, low, high, step, color); numbers drag, or click to type. Read eq.values["a"] in a later cell. While eq.dragging, eq.committed_values holds the values from before the drag, for a dashed ghost curve. Use one of the two for a formula, never both, and 55 visible characters at most.`,
+  example: `The standard to match, in full:
+lh_title("Where do two waves cancel?")
+eq = lh_formula(r"I(\\theta) = 4\\cos^2\\!\\left(\\frac{\\pi \\cdot \\tangle{d}\\,\\sin\\theta}{\\tangle{lam}}\\right)", d=(3, 1, 6, 0.1), lam=(1, 0.5, 2, 0.05))
+eq
+# %%
+p = lh_palette()
+d, lam = eq.values["d"], eq.values["lam"]
+x, y = np.meshgrid(np.linspace(-8, 8, 90), np.linspace(0, 12, 90))
+wave = sum(np.cos(2 * np.pi * np.hypot(x - s * d / 2, y) / lam) for s in (-1, 1))
+scene = go.Figure(go.Surface(x=x, y=y, z=wave, cmin=-2, cmax=2, showscale=False))
+scene.add_scatter3d(x=[-d / 2, d / 2], y=[0, 0], z=[2.4, 2.4], mode="markers", marker=dict(size=6, color=p["blue"]))
+scene.update_layout(title="Ripples from two sources, drag to turn", showlegend=False, scene=dict(zaxis_range=[-6, 6], xaxis_title="x (cm)", yaxis_title="y (cm)", zaxis_title="height"))
+angle = np.linspace(-60, 60, 400)
+light = 4 * np.cos(np.pi * d * np.sin(np.radians(angle)) / lam) ** 2
+dark = np.degrees(np.arcsin(min(1, lam / (2 * d))))
+curve = go.Figure(go.Scatter(x=angle, y=light, fill="tozeroy", **lh_line("Intensity")))
+curve.add_scatter(x=[-dark, dark], y=[0, 0], mode="markers", name="First dark angle", marker=dict(size=11, symbol="diamond", color=p["pink"]))
+curve.update_layout(title="What reaches a far screen").update_xaxes(title="Angle (deg)", range=[-60, 60]).update_yaxes(title="Intensity", range=[0, 4.4])
+mo.vstack([
+    mo.hstack([lh_plotly(scene, height=380), lh_plotly(curve, height=380)], widths="equal", wrap=True),
+    lh_metrics(("First dark angle", f"{dark:.1f}", "deg", "waves half a cycle apart"), ("Spacing d", f"{d:.1f}", "cm", "between sources"), ("Wavelength", f"{lam:.2f}", "cm", "crest to crest")),
+    mo.md(f"At **{dark:.1f}°** one wave travels {lam / 2:.2f} cm farther, so crest meets trough. Spread the sources and the dark angle shrinks."),
+])
+Why it works: the numbers in the formula are the control, both charts show the same state, and the colors match. A lesson with one flat chart, a stepper alone, or paragraphs of text is not finished. Choose a rich enough case: a landscape with several valleys, a real map, a cloud of points, not three boxes.`,
   choose: `Pick in this order.
 1. Name the question in one sentence and the one quantity the learner changes. If nothing changes, answer in text or use a static figure, not a visualizer.
 2. Match the relationship to the chart:
@@ -36,7 +60,7 @@ const WIDGET_RECIPES = {
 - Geometry, forces, linear maps, planar mechanisms: 2D plot with equal axis scales. Spatial mechanisms and true 3D clouds: 3D with a numeric readout.
 - Distribution: histogram or density. Few categories: sorted bars. Share of a whole: stacked bar, not pie.
 - Class regions: discrete Heatmap plus points. Networks: node-link graph up to about 30 nodes, then a matrix heatmap.
-- Algorithm progress, hand tracing, exam practice, matrix shapes, backprop: lh_steps over the real state.
+- Algorithm progress: a step slider over recorded states that moves both views. Hand tracing of a small tree or table: lh_steps beside a chart of the same run.
 3. Match the control to the quantity: position → drag it (lh_board, ChartPuck); angle → dial; coefficient → TangleLatex; matrix → mo.ui.matrix; data → ScatterWidget; plain number → slider.
 4. Test the control on paper at its low, middle and high ends. If the result barely moves, change the range, use log-spaced steps=[...], or plot the quantity that does move (for example a trade-off curve with a moving marker).
 Avoid: 3D for flat data; dual y-axes; two controls for one value; a widget because it looks impressive; tables or stat rows in place of the chart; training accuracy alone for overfitting.`,
@@ -69,7 +93,7 @@ t = np.linspace(0, 10, 300)
 fig = go.Figure(go.Scatter(x=t, y=1 - np.exp(-gain.value * t)))
 fig.update_xaxes(title="Time (s)", range=[0, 10]).update_yaxes(title="Output (V)", range=[0, 1.2])
 mo.vstack([lh_plotly(fig), lh_metrics(("Rise time", f"{2.2 / gain.value:.2f}", "s"))])
-Preinstalled: numpy, scipy, scikit-learn, pandas, plotly, altair, matplotlib, networkx, wigglystuff. More helpers: lh_steps, lh_board, lh_compare, lh_palette(), lh_dark(), lh_mpl(), lh_scatter_xy(w), lh_graph_from(w). To change a saved lesson, send marimo_update_visualizer one edit; read it first only if you no longer have the source.`,
+Preinstalled: numpy, scipy, scikit-learn, pandas, plotly, altair, matplotlib, networkx, wigglystuff. More helpers: lh_title, lh_formula, lh_steps, lh_board, lh_compare, lh_palette(), lh_dark(), lh_mpl(), lh_scatter_xy(w), lh_graph_from(w). To change a saved lesson, send marimo_update_visualizer one edit; read it first only if you no longer have the source.`,
   board: `board = lh_board(points={"S": (1, 2), "T": (8, 9)}, boxes=[(3, 5, 0, 4)], xlim=(0, 10), ylim=(0, 10), snap=1, label="Map"). Boxes are (left, right, bottom, top). Points and boxes drag with mouse, touch or arrow keys. Show board in its own cell. In a later cell read board.points["S"] and board.boxes, compute, then call board.draw([dict(x=xs, y=ys, color="#f472b6", dash=False, width=3)], heat=grid) to redraw in place; heat is a 2D array with row 0 at the bottom. dots=True draws points instead of a line. Say what can be dragged, and show a clear message when a dragged layout has no answer. Good for planning, geometry, vectors, optics, circuits and forces.`,
   steps: `s = lh_steps(graph=None, levels=(), pos=None, axes=None), then s.add(say, on, done, cut, hide, path, tag, label, vars, lists, grids, mark, ask). Record inside the real algorithm; Python runs once and stepping is instant.
 graph: {"S": ["A", "B"]} or {"S": {"A": 4}} with edge costs. Trees, chains and layered graphs lay themselves out; pos={"S": (0, 1)} overrides. levels=["MAX", "MIN"] names tree rows.
@@ -109,8 +133,9 @@ const aliases: Record<string, Recipe> = {
   heatmap: "heatmapselect", play: "playslider", distribution: "tangledistribution",
   choice: "tanglechoice", brush: "altair", altairbrush: "altair", altairchart: "altair",
   mpl: "matplotlib", tabs: "layout", accordion: "layout",
-  formula: "tanglelatex", equation: "tanglelatex", latex: "tanglelatex",
+  equation: "formula", latex: "formula",
   derivation: "formulaanimation",
+  lhtitle: "formula", lhformula: "formula", lhpalette: "formula", lhline: "formula", showcase: "example", lesson: "example", standard: "example",
   lhsteps: "steps", trace: "steps", stepper: "steps", algorithm: "steps", tree: "steps", queue: "steps", stack: "steps", backprop: "steps", search: "steps",
   angle: "circularslider", dial: "circularslider", circular: "circularslider", circularrangeslider: "circularslider",
   spline: "splinedraw", curve: "splinedraw", bezier: "splinedraw", beziercurve: "splinedraw",
@@ -127,7 +152,7 @@ const aliases: Record<string, Recipe> = {
   cache: "perf", lazy: "perf", rangeslider: "inputs", dataeditor: "inputs", slider: "inputs", number: "inputs",
 };
 
-const WIDGETS = /^(board|steps|chartpuck|griddraw|edgedraw|scatterwidget|heatmapselect|playslider|tangle.*|formulaanimation|circularslider|splinedraw|threewidget|sortablelist|parallelcoordinates)$/;
+const WIDGETS = /^(board|steps|formula|chartpuck|griddraw|edgedraw|scatterwidget|heatmapselect|playslider|tangle.*|formulaanimation|circularslider|splinedraw|threewidget|sortablelist|parallelcoordinates)$/;
 
 /** Recipes for what a failed lesson used, so fixing it does not need another help call. */
 export function failureHelp(error: string, code: string): string {
@@ -141,7 +166,7 @@ export function failureHelp(error: string, code: string): string {
 export function getWidgetHelp(widgets?: string[]): string {
   const keys = widgets?.map(name => name.trim().toLowerCase().replace(/^@?(wigglystuff\.|mo\.(ui\.)?)/, "").replace(/[-_ ]/g, ""));
   const overview = !keys?.length || keys.includes("all");
-  const requested = new Set(overview ? ["choose", "authoring"] :
+  const requested = new Set(overview ? ["example", "choose"] :
     keys.map(key => Object.hasOwn(aliases, key) ? aliases[key]! : key));
   const output: string[] = [];
   if (overview || [...requested].some(key => !Object.hasOwn(WIDGET_RECIPES, key))) {

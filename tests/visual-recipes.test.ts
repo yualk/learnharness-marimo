@@ -9,7 +9,7 @@ test("both standing prompts guide linked exploration without worked recipes", ()
   for (const preferOverDemo of [true, false]) {
     const text = buildTeacherInstructions({ ...DEFAULT_SETTINGS, preferOverDemo });
     for (const instruction of [
-      "one main control", "linked live charts", "value and units", "Never rely on color alone",
+      "One hands-on control", "Two linked views", "live readings", "Never rely on color alone",
       "marimo_widget_help", "lh_table", "lh_altair", "lh_line", "lh_metrics",
     ]) {
       assert.ok(text.includes(instruction), instruction);
@@ -114,7 +114,7 @@ for v,expected in [(speed.value,"Current: 1 J; reference at 1 m/s: 1 J; change: 
 test("learner table is on demand, opt-in and compact by default", () => {
   for (const preferOverDemo of [true,false]) {
     const prompt=buildTeacherInstructions({...DEFAULT_SETTINGS,preferOverDemo});
-    assert.match(prompt,/live charts.*plain takeaway/);
+    assert.match(prompt,/One sentence with live numbers/);
   }
   assert.match(getWidgetHelp(["layout"]),/only raw tables in mo\.accordion/);
   const help=getWidgetHelp(["lh_table"]);

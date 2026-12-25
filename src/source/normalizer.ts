@@ -8,6 +8,31 @@ const helpers = {
         return (_mo.query_params().get("theme") or _mo.app_meta().theme) == "dark"`,
   lh_palette: `    def lh_palette():
         return _lh_colors(lh_dark())`,
+  lh_title: `    def lh_title(question, latex=""):
+        """The lesson's question, then its formula with \\\\blue{...}, \\\\pink{...}, \\\\teal{...}, \\\\gold{...} matching the charts."""
+        import marimo as mo
+        parts = [mo.md("### " + question)]
+        if latex:
+            parts.append(mo.md("$$" + lh_tint(latex) + "$$"))
+        return mo.vstack(parts, gap=0.3)`,
+  lh_formula: `    def lh_formula(latex, **drag):
+        """A formula whose \\\\tangle{name} numbers drag. Each name=(value, low, high, step[, color]) takes that or the next chart color."""
+        import marimo as mo
+        from decimal import Decimal
+        from wigglystuff import TangleLatex
+        p = _lh_colors(lh_dark())
+        hues = [p[k] for k in ("blue", "pink", "teal", "gold", "purple")]
+        specs = {}
+        for i, (name, (value, low, high, step, *hue)) in enumerate(drag.items()):
+            digits = max(0, -Decimal(str(step)).normalize().as_tuple().exponent)
+            specs[name] = dict(value=value, min_value=low, max_value=high, step=step, digits=digits, pixels_per_step=3, color=p.get(hue[0], hue[0]) if hue else hues[i % 5])
+        return mo.ui.anywidget(TangleLatex(latex=lh_tint(latex), parameters=specs, theme="dark" if lh_dark() else "light"))`,
+  lh_tint: `    def lh_tint(latex):
+        p = _lh_colors(lh_dark())
+        latex = latex.strip().strip("$").replace(chr(8) + "lue{", chr(92) + "blue{").replace(chr(9) + "eal{", chr(92) + "teal{")
+        for name in ("blue", "pink", "teal", "gold", "purple"):
+            latex = latex.replace(chr(92) + name + "{", chr(92) + "textcolor{" + p[name] + "}{")
+        return latex`,
   lh_line: `    def lh_line(label, reference=False, *, engine="plotly"):
         p = _lh_colors(lh_dark())
         color = p["reference" if reference else "active"]
@@ -48,6 +73,17 @@ const helpers = {
                 layout.margin.t = 72
             solid = any("scene" in t for t in fig.data)
             fill(layout.margin, l=0 if solid else 56, r=0 if solid else 18, t=72 if layout.title.text else (38 if layout.annotations or layout.showlegend is not False else 12), b=0 if solid else 48)
+            for t in fig.data:
+                if t.type in ("heatmap", "surface", "contour") and t.colorscale is None and t.coloraxis is None:
+                    t.colorscale = p["heatmap"]
+            for scene in fig.select_scenes() if solid else ():
+                if scene.camera.eye.x is None:
+                    scene.camera = dict(eye=dict(x=1.25, y=-1.4, z=0.8), center=dict(x=0, y=0, z=-0.15))
+                if scene.aspectmode is None and scene.aspectratio.x is None:
+                    scene.aspectmode = "cube"
+                for axis in (scene.xaxis, scene.yaxis, scene.zaxis):
+                    # WebGL ignores the alpha in p["grid"], so these lines need a solid color.
+                    fill(axis, backgroundcolor=p["deck"], gridcolor="#3B3F47" if lh_dark() else "#D4D4D8", zerolinecolor=p["outline"], showbackground=True, nticks=5)
             axes = (*fig.select_xaxes(), *fig.select_yaxes())
             fixed_both = any(getattr(ax, "range", None) is not None for ax in fig.select_xaxes()) and any(getattr(ax, "range", None) is not None for ax in fig.select_yaxes())
             if fixed_both:
@@ -212,7 +248,7 @@ const colors = `    def _lh_colors(dark):
         heat = [[0,"#151822"],[0.32,"#1e3a5f"],[0.68,"#2dd4bf"],[1,"#fbbf24"]] if dark else "Cividis"
         return dict(stage=stage, deck=deck, fg=fg, axis=axis, outline=outline, grid=grid, heatmap=heat,
                     active=blue, reference=amber, series=[blue,amber,green,coral], scalar="cividis",
-                    blue=blue, amber=amber, green=green, purple=purple, coral=coral,
+                    blue=blue, pink=amber, teal=green, gold=coral, purple=purple, amber=amber, green=green, coral=coral,
                     text_blue=blue, text_amber=amber, text_green=green,
                     math_blue=mb, math_amber=ma, math_green=mg)`;
 
@@ -383,7 +419,9 @@ def _lh_expand(code, notices):
                 prefix = "" if not last else (" " if last.string == "," else ", ")
                 edits.append((at, prefix + ("*, " if star else "") + addition))
         defined.update(s.get_name() for s in symbols.get_symbols() if s.is_assigned() or s.is_imported())
-        themed = bool((used - defined) & {"lh_palette", "lh_line", "lh_plotly", "lh_mpl", "lh_altair"})
+        if (used - defined) & {"lh_title", "lh_formula"}:
+            used.add("lh_tint")
+        themed = bool((used - defined) & {"lh_palette", "lh_tint", "lh_line", "lh_plotly", "lh_mpl", "lh_altair"})
         if themed:
             used.add("lh_dark")
         inject = [n for n in _lh_defs if n in used - defined]

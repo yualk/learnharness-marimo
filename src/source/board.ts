@@ -109,7 +109,8 @@ export const BOARD_PY = `    def lh_board(points=None, boxes=None, *, xlim=(0, 1
                 src = ""
                 if heat is not None:
                     z = np.asarray(heat, float)
-                    stops = colors or [[0, "#0b0f16"], [0.02, "#213350"], [0.6, "#107d88"], [1, "#75e2bc"]]
+                    # A yes/no region is a quiet tint; a field uses the full range.
+                    stops = colors or [[0, "#0b0f16"], [1, "#1f4a5c"]] if colors or len(np.unique(z)) < 3 else [[0, "#0b0f16"], [0.02, "#213350"], [0.6, "#107d88"], [1, "#75e2bc"]]
                     low, high = float(np.nanmin(z)), float(np.nanmax(z))
                     t = np.nan_to_num((z - low) / max(high - low, 1e-12))
                     rgb = np.array([[int(c[i:i + 2], 16) for i in (1, 3, 5)] for _, c in stops], float)

@@ -19,6 +19,14 @@ test("plain cells become a wired notebook with the imports they use", () => {
   ]);
 });
 
+test("a title gets its own cell, and a draggable formula is a control with chart colors", () => {
+  const out = cells('lh_title("Why?", r"\\blue{y}")\neq = lh_formula(r"y = \\tangle{a}x", a=(2, 0, 5, 0.1))\nz = eq.values["a"]');
+  assert.match(out[0]!, /^def _\(lh_title\):\n    lh_title\("Why\?", r"\\blue\{y\}"\)\n    return$/);
+  assert.match(out[1]!, /\n    eq\n    return eq,$/);
+  assert.match(out[2]!, /^def _\(eq\)/);
+  assert.match(normalizeNotebookSource('lh_title("Why?")').code, /def lh_tint/);
+});
+
 test("a control's value is read in a later cell, and the control is shown", () => {
   const [, control, reader] = cells('gain = mo.ui.slider(1, 5)\ny = gain.value * 2\nmo.md(f"{y}")');
   assert.equal(control, "def _(mo):\n    gain = mo.ui.slider(1, 5)\n    gain\n    return gain,");
@@ -32,6 +40,9 @@ test("reused names stay private, and shared names stay shared", () => {
   assert.equal(out.match(/\b_fig = /g)?.length, 2);
   assert.doesNotMatch(out, /(?<!_)fig\b/);
   assert.match(out, /def _\(shared\)/);
+  const loops = cells("def f(q): return q + 1\nfor q in range(2): f(q)\n# %%\nfor q in range(3): print(q)").join("\n");
+  assert.match(loops, /def f\(q\): return q \+ 1\n    for _q in range\(2\): f\(_q\)/);
+  assert.match(loops, /for _q in range\(3\): print\(_q\)/);
   const needed = cells("x = 1\n# %%\nx = 2\n# %%\nprint(x)").join("\n");
   assert.doesNotMatch(needed, /_x/, "an ambiguous shared name is left for validation to report");
 });
@@ -45,6 +56,8 @@ test("imports merge into one cell; multi-line text and Unicode survive", () => {
 test("a drawing canvas is wrapped and placed beside the chart that depends on it, even indirectly", () => {
   const out = cells("grid = GridDraw(rows=4, cols=4)\ngrid\n# %%\nn = len(grid.dots)\n# %%\nlh_plotly(go.Figure(go.Bar(y=[n])))");
   assert.match(out[1]!, /grid = mo\.ui\.anywidget\(GridDraw\(rows=4, cols=4\)\)\n    lh_pane\(grid, "left"\)/);
+  const wide = cells("m = mo.ui.matrix([[1, 2, 3, 4, 5, 6]])\nm\n# %%\nlh_plotly(go.Figure(go.Bar(y=m.value[0])))").join("\n");
+  assert.doesNotMatch(wide, /lh_pane/, "a long row of numbers keeps the full width");
   assert.match(out[3]!, /lh_pane\(lh_plotly\(go\.Figure\(go\.Bar\(y=\[n\]\)\)\), "right"\)/);
 });
 

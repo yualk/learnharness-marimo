@@ -46,9 +46,15 @@ Shipping a private Python module would break any `.py` file you download and ope
 
 The result stays short during model generation and runs directly in standalone `marimo edit` with zero custom dependencies.
 
+## What a finished lesson looks like
+
+A cheap prompt that yields a dull lesson saves nothing. The 0.4.0 prompt listed tools but never described a good lesson, so models wrote long text, grey charts and lone steppers. The prompt now asks for one shape: a question with a color-linked formula, one hands-on control, two linked views of a real model, live readings and one sentence. `marimo_widget_help(["example"])` returns a complete lesson to match, and a test runs that example against every rule.
+
+Code supplies the finish: `lh_title` and `lh_formula` share the chart palette, `lh_plotly` gives surfaces, heatmaps and 3D scenes themed colors and a clear first view.
+
 ## Rules live in code, not in the prompt
 
-A rule in the model's instructions costs tokens in every chat and can still be ignored. The standing prompt therefore only says what to teach and which tool fits; a test caps its length at 1,400 characters. Everything mechanical belongs to one of two places.
+A rule in the model's instructions costs tokens in every chat and can still be ignored. The standing prompt therefore only says what to teach and which tool fits; a test caps its length at 2,100 characters. Everything mechanical belongs to one of two places.
 
 **The assembler does it.** It adds imports, cell functions, arguments, returns and `mo.ui.anywidget` wrappers. It starts a new cell where a control is first read, makes names reused across cells private, shows controls that nothing displays, and places a drawing canvas beside the chart that depends on it.
 
@@ -61,6 +67,8 @@ A rule in the model's instructions costs tokens in every chat and can still be i
 | `single-job`: `n_jobs` would start processes | Error |
 | `no-widget-remount`, `side-by-side-panes`, `locked-axes`, `fluid-charts`, `paired-chart-heights`, `paired-top-margins`, `expanded-derivations` | Error |
 | `no-cache`, `repeated-fits`, `tangle-digits` | Note |
+| `unfinished`: no question, second view or live readings | Note |
+| `wall-of-text`: over 700 characters of prose in the lesson | Note |
 | `free-axes`: an axis rescales as a slider moves | Note |
 | A slider changes nothing or raises an error | Note |
 

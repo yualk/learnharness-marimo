@@ -100,15 +100,15 @@ with patch.object(time, 'monotonic', lambda: now), patch.object(_vf_changed, 'wa
 
 test("teacher prompt stays compact and routes concepts to specific widgets", () => {
   const routes = [
-    /equation: TangleLatex/, /derivation: FormulaAnimation/, /angle: CircularSlider/, /drag things on a map: lh_board/,
-    /drag on a chart: ChartPuck/, /maze: GridDraw/, /graph: EdgeDraw/, /clusters, classifier: ScatterWidget/, /sketched curve: SplineDraw, BezierCurve/,
-    /field, kernel: HeatmapSelect/, /images: lh_compare/, /sound: mo\.audio/, /subgroups: mo\.ui\.altair_chart/, /matrix: mo\.ui\.matrix/,
-    /prior: TangleDistribution/, /true 3D only: ThreeWidget/, /many features: ParallelCoordinates/, /order: SortableList/,
-    /number: mo\.ui\.slider/, /trace an algorithm, tree or matrix: s = lh_steps/,
+    /coefficient: lh_formula/, /angle: CircularSlider/, /matrix: mo\.ui\.matrix/, /else mo\.ui\.slider/, /map, geometry: lh_board/, /point on a chart: ChartPuck/,
+    /maze: GridDraw/, /graph: EdgeDraw/, /clusters, classifier: ScatterWidget/, /field, kernel: HeatmapSelect/, /curve: SplineDraw, BezierCurve/,
+    /spatial motion: Plotly 3D or ThreeWidget/, /one step slider drives both views/, /lh_steps beside a chart/, /images: lh_compare/, /sound: mo\.audio/,
+    /derivation: FormulaAnimation/, /prior: TangleDistribution/, /subgroups: mo\.ui\.altair_chart/, /many features: ParallelCoordinates/, /order: SortableList/,
+    /an instrument to play with, not a page to read/, /color each term like its trace/, /Two linked views of a real model/, /marimo_widget_help\(\["example"\]\)/,
   ];
   for (const preferOverDemo of [true, false]) {
     const prompt = buildTeacherInstructions({ ...DEFAULT_SETTINGS, preferOverDemo });
-    assert.ok(prompt.length <= 1400, `${prompt.length} characters`);
+    assert.ok(prompt.length <= 2100, `${prompt.length} characters`);
     assert.match(prompt, /plain Python cells split by "# %%"/);
     assert.match(prompt, /Fix a failed draft with a small edit, not a rewrite/);
     // Rules the plugin applies or checks itself must not cost standing tokens.
@@ -116,8 +116,8 @@ test("teacher prompt stays compact and routes concepts to specific widgets", () 
     assert.ok(prompt.includes("marimo_visualize"));
     assert.equal(prompt.includes("ALWAYS call `marimo_visualize` instead of the built-in `demo`"), preferOverDemo);
     for (const route of routes) assert.match(prompt, route);
-    assert.match(prompt, /Before a CamelCase widget or lh_board, ask marimo_widget_help/);
-    assert.match(prompt, /fixed axis ranges/);
+    assert.match(prompt, /ask for each CamelCase widget or lh_board you use/);
+    assert.match(prompt, /Fixed axis ranges/);
   }
 });
 
@@ -147,7 +147,7 @@ test("widget help resolves individual constructors and wrapper traits without un
 
 test("predict and reference recipes are portable and fetched on demand", () => {
   const index = getWidgetHelp();
-  assert.match(index, /^Available widgets: choose, chartpuck/);
+  assert.match(index, /^Available widgets: formula, example, choose, chartpuck/);
   assert.doesNotMatch(index, /Skip prediction and explore/);
   assert.match(getWidgetHelp(["assessment"]), /Skip prediction and explore/);
   assert.match(getWidgetHelp(["prediction"]), /never send the prediction automatically/);
@@ -428,7 +428,7 @@ test("activation, validation retry, update, read, sample, instructions and idemp
     assert.match(recipes, /chart_selection=\\?"interval\\?"/);
     assert.match(recipes, /interval_ms=200/);
     assert.doesNotMatch(recipes, /ChartPuck/);
-    assert.match(JSON.stringify((await invoke(TOOL_NAMES.widgetHelp, {})).content), /Available widgets: choose, chartpuck/);
+    assert.match(JSON.stringify((await invoke(TOOL_NAMES.widgetHelp, {})).content), /Available widgets: formula, example, choose, chartpuck/);
     assert.equal(validate.mock.callCount(), 0);
     assert.equal(fs.existsSync(join(ctx.dataDirectory, ".venv")), false);
     await assert.rejects(invoke(TOOL_NAMES.installPackage, { packages: ["-U"] }), /Invalid/);
@@ -952,6 +952,16 @@ assert s.frames[0]["vars"]["best"] == "∞" and s.frames[1]["path"] == ["A", "B"
 assert s.frames[2]["done"] == ["A"] and s.frames[2]["on"] == [] and s.frames[2]["mark"] == {}, "facts stay, focus does not"
 s`);
       assert.ok(traced.ok, traced.error);
+      const example = getWidgetHelp(["example"]);
+      const shown = await check(example.slice(example.indexOf("lh_title("), example.indexOf("Why it works")));
+      assert.ok(shown.ok, shown.error);
+      assert.deepEqual(shown.warnings, [], "the example the model copies meets every rule");
+      const thin = await check('lh_title("Why?", r"y = \\blue{x}")\nlh_plotly(go.Figure(go.Scatter(x=[1, 2], y=[1, 2])))');
+      assert.ok(thin.ok, thin.error);
+      assert.match(thin.warnings.join(), /\[unfinished\].*second linked view.*lh_metrics/);
+      const essay = await check('lh_title("Why?")\nmo.md("' + "word ".repeat(200) + '")');
+      assert.match(essay.warnings.join(), /\[wall-of-text\]/);
+
       const unknown = await check('s = lh_steps(graph={"A": "B"})\ns.add("x", on="Q")\ns');
       assert.equal(unknown.error, "ValueError: lh_steps: 'Q' is not in this drawing. Known: A, B\nAt: s.add(\"x\", on=\"Q\")", "a failure names the lesson line, not a traceback");
 

@@ -85,10 +85,13 @@ class _LHCell:
             for call in (c for c in ast.walk(n.value) if isinstance(c, ast.Call)):
                 f = call.func
                 root = f.value if isinstance(f, ast.Attribute) and f.attr == "from_callback" else f
-                if isinstance(root, ast.Name) and (root.id in _LH_WIDGETS or root.id in ("lh_board", "lh_compare", "lh_steps")):
+                if isinstance(root, ast.Name) and (root.id in _LH_WIDGETS or root.id in ("lh_board", "lh_compare", "lh_steps", "lh_formula")):
                     found[n.targets[0].id] = root.id
                 elif isinstance(f, ast.Attribute) and isinstance(f.value, ast.Attribute) and _lh_attr(f.value, "mo", "ui") and f.attr != "anywidget":
-                    found.setdefault(n.targets[0].id, f.attr)
+                    # A long row of numbers needs the full width; it cannot sit in a side rail.
+                    table = call.args[0] if f.attr == "matrix" and call.args else None
+                    row = table.elts[0] if isinstance(table, ast.List) and table.elts else None
+                    found.setdefault(n.targets[0].id, "wide_matrix" if isinstance(row, ast.List) and len(row.elts) > 4 else f.attr)
         return found
 
 def _lh_hoist_imports(cells):
@@ -152,8 +155,11 @@ def _lh_localize(cells):
         plans = []
         for i in where:
             cell = cells[i]
-            nodes = [n for n in ast.walk(cell.tree) if isinstance(n, ast.Name) and n.id == name]
-            other = any((isinstance(n, ast.arg) and n.arg == name) or getattr(n, "name", None) == name or
+            # A function's own parameter of the same name is a different variable; leave its body alone.
+            owners_in = [n for n in ast.walk(cell.tree) if isinstance(n, (ast.FunctionDef, ast.Lambda)) and any(isinstance(a, ast.arg) and a.arg == name for a in ast.walk(n.args))]
+            inside = {id(x) for n in owners_in for part in (n.body if isinstance(n.body, list) else [n.body]) for x in ast.walk(part)}
+            nodes = [n for n in ast.walk(cell.tree) if isinstance(n, ast.Name) and n.id == name and id(n) not in inside]
+            other = any(getattr(n, "name", None) == name or
                         (isinstance(n, ast.alias) and (n.asname or n.name) == name) or
                         (isinstance(n, (ast.Global, ast.Nonlocal)) and name in n.names) for n in ast.walk(cell.tree))
             quoted = _lh_sys.version_info < (3, 12) and any(n in nodes for s in ast.walk(cell.tree) if isinstance(s, ast.JoinedStr) for n in ast.walk(s))
@@ -222,6 +228,12 @@ def _lh_assemble(code, notices):
         return code
     imports, cells = _lh_hoist_imports(cells)
     cells = [c for c in cells if c.tree.body]
+    # A cell shows only its last line, so a title above a control gets its own cell.
+    for i in range(len(cells) - 1, -1, -1):
+        first = cells[i].tree.body[0]
+        if len(cells[i].tree.body) > 1 and isinstance(first, ast.Expr) and isinstance(first.value, ast.Call) and getattr(first.value.func, "id", "") == "lh_title":
+            end = cells[i].span(first)[1]
+            cells[i:i + 1] = [_LHCell(cells[i].src[:end]), _LHCell(cells[i].src[end:].lstrip("; \t\n"))]
     cells = _lh_split_reads(cells)
     if not any("anywidget" in c.src for c in cells):
         cells = [_lh_wrap_widgets(c) for c in cells]
