@@ -101,15 +101,15 @@ with patch.object(time, 'monotonic', lambda: now), patch.object(_vf_changed, 'wa
 test("teacher prompt stays compact and routes concepts to specific widgets", () => {
   const routes = [
     /coefficients.*TangleLatex.*55 visible chars.*committed_values ghost curve/,
-    /derivations.*FormulaAnimation/, /phase.*CircularSlider.*CircularRangeSlider/,
-    /trajectories.*ChartPuck/, /mazes.*GridDraw/, /PageRank.*EdgeDraw/,
-    /Clustering.*regression.*ScatterWidget/, /sketch curves.*SplineDraw.*BezierCurve/,
-    /kernels.*HeatmapSelect/, /SVD.*mo\.image_compare/, /beats.*mo\.audio/,
-    /Simpson.*mo\.ui\.altair_chart brush.*mo\.ui\.table/, /Markov.*mo\.ui\.matrix/,
-    /Bayesian.*Monte Carlo.*mo\.state buttons.*TangleDistribution/,
-    /eigenvectors.*ThreeWidget/, /feature brushing.*ParallelCoordinates/, /ranking.*SortableList/,
-    /thresholds.*mo\.stat.*mo\.callout.*caption/, /Intervals.*mo\.ui\.range_slider/,
-    /counts.*mo\.ui\.number/, /scalar.*mo\.ui\.slider/, /Slow fits.*@mo\.cache.*mo\.lazy.*mo\.ui\.form/,
+    /derivations.*FormulaAnimation/, /angle.*CircularSlider.*CircularRangeSlider/,
+    /trajectory.*ChartPuck/, /mazes.*GridDraw/, /PageRank.*EdgeDraw/,
+    /clusters.*regression.*ScatterWidget/, /sketched curve.*SplineDraw.*BezierCurve/,
+    /kernel.*HeatmapSelect/, /SVD.*lh_compare/, /sound.*mo\.audio/,
+    /Simpson.*mo\.ui\.altair_chart brush.*lh_table/, /Markov.*mo\.ui\.matrix/,
+    /Monte Carlo.*TangleDistribution.*mo\.state buttons/,
+    /3D structure only.*ThreeWidget.*else 2D/, /many features.*ParallelCoordinates/, /ordering.*SortableList/,
+    /thresholds.*mo\.stat.*mo\.callout.*caption/, /intervals.*mo\.ui\.range_slider/,
+    /counts.*mo\.ui\.number/, /one value.*mo\.ui\.slider/, /Every slider position must visibly change a chart/, /Slow fits.*@mo\.cache.*mo\.lazy.*mo\.ui\.form/,
   ];
   for (const preferOverDemo of [true, false]) {
     const prompt = buildTeacherInstructions({ ...DEFAULT_SETTINGS, preferOverDemo });
@@ -153,7 +153,7 @@ test("widget help resolves individual constructors and wrapper traits without un
 
 test("predict and reference recipes are portable and fetched on demand", () => {
   const index = getWidgetHelp();
-  assert.match(index, /^Available widgets: chartpuck/);
+  assert.match(index, /^Available widgets: choose, chartpuck/);
   assert.doesNotMatch(index, /Skip prediction and explore/);
   assert.match(getWidgetHelp(["assessment"]), /Skip prediction and explore/);
   assert.match(getWidgetHelp(["prediction"]), /never send the prediction automatically/);
@@ -435,7 +435,7 @@ test("activation, validation retry, update, read, sample, instructions and idemp
     assert.match(recipes, /chart_selection=\\?"interval\\?"/);
     assert.match(recipes, /interval_ms=200/);
     assert.doesNotMatch(recipes, /ChartPuck/);
-    assert.match(JSON.stringify((await invoke(TOOL_NAMES.widgetHelp, {})).content), /Available widgets: chartpuck/);
+    assert.match(JSON.stringify((await invoke(TOOL_NAMES.widgetHelp, {})).content), /Available widgets: choose, chartpuck/);
     assert.equal(validate.mock.callCount(), 0);
     assert.equal(fs.existsSync(join(ctx.dataDirectory, ".venv")), false);
     await assert.rejects(invoke(TOOL_NAMES.installPackage, { packages: ["-U"] }), /Invalid/);
@@ -681,6 +681,23 @@ def _():
 `);
       assert.equal(result.stage, "runtime");
       assert.match(result.error!, /Offline visualizer: network access is disabled/);
+    });
+    await t.test("validation notes sliders that change nothing or fail, and never blocks on them", async () => {
+      const lesson = (result: string) => runtime.validateCode(header + cell("mo", "", "__import__('marimo')") +
+        cell("level", "mo", "mo.ui.slider(0, 20, value=8)") + `
+@app.cell
+def _(level, mo):
+    mo.md(f"Result: {${result}}")
+    return
+`);
+      const notes = async (result: string) => {
+        const checked = await lesson(result);
+        assert.equal(checked.ok, true, checked.error);
+        return checked.warnings.join("\n");
+      };
+      assert.match(await notes("min(level.value, 1)"), /\[inert-control\].*'level'.*changes only once/);
+      assert.match(await notes("1 / level.value"), /\[slider-error\].*'level' = 0 fails with ZeroDivisionError/);
+      assert.doesNotMatch(await notes("level.value ** 2"), /Interaction note/);
     });
     await t.test("math assets are served locally and CDN references are rewritten", async () => {
       const origin = new URL(base).origin;

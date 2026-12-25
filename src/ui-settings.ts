@@ -63,8 +63,8 @@ export function renderSettings(container: HTMLElement, signal: AbortSignal, stor
       {
         key: "sessionTtlSeconds",
         type: "dropdown",
-        label: "Disconnected session retention",
-        description: "How long disconnected kernels stay warm. Applies at next server start.",
+        label: "Keep lessons live after leaving a chat",
+        description: "Coming back within this time restores a lesson instantly, with its controls where you left them. Applies fully at next server start.",
         value: String(state.settings.sessionTtlSeconds),
         disabled,
         options: [1, 2, 5, 10].map(minutes => ({

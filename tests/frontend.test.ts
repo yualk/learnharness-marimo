@@ -1304,8 +1304,10 @@ test("only the active notebook can report a disconnect; Reload rechecks Python a
   }));
   frame.send("lh-marimo-ready");
   frame.send("lh-marimo-height", 400);
-  assert.equal(c.nodes.find(n => n.className === "lh-marimo-grip")!.attributes.get("aria-valuenow"), "428");
+  const height = () => c.nodes.find(n => n.className === "lh-marimo-grip")!.attributes.get("aria-valuenow");
+  assert.equal(height(), "540", "early heights wait for settled output");
   frame.send("lh-marimo-rendered");
+  assert.equal(height(), "428");
   disconnect({}, c.runtime.baseUrl);
   disconnect(frame.contentWindow, "http://127.0.0.1:9999");
   assert.equal(banner.hidden, true);

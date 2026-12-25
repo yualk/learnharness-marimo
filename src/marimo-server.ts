@@ -13,6 +13,7 @@ import { processState, system32, type ActivationLease } from "./storage/claims.t
 import { OWNER_SHUTDOWN_PY, VALIDATOR_CLEANUP_PY } from "./runtime/owner-shutdown.ts";
 import { HOST_POLICY_PY, KERNEL_STARTUP_PY } from "./runtime/host-policy.ts";
 import { OFFLINE_ASSETS_PY, OFFLINE_PY } from "./runtime/offline.ts";
+import { VALIDATOR_RUNNER_PY } from "./runtime/validator-runner.ts";
 import { NORMALIZER_PY } from "./source/normalizer.ts";
 import { childEnvironment, envPython, readEnvPointer, writeEnvPointer, type EnvPointer } from "./runtime/environment.ts";
 
@@ -182,7 +183,7 @@ try:
     # Shrink the scene to a narrow card instead of cropping it.
     _tw_old = 'function vt(){let T=i.get("width"),'
     if _tw_esm.count(_tw_old) == 1:
-        _LHThree._esm = _tw_esm.replace(_tw_old, 'let lhWidth=0;new ResizeObserver(()=>{let w=t.clientWidth;if(w&&w!==lhWidth){lhWidth=w;vt()}}).observe(t);function vt(){let T=Math.min(i.get("width"),t.clientWidth||1/0),', 1)
+        _LHThree._esm = _tw_esm.replace(_tw_old, 'let lhWidth=0;new ResizeObserver(()=>{let w=t.clientWidth;if(!lhWidth)t.dispatchEvent(new CustomEvent("lh-scene",{bubbles:true,composed:true}));if(w&&w!==lhWidth){lhWidth=w;vt()}}).observe(t);t.addEventListener("lh-view-reset",()=>bt());function vt(){let T=Math.min(i.get("width"),t.clientWidth||1/0),', 1)
     else:
         sys.stderr.write('[lh-marimo] ThreeWidget scaling patch did not match\n')
 except Exception:
@@ -341,7 +342,8 @@ html.lh-embed, .lh-embed body, .lh-embed #root, .lh-embed #App {
 }
 .lh-embed, .lh-embed * { scrollbar-width: thin; scrollbar-color: var(--lh-border) transparent; }
 .lh-embed #App { padding: 0.9rem 1.25rem 1rem !important; max-width: 100% !important; }
-.lh-embed #App > div { width: 100% !important; max-width: 100% !important; padding: 0 !important; min-width: 0; }
+/* The bridge narrows the stage to what square charts can fill, so the lesson stays centered. */
+.lh-embed #App > div { width: 100% !important; max-width: var(--lh-stage, 100%) !important; margin-inline: auto !important; padding: 0 !important; min-width: 0; }
 .lh-embed #App > div > .pb-24 { padding-bottom: 0 !important; }
 .lh-embed #App .marimo-cell { background: transparent !important; }
 .lh-embed #App :is(.markdown, p, li, h1, h2, h3) { font-family: var(--lh-body); color: inherit; }
@@ -471,6 +473,17 @@ marimo-plotly.lh-managed {
 :host(marimo-plotly.lh-managed) .plot-container,
 :host(marimo-plotly.lh-managed) .svg-container { height: var(--lh-plot-height) !important; }
 :host(marimo-plotly.lh-square-center) .js-plotly-plot { margin-inline: auto !important; }
+marimo-plotly { position: relative; }
+.lh-view { position: absolute; inset: 0 0 auto auto; z-index: 30; display: flex; gap: 2px; opacity: .6; transition: opacity 120ms ease; }
+.three-widget-container > .lh-view { inset: .4rem .4rem auto auto; }
+.lh-view:is(:hover, :focus-within) { opacity: 1; }
+.lh-view button {
+  display: grid; place-items: center; width: 1.75rem; height: 1.75rem; padding: 0; border: 0; border-radius: .375rem; cursor: pointer;
+  background: color-mix(in srgb, var(--lh-muted) 82%, transparent); color: var(--lh-fg);
+}
+.lh-view button:hover { background: var(--lh-border); }
+.lh-view button:focus-visible { outline: 2px solid var(--lh-tangle); outline-offset: 1px; }
+.lh-view svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .dd-scatter-container {
   --dd-bg-color: transparent !important;
   --dd-svg-bg: color-mix(in srgb, var(--lh-muted) 45%, var(--lh-bg)) !important;
@@ -722,10 +735,137 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    }
    return false;
  };
- const computeManagedSize = (target, layout, width) => {
+ const plotInfo = host => {
+   const raw = host.getAttribute?.('data-figure') ?? '';
+   const known = infos.get(host);
+   if (known?.raw === raw) return known;
+   const info = {raw, managed:raw.includes('"lhAutoHeight":true'), square:raw.includes('"lhSquare":true')};
+   if (info.square) {
+     try {
+       const {margin:m = {}, xaxis, yaxis, meta, height} = JSON.parse(raw).layout;
+       const span = axis => Array.isArray(axis?.range) ? Math.abs(axis.range[1] - axis.range[0]) : 0;
+       const ratio = span(xaxis) / span(yaxis);
+       Object.assign(info, {ratio:ratio > 0.4 && ratio < 2.5 ? ratio : 1, base:Number(meta?.lhBaseHeight ?? height) || 400,
+         x:Number(m.l ?? 50) + Number(m.r ?? 16), y:Number(m.t ?? 72) + Number(m.b ?? 46)});
+     } catch { info.square = false; }
+   }
+   infos.set(host, info);
+   return info;
+ };
+ const infos = new WeakMap();
+ const composed = {key:'', sizes:new WeakMap(), rows:[]};
+ let fitted = {key:''};
+ // In fullscreen, give charts the height the rest of the lesson leaves free.
+ const heightBudget = boxes => {
    const {expanded, availableHeight} = layoutState;
-   const expandedBudget = expanded && availableHeight > 450
-     ? Math.round(Math.max(420, Math.min(680, availableHeight * 0.64))) : 0;
+   if (!expanded || availableHeight <= 450) return 0;
+   const key = availableHeight + '|' + window.innerWidth;
+   if (fitted.key === key) return fitted.height;
+   const guess = Math.round(Math.max(420, Math.min(680, availableHeight * 0.64)));
+   const app = document.getElementById('App')?.getBoundingClientRect?.().height;
+   if (!app || !boxes?.length) return guess;
+   const bands = [];
+   const panes = [...document.querySelectorAll('[data-lh-pane="left"]')];
+   for (const {top, bottom} of [...boxes, ...panes].map(el => el.getBoundingClientRect()).sort((a, b) => a.top - b.top)) {
+     const band = bands.at(-1);
+     if (band && top < band.bottom - 8) band.bottom = Math.max(band.bottom, bottom);
+     else bands.push({top, bottom});
+   }
+   const rest = app - bands.reduce((sum, band) => sum + band.bottom - band.top, 0);
+   fitted = {key, height:Math.round(Math.max(380, Math.min(900, (availableHeight - rest - 16) / bands.length)))};
+   return fitted.height;
+ };
+ // The row can settle a few pixels after its charts first draw.
+ const rowSizes = new ResizeObserver(() => { if (composed.rows.some(([box, width]) => box.isConnected && box.clientWidth && box.clientWidth !== width)) compose(); });
+ // Equal-width cells leave uneven gaps around square charts. Size each square chart to its row, give
+ // any other chart the rest, and center what still cannot be filled.
+ const compose = () => {
+   const hosts = [...document.querySelectorAll('marimo-plotly')].filter(host => plotInfo(host).managed);
+   if (!hosts.length) return;
+   const panes = [...document.querySelectorAll('[data-lh-pane="left"]')].map(pane => pane.offsetWidth);
+   const key = JSON.stringify([window.innerWidth, layoutState, panes, hosts.map(host => {
+     const {square, ratio, base, x, y} = plotInfo(host);
+     return [square, ratio, base, x, y];
+   })]);
+   if (key === composed.key && hosts.every(host => composed.sizes.has(host)) && composed.rows.every(([box, width]) => box.clientWidth === width)) return;
+   const changed = !!composed.key;
+   composed.key = key;
+   const style = document.documentElement.style;
+   style.removeProperty('--lh-stage');
+   const stage = document.querySelector('#App > div');
+   const groups = new Map();
+   for (const host of hosts) {
+     const row = host.closest(rowSelector);
+     const box = row ?? host.closest('[data-lh-pane]') ?? host.parentElement;
+     groups.set(box, [...groups.get(box) ?? [], host]);
+     composed.sizes.set(host, null);
+   }
+   const budget = heightBudget([...groups.keys()]);
+   let spare = Infinity;
+   for (const [box, plots] of groups) {
+     const isRow = box.matches(rowSelector);
+     const cells = isRow ? [...box.children].map(cell => ({cell, plots:plots.filter(host => cell.contains(host))})) : [{plots}];
+     const squares = plots.filter(host => plotInfo(host).square);
+     const width = Math.floor(box.clientWidth);
+     if (!squares.length || !width || cells.some(cell => cell.plots.length > 1) || squares.some(host => pairedVisualHeight(host, 580) >= 220)) { spare = 0; continue; }
+     const gap = isRow ? parseFloat(getComputedStyle(box).columnGap) || 0 : 0;
+     const others = cells.filter(cell => !squares.includes(cell.plots[0]));
+     const limit = budget || Math.max(440, Math.min(480, plotInfo(squares[0]).base));
+     const fit = (host, room) => {
+       const {ratio, x, y} = plotInfo(host);
+       const side = Math.max(150, Math.min(limit - y, (room - x) / ratio));
+       return {width:Math.floor(side * ratio + x), height:Math.round(side + y), squareMode:'center'};
+     };
+     let columns = cells.length, room, sizes, rest = 0;
+     for (; columns > 1; columns--) {
+       room = Math.floor((width - 2 - gap * (columns - 1)) / columns);
+       if (others.length) {
+         // Square charts and other content share one row or stack; nothing in between reads well.
+         if (columns < cells.length) continue;
+         sizes = squares.map(host => fit(host, Math.min(width * 0.6, width - (gap + 300) * others.length) / squares.length));
+         rest = (width - 2 - gap * (columns - 1) - sizes.reduce((sum, size) => sum + size.width, 0)) / others.length;
+         if (rest >= 300 && sizes.every(size => size.width >= 280)) break;
+       } else if (room >= 280) break;
+     }
+     if (columns === 1) room = width;
+     if (columns === 1 || !others.length) sizes = squares.map(host => fit(host, room));
+     const tall = Math.max(...sizes.map(size => size.height));
+     // Keep other charts from stretching into a thin strip on very wide screens.
+     if (columns > 1 && others.length) rest = Math.floor(Math.min(rest, tall * 2.3));
+     squares.forEach((host, index) => {
+       composed.sizes.set(host, sizes[index]);
+       host.style.maxWidth = sizes[index].width + 'px';
+       host.style.marginInline = 'auto';
+     });
+     let used = 0;
+     for (const {cell, plots:[host]} of cells) {
+       const size = composed.sizes.get(host);
+       const span = size?.width ?? (columns > 1 ? rest : width);
+       if (!size && host && columns > 1) composed.sizes.set(host, {width:rest, height:tall, squareMode:''});
+       used = columns > 1 ? used + span : Math.max(used, span);
+       if (cell) {
+         cell.style.setProperty('flex', columns > 1 || !others.length ? '0 0 ' + span + 'px' : '1 1 100%', 'important');
+         cell.style.setProperty('min-width', '0', 'important');
+       }
+     }
+     if (columns > 1) used = Math.min(width, (used / cells.length) * columns + gap * (columns - 1) + 2);
+     if (isRow) box.style.justifyContent = 'center';
+     spare = Math.min(spare, width - used);
+   }
+   const natural = stage?.clientWidth ?? 0;
+   const target = Math.max(640, natural - Math.floor(spare));
+   if (Number.isFinite(spare) && target < natural - 8) style.setProperty('--lh-stage', target + 'px');
+   composed.rows = [...groups.keys()].map(box => [box, box.clientWidth]);
+   rowSizes.disconnect();
+   for (const [box] of composed.rows) rowSizes.observe(box);
+   if (changed) for (const host of hosts) if (boundHost(host)) queuePlot(host, host.getBoundingClientRect().width);
+ };
+ const boundHost = host => !!host.shadowRoot?.querySelector('.js-plotly-plot')?._fullLayout;
+ const computeManagedSize = (target, layout, width) => {
+   compose();
+   const planned = composed.sizes.get(target);
+   if (planned) return planned;
+   const expandedBudget = heightBudget();
    const base = Number(layout?.meta?.lhBaseHeight) || Number(layout?.height) || 360;
    const paired = pairedVisualHeight(target, expandedBudget ? Math.max(expandedBudget, 580) : 480);
    if (paired >= 220) {
@@ -792,6 +932,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
  };
  const authored = new WeakMap();
  const drawn = new WeakMap();
+ const retried = new WeakSet();
  // marimo re-renders each figure update several times with identical input. Draw it once.
  // Plotly caches private fields and inferred axis types on the objects it draws. Ignore both.
  const figureKey = (gd, data, layout) => {
@@ -805,12 +946,72 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    let key;
    try { if (config?.displayModeBar === false) key = figureKey(gd, data, layout); } catch { /* Draw unserializable figures. */ }
    const last = drawn.get(gd), fresh = !gd?._fullLayout;
-   if (key && gd?._fullLayout && last?.key === key && performance.now() - last.at < 250) return last.result;
+   const blank = gd?.querySelector && !gd.querySelector('.main-svg');
+   if (key && !fresh && !blank && last?.key === key && performance.now() - last.at < 250) return last.result;
    const result = react.call(self, gd, data, layout, config);
    if (key && fresh) key = figureKey(gd, data, layout); // Axis types are known only after the first draw.
-   if (gd && typeof gd === 'object') drawn.set(gd, {key, at: performance.now(), result: Promise.resolve(result)});
+   if (gd && typeof gd === 'object') {
+     drawn.set(gd, {key, at: performance.now(), result: Promise.resolve(result)});
+     // A failed draw must not suppress the next one. Try once more, then report it.
+     Promise.resolve(result).catch(error => {
+       drawn.delete(gd);
+       if (retried.has(gd)) return report(error?.message ?? error);
+       retried.add(gd);
+       setTimeout(() => { if (gd.isConnected) window.Plotly.react(gd, data, layout, config); }, 150);
+     });
+   }
    return result;
  };
+ const sceneNames = layout => Object.keys(layout ?? {}).filter(name => /^scene\d*$/.test(name));
+ // 3D charts turn and zoom, and keep the learner's view while other controls redraw them.
+ const liveScene = (data, layout, config) => {
+   // A 3D trace gets a scene even when the notebook never mentions one.
+   const used = (Array.isArray(data) ? data : []).filter(trace => /3d$|^(surface|cone|streamtube|volume|isosurface)$/.test(trace?.type)).map(trace => trace.scene || 'scene');
+   const names = [...new Set([...sceneNames(layout), ...used])];
+   if (!names.length) return [layout, config];
+   const scenes = Object.fromEntries(names.map(name => [name, {...layout?.[name], dragmode:layout?.[name]?.dragmode || 'turntable'}]));
+   return [{uirevision:'lh', ...layout, ...scenes}, {...config, scrollZoom:'gl3d'}];
+ };
+ const icons = {
+   reset:['Reset view', 'M3 12a9 9 0 1 0 3-6.7M3 4v5h5'], in:['Zoom in', 'M12 5v14M5 12h14'], out:['Zoom out', 'M5 12h14'],
+ };
+ const addViewControls = (parent, canvasOf, reset) => {
+   if (!parent || [...parent.children].some(node => node.classList.contains('lh-view'))) return;
+   const bar = document.createElement('div');
+   bar.className = 'lh-view';
+   const zoom = deltaY => canvasOf()?.dispatchEvent(new WheelEvent('wheel', {deltaY, bubbles:true, cancelable:true, composed:true}));
+   for (const [name, act] of [['out', () => zoom(120)], ['in', () => zoom(-120)], ['reset', reset]]) {
+     const button = document.createElement('button');
+     button.type = 'button';
+     button.title = icons[name][0];
+     button.setAttribute('aria-label', icons[name][0]);
+     button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + icons[name][1] + '"/></svg>';
+     button.addEventListener('click', act);
+     bar.append(button);
+   }
+   parent.append(bar);
+ };
+ const resetScene = plot => {
+   const source = authored.get(plot)?.layout ?? {};
+   const changes = {};
+   for (const name of sceneNames(plot._fullLayout)) {
+     const {camera = null, aspectmode = null, aspectratio = null} = source[name] ?? {};
+     Object.assign(changes, {[name + '.camera']:camera, [name + '.aspectmode']:aspectmode, [name + '.aspectratio']:aspectratio});
+   }
+   return window.Plotly.relayout(plot, changes);
+ };
+ // Scrolling the page over a 3D view must keep scrolling the page. Click the view first to zoom with the wheel.
+ let zooming;
+ const sceneAt = event => event.composedPath().find(node => node.matches?.('.gl-container, .three-widget-container'));
+ addEventListener('pointerdown', event => { zooming = sceneAt(event); }, true);
+ addEventListener('pointermove', event => { if (zooming && !event.buttons && sceneAt(event) !== zooming) zooming = undefined; }, true);
+ addEventListener('wheel', event => {
+   if (event.isTrusted && !layoutState.expanded && sceneAt(event) && sceneAt(event) !== zooming) event.stopImmediatePropagation();
+ }, {capture:true, passive:true});
+ addEventListener('lh-scene', event => {
+   const scene = event.composedPath()[0], box = scene.querySelector('.three-widget-container');
+   addViewControls(box, () => box.querySelector('canvas'), () => scene.dispatchEvent(new CustomEvent('lh-view-reset')));
+ });
  const wrapPlotlyReact = () => {
    const P = window.Plotly;
    if (!P || typeof P.react !== 'function' || P.react.__lhWrapped) return;
@@ -818,6 +1019,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    const wrapped = function(gd, data, layout, config) {
      try {
        const host = gd?.getRootNode?.()?.host;
+       [layout, config] = liveScene(data, layout, config);
        if (host?.localName === 'marimo-plotly' && layout && typeof layout === 'object') {
          if (layout.meta?.lhAutoHeight === false) {
            if (host.classList.contains('lh-managed')) {
@@ -871,6 +1073,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      plot.on?.('plotly_afterplot', afterPlot);
      plot.addEventListener?.('plotly_afterplot', afterPlot);
      boundPlots.add(plot);
+     if (sceneNames(plot._fullLayout).length) addViewControls(target.shadowRoot, () => plot.querySelector('.gl-container canvas'), () => resetScene(plot));
    }
    return plot;
  };
@@ -1368,16 +1571,25 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      // Host auto-height writes resize this window too. Only width changes need forced layout.
      if (width !== undefined && width === window.innerWidth) return;
      width = window.innerWidth;
+     for (const target of document.querySelectorAll('marimo-plotly')) queuePlot(target, target.getBoundingClientRect().width);
      remeasure();
    });
    addEventListener('message', e => {
      if (!fromParent(e) || relayouting) return;
      const data = e.data;
+     if (data?.type === 'lh-marimo-parked') {
+       for (const host of [document, ...[...document.querySelectorAll('*')].flatMap(node => node.shadowRoot ?? [])]) {
+         for (const media of host.querySelectorAll('audio, video')) media.pause();
+         for (const button of host.querySelectorAll('.play-slider-btn:has(rect)')) button.click();
+       }
+       return;
+     }
      if (data?.type !== 'lh-marimo-layout' && data?.type !== 'lh-marimo-relayout') return;
      const collapsing = data.type === 'lh-marimo-layout' && layoutState.expanded && !data.expanded;
      if (data.type === 'lh-marimo-layout') {
        layoutState = {expanded:!!data.expanded, availableHeight:Number(data.availableHeight) || 0};
        if (layoutState.expanded) cancelShrink();
+       fitted = {key:''};
      }
      for (const target of document.querySelectorAll('marimo-plotly')) {
        queuePlot(target, target.getBoundingClientRect().width);
@@ -1428,11 +1640,7 @@ def health(request):
         headers={'X-LH-Instance': hashlib.sha256(SECRET.encode()).hexdigest()})
 
 # Install the same guard before the notebook, while keeping its __main__ semantics.
-VALIDATOR_RUNNER = ${JSON.stringify(OFFLINE_PY)} + '''
-import runpy, sys
-sys.argv = sys.argv[1:]
-runpy.run_path(sys.argv[0], run_name='__main__')
-'''
+VALIDATOR_RUNNER = ${JSON.stringify(OFFLINE_PY + VALIDATOR_RUNNER_PY)}
 
 def spawn_validator(path, log):
     env = {k:v for k,v in os.environ.items() if not SENSITIVE.search(k)}
@@ -1442,7 +1650,7 @@ def spawn_validator(path, log):
     runner = path.with_name('_lh_offline_runner.py')
     runner.write_text(VALIDATOR_RUNNER, encoding='utf-8')
     with _offline_allow_process():
-        return subprocess.Popen([sys.executable, '-I', '-X', 'utf8', str(runner), str(path)], cwd=path.parent, env=env,
+        return subprocess.Popen([sys.executable, '-I', '-X', 'utf8', str(runner), str(path), str(path.with_name('_lh_notes.json'))], cwd=path.parent, env=env,
             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=os.name != 'nt')
 
 ${VALIDATOR_CLEANUP_PY}
@@ -1500,9 +1708,15 @@ def dry_run(code, timeout, lease):
         try:
             proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            return f'Notebook validation timed out after {timeout:g} seconds'
-        if proc.returncode:
+            if not path.with_name('_lh_notes.json').exists():
+                return f'Notebook validation timed out after {timeout:g} seconds'
+            return None
+        if proc.returncode and not path.with_name('_lh_notes.json').exists():
             return log.finish() or f'Python exited {proc.returncode}'
+        try:
+            lease.notes.extend(json.loads(path.with_name('_lh_notes.json').read_text(encoding='utf-8')))
+        except (OSError, ValueError):
+            pass
 
 async def source_request(request):
     if not hmac.compare_digest(request.headers.get('x-lh-secret', '').encode(), SECRET.encode()):
@@ -1756,7 +1970,9 @@ async def validate(request,data):
             code += '\napp.run()\n'
         stage = 'runtime'
         timeout = min(12, max(0.1, float(data.get('timeoutSeconds', 12))))
-        error = await run_connected(request, code, timeout)
+        notes = []
+        error = await run_connected(request, code, timeout, notes)
+        warnings.extend(f'Interaction note {note}' for note in notes)
         if error:
             return reply(ok=False, stage=stage, error=error)
         return reply(ok=True)

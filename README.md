@@ -81,7 +81,7 @@ A blocked card offers **Run notebooks on this computer**. Expanding it does not 
 
 ### Install manually from a release ZIP
 
-1. Download `marimo-visualizer-0.2.1.zip` from the [GitHub Release page](https://github.com/yualk/learnharness-marimo/releases/tag/v0.2.1).
+1. Download `marimo-visualizer-0.2.2.zip` from the [GitHub Release page](https://github.com/yualk/learnharness-marimo/releases/tag/v0.2.2).
 2. In LearnHarness, open **Settings** > **Community plugins** and click the folder button next to **Installed plugins** (or open `plugins/` inside your LearnHarness data folder).
 3. Extract the archive into `marimo-visualizer/dist/` so that `plugins/marimo-visualizer/dist/manifest.json` exists. When updating later, replace only `dist/` and preserve sibling `data/`.
 4. Click **Refresh** in **Installed plugins**, enable **Marimo Visualizer**, and restart LearnHarness if you replaced already-loaded code.
@@ -148,7 +148,7 @@ Open **Settings** > **Plugins** > **Marimo Visualizer** to adjust plugin behavio
 | **Appearance** | `Auto` | Follow the LearnHarness theme or lock notebooks to `Light` or `Dark`. |
 | **Prefer Marimo over built-in HTML demos** | Enabled | Steer teaching and practice agents to call `marimo_visualize` instead of the built-in HTML `demo` tool. |
 | **Show Python source drawer** | Enabled | Add an expandable source viewer and copy action to inline visualizer cards. |
-| **Disconnected session retention** | `2 minutes` | Keep idle Python kernels in memory for `1`, `2`, `5`, or `10` minutes after you leave a chat. |
+| **Keep lessons live after leaving a chat** | `5 minutes` | Return within `1`, `2`, `5`, or `10` minutes and up to eight recent lessons come back instantly, with their controls where you left them. |
 
 Only one plugin instance can own a local data directory. After a crash, reopen LearnHarness. If it cannot prove the old instance and its notebook processes are gone, follow the recovery message: close LearnHarness, reboot the computer, and reopen the app. Opening once before reboot lets this version mark an older, unversioned claim. Do not delete hidden claim files or kill a process based only on a saved PID. A plugin or app restart alone is not an OS reboot.
 
@@ -177,7 +177,7 @@ npm run build
 npm run pack:release
 ```
 
-`npm test` runs backend, frontend, storage, source normalization and runtime policy regressions. `npm run pack:release` builds `dist/` and writes `release/marimo-visualizer-0.2.1.zip`.
+`npm test` runs backend, frontend, storage, source normalization and runtime policy regressions. `npm run pack:release` builds `dist/` and writes `release/marimo-visualizer-0.2.2.zip`.
 
 ## License
 

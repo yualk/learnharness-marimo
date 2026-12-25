@@ -60,7 +60,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   preferOverDemo: true,
   includeCode: true,
   themeMode: "auto",
-  sessionTtlSeconds: 120,
+  sessionTtlSeconds: 300,
 };
 
 export interface RuntimeStatus {

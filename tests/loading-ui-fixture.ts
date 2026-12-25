@@ -135,7 +135,7 @@ export async function mountedCard(lazy = false, visualizers: VisualizerRecord[] 
   } as Parameters<typeof renderer.mount>[1]);
   return { ...api, traces, copied: () => copied, host, changed, frames, timers, messages, nodes, runtime, doc: doc as unknown as Document,
     resize: () => resize?.(),
-    visible: (isIntersecting: boolean) => { if (!disconnected) intersect([{ isIntersecting }]); },
+    visible: (isIntersecting: boolean) => { if (!disconnected) { intersect([{ isIntersecting }]); timers.get(120)?.(); } },
     paint: () => animation?.(),
   };
 }

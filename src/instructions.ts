@@ -6,30 +6,29 @@ export function buildTeacherInstructions(settings: PluginSettings): string {
     : "Prefer marimo_visualize when reactive Python beats demo.";
   return `${routing}
 Ask a question; one control, linked live visuals (widths="equal", stack at 320px), plain takeaway with value and units, not color alone. Collapse secondary tables/proofs in mo.accordion; keep derivations and FormulaAnimation open. Fix axis ranges while scrubbing.
-Always call marimo_widget_help before unfamiliar widgets; topics: authoring, layout, predict, reference, offline.
+Always call marimo_widget_help before unfamiliar widgets; topics: choose, authoring, layout, predict, reference, offline.
 Offline: local data only. No remote URLs, APIs, CDNs, downloads or subprocesses.
-coefficients: TangleLatex ≤55 visible chars, committed_values ghost curve
+Pick the visual from the question, then the simplest control that changes it; unsure: topic choose.
+one value: mo.ui.slider; counts: mo.ui.number; intervals: mo.ui.range_slider
+equation coefficients: TangleLatex ≤55 visible chars, committed_values ghost curve
+angle/phase: CircularSlider/CircularRangeSlider
+2D position/trajectory: ChartPuck
+walls/mazes: GridDraw
+graphs/PageRank: EdgeDraw
+clusters/regression/classifiers: ScatterWidget
+2D field/kernel: HeatmapSelect
+linear map/Markov: mo.ui.matrix + 2D plots
+sketched curve: SplineDraw/BezierCurve
+image before/after, SVD: lh_compare
+sound: mo.audio
+subgroups/Simpson: mo.ui.altair_chart brush + lh_table
+many features: ParallelCoordinates
+priors/Monte Carlo: TangleDistribution, mo.state buttons
+ordering: SortableList
 derivations: FormulaAnimation
-phase: CircularSlider/CircularRangeSlider
-trajectories: ChartPuck
-mazes: GridDraw
-PageRank: EdgeDraw
-Clustering/regression: ScatterWidget
-sketch curves: SplineDraw/BezierCurve
-kernels: HeatmapSelect
-SVD: mo.image_compare
-beats: mo.audio
-Simpson: mo.ui.altair_chart brush + lh_table (mo.ui.table)
-Markov: mo.ui.matrix
-Bayesian/Monte Carlo: mo.state buttons + TangleDistribution
-eigenvectors: ThreeWidget
-feature brushing: ParallelCoordinates
-ranking: SortableList
-thresholds: mo.stat/mo.callout sparingly; caption each
-2–4 live readings with units: unboxed lh_metrics
-Intervals: mo.ui.range_slider
-counts: mo.ui.number
-scalar: mo.ui.slider
+real 3D structure only (robot links, surfaces, point clouds): ThreeWidget/Plotly 3D; else 2D
+2–4 live readings with units: unboxed lh_metrics; thresholds: mo.stat/mo.callout sparingly, caption each
+Every slider position must visibly change a chart; check both ends and the middle.
 Slow fits: avoid @mo.cache; mo.lazy tabs, mo.ui.form
 Preinstalled: numpy, wigglystuff (wrap in mo.ui.anywidget), more in authoring. Helpers: lh_plotly(fig, selectable=True), lh_altair, lh_line.
 Unfenced @app.cell functions: import marimo as mo first; dependencies as args, return tuples. Controls upstream, values downstream. Display before return; never display inside if/else. No raw HTML SVG. Bound grids; n_jobs=1. Fix and retry.
@@ -39,6 +38,18 @@ Read before update: expectedRevision + unique literal edit:{before,after} or cod
 const comparisonTable = `Show 4–8 summary rows beside or below the brush: lh_table(rows, text_justify_columns={"n": "right", "Slope": "right"}, format_mapping={"Slope": lambda s: f"↗ +{s:.2f}" if s > 0 else f"↘ −{abs(s):.2f}" if s < 0 else "→ 0.00"}). Use signed cues (↗ +0.68, ↘ −0.50), not color alone. Collapse only raw observations: mo.accordion({"Inspect rows":lh_table(rows)}).`;
 
 const WIDGET_RECIPES = {
+  choose: `Pick in this order.
+1. Name the question in one sentence and the one quantity the learner changes. If nothing changes, answer in text or use a static figure, not a visualizer.
+2. Match the relationship to the chart:
+- y against x, or change over time: line. Two outcomes that compete (cost vs quality, bias vs variance): plot one against the other with the current setting marked.
+- Function of two variables: Heatmap or Contour; use a 3D surface only when its shape is the lesson.
+- Geometry, forces, linear maps, planar mechanisms: 2D plot with equal axis scales. Spatial mechanisms and true 3D clouds: 3D with a numeric readout.
+- Distribution: histogram or density. Few categories: sorted bars. Share of a whole: stacked bar, not pie.
+- Class regions: discrete Heatmap plus points. Networks: node-link graph up to about 30 nodes, then a matrix heatmap.
+- Algorithm progress: PlaySlider or step buttons over the real state (grid, queue, array).
+3. Match the control to the quantity: position → drag on the plot; angle → dial; coefficient → TangleLatex; matrix → mo.ui.matrix; data → ScatterWidget; plain number → slider.
+4. Test the control on paper at its low, middle and high ends. If the result barely moves, change the range, use log-spaced steps=[...], or plot the quantity that does move (for example a trade-off curve with a moving marker).
+Avoid: 3D for flat data; dual y-axes; two controls for one value; a widget because it looks impressive; tables or stat rows in place of the chart; training accuracy alone for overfitting.`,
   chartpuck: `ChartPuck.from_callback(draw_fn=lambda ax,puck: ax.axvline(puck.x[0]), x_bounds=(-3,3), y_bounds=(-2,2), figsize=(5.5,4), x=0., y=0., throttle=80). Callback gets cleared axes at init/drag. w.x[0], w.y[0]: lists; seed equal lengths for multiple pucks. Offer labeled x/y inputs.`,
   griddraw: `GridDraw(rows=8, cols=8, width=300, height=300, theme="dark" if lh_dark() else "light"). w.dots: [row,col] sites 0…8 inclusive (use 7×7 for 8×8 sites). w.lines: orthogonal {"from":[r,c],"to":[r,c]} walls. Both may be empty.`,
   edgedraw: `EdgeDraw(names=["A","B","C"], directed=True, links=[("A","B")], width=300, height=260). Display in an upstream cell (never re-display inside a downstream cell reading w.links). Read e["source"],e["target"] from w.links. lh_graph_from(w) keeps isolates; for PageRank use max_iter=1000 or linear solve so cycles never fail convergence.`,
@@ -68,7 +79,7 @@ Widget topics: points/trajectories ChartPuck, grids/DP GridDraw, graphs/DAGs Edg
   inputs: `w=mo.ui.range_slider(start=0,stop=10,step=0.5,value=[2,7],show_value=True); lo,hi=w.value. mo.ui.number(start=1,stop=100,step=1,value=10): guard None before int. mo.ui.slider(0.,1.,step=0.01,show_value=True). mo.ui.data_editor(df,editable_columns=["score"]): read .value.`,
   altair: `chart=mo.ui.altair_chart(lh_altair(alt.Chart(df).mark_point().encode(x="x:Q",y="y:Q",shape="group:N",color="group:N").properties(width="container")),chart_selection="interval",legend_selection=False). Style final chart only. Downstream, compare chart.value with chart.dataframe by group; guard empty selections and undefined slopes. Range inputs can mirror a brush. ${comparisonTable}`,
   table: `lh_table(rows, label="Measurements") returns a quiet mo.ui.table: no dtype badges, summaries, search, download or selection by default. Pass selection="single" only if the lesson uses the selected row. ${comparisonTable} Keep units and meaningful IDs/dates. For a filtered pandas frame only, reset_index(drop=True) if its index is merely row positions. Never truncate data silently.`,
-  plotly: `lh_plotly(fig, height=360) returns mo.ui.plotly; don't rewrap. selectable=True: chart.value is point dicts or []. Prefer go.Contour/Heatmap to WebGL Streamtube. Fix both axis ranges while scrubbing (fig.update_xaxes(range=[xmin,xmax],automargin=True); fig.update_yaxes(range=[ymin,ymax])); flag clipping. For equal units in phase portraits or 2D geometry use fig.update_xaxes(constrain="domain") and fig.update_yaxes(scaleanchor="x", scaleratio=1, constrain="domain"). Pair linked views side by side with mo.hstack([left, right], widths="equal", wrap=True).`,
+  plotly: `lh_plotly(fig, height=360) returns mo.ui.plotly; don't rewrap. selectable=True: chart.value is point dicts or []. Prefer go.Contour/Heatmap to WebGL Streamtube. 3D scenes turn, zoom and reset on their own: set scene_camera to a clear first view and keep axis ranges fixed. Fix both axis ranges while scrubbing (fig.update_xaxes(range=[xmin,xmax],automargin=True); fig.update_yaxes(range=[ymin,ymax])); flag clipping. For equal units in phase portraits or 2D geometry use fig.update_xaxes(constrain="domain") and fig.update_yaxes(scaleanchor="x", scaleratio=1, constrain="domain"). Pair linked views side by side with mo.hstack([left, right], widths="equal", wrap=True).`,
   matplotlib: `fig,ax=lh_mpl(figsize=(5.5,3.6)); ax.plot(x,y); display fig. Fix ax.set(xlim=(xmin,xmax),ylim=(ymin,ymax)) to compare. Figure + FigureCanvasAgg, 135dpi, constrained. No global pyplot/close("all").`,
   mermaid: `mo.mermaid("flowchart LR\\n A[Input] --> B[Output]") auto-themes; no fences; simple IDs; quote punctuation.`,
   layout: `Full-bleed, zero-dead-space, minimal-scroll composition (enforced automatically by the layout validator; stack cleanly at 320px): keep derivations expanded below the fold (collapse only raw tables in mo.accordion({"Details": details})). Put governing equations in $$...$$ blocks using neutral ink by default—never color whole formulas; only softly tint 1–2 short symbols with \textcolor{color}{sym} (never unscoped \color) using lh_palette()["math_blue"/"math_amber"] when each tinted symbol maps 1-to-1 to a matching colored trace/region on the adjacent chart (never use orphan colors or colors that collide with unrelated series). ZERO-REMOUNT SIDE-BY-SIDE RULE: never stack an interactive widget cell (mo.ui.matrix, GridDraw, EdgeDraw, ScatterWidget, HeatmapSelect, ChartPuck, BezierCurve, SplineDraw) vertically above a chart, and never re-display it inside the reactive cell that reads its value—wrap the upstream widget cell in lh_pane(widget_col, "left", width="...") (use width="280px"+ for matrix rails) and the downstream reactive chart cell in lh_pane(chart_col, "right"). WIDE-STAGE FILL RULE: never cap lh_plotly(...) to fixed pixel widths or flex="0 ..."; never pair a fixed-size canvas widget with only ONE square (scaleanchor) plot—pair a fluid non-square analytical chart alongside it OR place two equal-aspect panels side by side so 100% of maximized desktop width is used cleanly. Choose layout by learning action: equationbench, manipulation, transform, comparator, microscope, scope. Reuse controls cleanly, prefer inline or on-chart readings, reserve lh_metrics(...) for 3–4 independent values. Pair responsive charts side by side with mo.hstack([left, right], widths="equal", wrap=True); use scaleanchor="x", scaleratio=1, constrain="domain" for equal units. Display persistent widgets in a parameter-independent cell and call set_image downstream without re-displaying them. Lock fixed numeric axis ranges while scrubbing.`,
@@ -100,6 +111,7 @@ def _(mo, speed):
 
 type Recipe = keyof typeof WIDGET_RECIPES;
 const aliases: Record<string, Recipe> = {
+  choosing: "choose", pick: "choose", which: "choose", visual: "choose", chart: "choose", tools: "choose",
   causal: "reference", comparison: "reference", controldeck: "layout", hint: "predict", nativeequation: "offline",
   prediction: "predict", predictobserveexplain: "predict", poe: "predict", baseline: "reference", ghost: "reference", assessment: "predict",
   puck: "chartpuck", grid: "griddraw", graph: "edgedraw", scatter: "scatterwidget",
@@ -126,7 +138,7 @@ const aliases: Record<string, Recipe> = {
 export function getWidgetHelp(widgets?: string[]): string {
   const keys = widgets?.map(name => name.trim().toLowerCase().replace(/^@?(wigglystuff\.|mo\.(ui\.)?)/, "").replace(/[-_ ]/g, ""));
   const overview = !keys?.length || keys.includes("all");
-  const requested = new Set(overview ? ["chartpuck", "tanglelatex", "stat", "altair"] :
+  const requested = new Set(overview ? ["choose", "tanglelatex", "altair"] :
     keys.map(key => Object.hasOwn(aliases, key) ? aliases[key]! : key));
   const output: string[] = [];
   if (overview || [...requested].some(key => !Object.hasOwn(WIDGET_RECIPES, key))) {

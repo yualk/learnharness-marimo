@@ -1,5 +1,6 @@
 import { buildNotebookUrl, type ThemeMode } from "./contract.ts";
 import { message, type PluginStore } from "./ui-state.ts";
+import { beforeRemoval, finishOpening, isParked, parkFrame, recallHeight, rememberHeight, requestOpening, takeParked } from "./ui-keepalive.ts";
 
 export function element<K extends keyof HTMLElementTagNameMap>(parent: HTMLElement, tag: K, name: string, text?: string) {
   const node = parent.ownerDocument.createElement(tag);
@@ -158,7 +159,7 @@ function observeStage(stage: HTMLElement, child: HTMLIFrameElement, origin: stri
 // Tall enough for a stacked lesson at chat width without a second scrollbar.
 const MAX_HEIGHT = 2200;
 
-function addResizeGrip(root: HTMLElement, initial: number, signal: AbortSignal) {
+function addResizeGrip(root: HTMLElement, initial: number, signal: AbortSignal, onAuto: (height: number) => void) {
   const footer = element(root, "div", "size");
   const grip = element(footer, "div", "grip");
   const label = element(footer, "label", "height", "Height (px)");
@@ -236,6 +237,7 @@ function addResizeGrip(root: HTMLElement, initial: number, signal: AbortSignal) 
       const next = px + footer.offsetHeight;
       if (next === lastAuto) return;
       lastAuto = next;
+      onAuto(next);
       if (!manual) resize(next);
     },
   };
@@ -280,13 +282,17 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
   let syncTheme: (() => void) | undefined;
   let expanded = false;
   let postLayout: (() => void) | undefined;
+  let keep: (() => void) | undefined;
   function syncLayout(next: boolean) {
     if (expanded === next) return;
     expanded = next;
     postLayout?.();
   }
-  const sizer = addResizeGrip(root, 540, signal);
+  const rootWidth = () => root.getBoundingClientRect?.().width ?? 0;
+  const sizer = addResizeGrip(root, recallHeight(win, options.routeSlug, rootWidth()) ?? 540, signal,
+    height => rememberHeight(win, options.routeSlug, rootWidth(), height));
   let frame: HTMLIFrameElement | undefined;
+  let queued = false, admitted = false;
   let loadedRoute: string | undefined;
   let navigation: AbortController | undefined;
   let starting = false;
@@ -312,6 +318,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
       fail("The local Python runtime did not report ready within 60 seconds.", "Python is taking longer than expected. Setup may still be running. Retry to check the runtime.");
     }, 60_000);
   }
+  let settling: number | undefined;
   let visible = typeof win.IntersectionObserver !== "function";
   let io: IntersectionObserver | undefined;
   const loadHere = button(status, "Load notebook", signal, () => {
@@ -332,9 +339,12 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     }
     io = new win.IntersectionObserver(entries => {
       if (!io || !entries.length) return;
-      visible = entries[entries.length - 1]!.isIntersecting;
-      render();
-    }, { root: scrollRoot && scrollRoot !== doc.documentElement ? scrollRoot : null, rootMargin: "420px 0px" });
+      win.clearTimeout(settling);
+      const near = entries[entries.length - 1]!.isIntersecting;
+      if (!near) { visible = false; render(); return; }
+      // Don't start notebooks that a fast scroll only passes over.
+      settling = win.setTimeout(() => { visible = true; render(); }, 120);
+    }, { root: scrollRoot && scrollRoot !== doc.documentElement ? scrollRoot : null, rootMargin: "700px 0px" });
     io.observe(root);
   }
 
@@ -353,6 +363,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     if (!signal.aborted) onState("loading");
     syncTheme = undefined;
     postLayout = undefined;
+    keep = undefined;
     navigation?.abort();
     frame?.remove();
     frame = undefined;
@@ -413,7 +424,9 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
         `Live Python is off. You can ${store.state.settings.includeCode ? "view or download" : "download"} the source without running it. Review the option below or open Marimo Visualizer settings.`;
       return;
     }
-    if (!visible) {
+    const theme = palette.dark ? "dark" : "light";
+    const routeKey = `${runtime.baseUrl}|${options.routeSlug}|${theme}`;
+    if (!visible && !isParked(routeKey)) {
       endStartupWait();
       status.hidden = false;
       onState("idle");
@@ -432,12 +445,25 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
       return;
     }
     endStartupWait();
-    const theme = palette.dark ? "dark" : "light";
-    const routeKey = `${runtime.baseUrl}|${options.routeSlug}|${theme}`;
     if (frame && loadedRoute === routeKey) {
       if (paletteChanged) { applyTheme(frame); syncTheme?.(); }
       return;
     }
+    if (queued) return;
+    const kept = takeParked(routeKey, stage);
+    if (!kept && !admitted) {
+      clearFrame();
+      progress.textContent = "Opening notebook…";
+      if (!requestOpening(signal, () => {
+        queued = false;
+        // The card may have left the screen, changed or closed while it waited.
+        admitted = true;
+        render();
+        if (admitted) { admitted = false; finishOpening(); }
+      })) { queued = true; return; }
+    }
+    admitted = false;
+    visible = true;
     io?.disconnect();
     io = undefined;
     clearFrame();
@@ -446,15 +472,15 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     const origin = new URL(url).origin;
     navigation = new AbortController();
     const nav = navigation.signal;
-    const child = frame = doc.createElement("iframe");
+    const child = frame = kept?.frame ?? doc.createElement("iframe");
     loadedRoute = routeKey;
     child.title = options.title;
     child.inert = true;
     child.referrerPolicy = "no-referrer";
     child.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-downloads");
     applyTheme(child);
-    let ready = false;
-    let revealed = false;
+    let ready = !!kept;
+    let revealed = !!kept;
     const id = ++traceId;
     const clock = win.performance;
     const navigationStart = clock?.now();
@@ -468,10 +494,14 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
         clock.measure(name, { start: navigationStart, end: clock.now(), detail: { id } });
       } catch { /* Unsupported User Timing API must not affect a card. */ }
     }
-    let painted = false;
+    let painted = !!kept;
     let fallbackElapsed = false;
     let renderFailed = false;
-    let settled = false;
+    let settled = !!kept;
+    let slot = !kept;
+    let nextHeight: number | undefined;
+    let holdTimer: number | undefined;
+    const freeSlot = () => { if (slot) { slot = false; finishOpening(); } };
     let fallback: number | undefined;
     let renderWatchdog: number | undefined;
     let sent: string | undefined;
@@ -483,6 +513,12 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
       child.contentWindow?.postMessage({ type: "lh-marimo-layout", expanded, availableHeight }, origin);
     }
     postLayout = sendLayout;
+    const watchStage = () => observeStage(stage, child, origin, nav, () => { if (expanded) sendLayout(true); });
+    function applyHeight() {
+      win.clearTimeout(holdTimer);
+      holdTimer = undefined;
+      if (nextHeight !== undefined && !expanded) sizer.autoResize(nextHeight);
+    }
     syncTheme = () => {
       if (!ready || !child.contentWindow) return;
       const key = JSON.stringify(palette);
@@ -504,18 +540,21 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
       if (renderFailed || connection !== "waiting") return;
       // A deadline is not a navigation boundary: the same notebook can still finish.
       connection = "timed-out";
+      freeSlot();
       fail(text, "You can keep waiting or retry to reload the notebook.", "Notebook is taking longer than expected");
     }
     // A bridge handshake, iframe load, or visible introduction is not completion.
-    const completion = win.setTimeout(() => {
+    const completion = kept ? undefined : win.setTimeout(() => {
       timeoutFailure("No completed notebook output was reported in 45 seconds.");
     }, 45_000);
-    const timeout = win.setTimeout(() => {
+    const timeout = kept ? undefined : win.setTimeout(() => {
       timeoutFailure("No bridge handshake within 10 seconds.");
     }, 10_000);
     nav.addEventListener("abort", () => {
       win.clearTimeout(timeout);
       win.clearTimeout(completion);
+      win.clearTimeout(holdTimer);
+      freeSlot();
       win.clearTimeout(fallback);
       win.clearTimeout(renderWatchdog);
     }, { once: true });
@@ -531,10 +570,10 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
           if (ready) return;
           note("bridge-ready");
           win.clearTimeout(timeout);
-          observeStage(stage, child, origin, nav, () => {
-            if (expanded) sendLayout(true);
-          });
+          watchStage();
           ready = true;
+          // One height change per card: hold early sizes until the output settles, but not forever.
+          holdTimer = win.setTimeout(applyHeight, 2500);
           progress.textContent = "Waiting for notebook output…";
           if (!painted && !renderFailed && renderWatchdog === undefined) {
             renderWatchdog = win.setTimeout(() => {
@@ -561,6 +600,8 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
         case "lh-marimo-settled":
           if (!settled && (ready || data.type === "lh-marimo-rendered")) {
             settled = painted = true;
+            freeSlot();
+            applyHeight();
             win.clearTimeout(timeout);
             win.clearTimeout(completion);
             note("settled");
@@ -583,16 +624,36 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
           break;
         case "lh-marimo-height":
         case "lh-marimo-resize":
-          if (!expanded && Number.isFinite(data.height) && data.height > 0) sizer.autoResize(data.height);
+          if (expanded || !Number.isFinite(data.height) || data.height <= 0) break;
+          nextHeight = data.height;
+          if (settled || holdTimer === undefined) applyHeight();
           break;
         case "lh-marimo-error":
           if (!renderFailed) {
             renderFailed = true;
+            freeSlot();
             fail(typeof data.message === "string" && data.message ? data.message : "Notebook reported an error.");
           }
           break;
       }
     }, { signal: nav });
+    keep = () => {
+      if (!settled || renderFailed || connection !== "complete") return;
+      if (parkFrame(routeKey, child, origin, nextHeight ?? 0, store.state.settings.sessionTtlSeconds)) frame = undefined;
+    };
+    if (kept) {
+      nextHeight = kept.height || undefined;
+      connection = "complete";
+      status.hidden = true;
+      stage.dataset.preview = "false";
+      child.inert = false;
+      onState("ready");
+      watchStage();
+      syncTheme();
+      sendLayout();
+      applyHeight();
+      return;
+    }
     child.src = url;
     stage.append(child);
   }
@@ -615,8 +676,9 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     else render();
   }
   signal.addEventListener("abort", () => {
-    clearSettingsWait(); endStartupWait(); io?.disconnect(); clearFrame(); root.remove();
+    clearSettingsWait(); endStartupWait(); win.clearTimeout(settling); io?.disconnect(); clearFrame(); root.remove();
   }, { once: true });
+  beforeRemoval(root, signal, () => keep?.());
   store.subscribe(signal, render);
   return { reload, syncLayout };
 }

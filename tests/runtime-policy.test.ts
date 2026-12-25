@@ -388,7 +388,7 @@ test("restart-required reflects active process arguments, not a historical setti
   const runtime = new MarimoRuntime(dir);
   try {
     // No process here: this test exercises exact comparisons independently of a socket.
-    runtime["launchedWith"] = {includeCode:true,sessionTtlSeconds:120};
+    runtime["launchedWith"] = {includeCode:true,sessionTtlSeconds:DEFAULT_SETTINGS.sessionTtlSeconds};
     runtime["publish"]({phase:"ready"});
     await runtime.updateSettings({...DEFAULT_SETTINGS,themeMode:"dark"});
     assert.equal(runtime.status.restartRequired,false);

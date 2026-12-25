@@ -158,6 +158,30 @@ def _(field, go, mo):
 '''
 
 
+BALANCE = '''@app.cell
+def _():
+    import marimo as mo
+    import plotly.graph_objects as go
+    return go, mo
+
+@app.cell
+def _(go, mo):
+    def _square(name):
+        fig = go.Figure(go.Scatter(x=[0, 1], y=[0, 1]))
+        fig.update_layout(title=name)
+        fig.update_xaxes(range=[0, 1], constrain="domain")
+        fig.update_yaxes(range=[0, 1], scaleanchor="x", scaleratio=1, constrain="domain")
+        return lh_plotly(fig)
+    mo.hstack([_square("Before"), _square("After")], widths="equal", wrap=True)
+    return
+
+@app.cell
+def _(go):
+    lh_plotly(go.Figure(go.Scatter3d(x=[0, 1, 2], y=[0, 1, 0], z=[0, 1, 2])))
+    return
+'''
+
+
 def visible(frame, selector):
     node = frame.locator(selector).first
     node.wait_for(state="visible")
@@ -290,6 +314,40 @@ def narrow_marks(frame):
         return title && legend && title.height > 25 && title.top >= chart.top && title.right <= chart.right && title.bottom <= legend.top + 2; }''')
 
 
+def balance_marks(frame):
+    # Square charts sit side by side with equal space on both sides of the pair.
+    frame.wait_for_function('''() => { const boxes = [...document.querySelectorAll('marimo-plotly')].slice(0, 2)
+            .map(host => host.shadowRoot?.querySelector('.main-svg')?.getBoundingClientRect());
+        if (boxes.length < 2 || !boxes.every(Boolean)) return false;
+        const [a, b] = boxes;
+        return Math.abs(a.top - b.top) < 2 && b.left > a.right && b.left - a.right < 60 && Math.abs(a.left - (innerWidth - b.right)) < 24; }''')
+    eye = '''() => { const {x, y, z} = document.querySelectorAll('marimo-plotly')[2].shadowRoot.querySelector('.js-plotly-plot')._fullLayout.scene._scene.getCamera().eye;
+        return [x, y, z].map(value => value.toFixed(2)).join(); }'''
+    canvas = visible(frame, '.gl-container canvas')
+    # The card applies its final height once the output has settled.
+    frame.page.wait_for_function('() => document.querySelector("iframe").clientHeight > 700')
+    frame.page.wait_for_timeout(500)
+    canvas.scroll_into_view_if_needed()
+    start, box, mouse = frame.evaluate(eye), canvas.bounding_box(), frame.page.mouse
+    x, y = box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
+    mouse.move(x, y)
+    mouse.wheel(0, -100)
+    frame.page.wait_for_timeout(300)
+    if frame.evaluate(eye) != start:
+        raise AssertionError('scrolling the page over a 3D view zoomed it')
+    mouse.move(x, y)
+    mouse.down()
+    mouse.move(x + 60, y + 20, steps=6)
+    mouse.up()
+    frame.page.wait_for_timeout(300)
+    if frame.evaluate(eye) == start:
+        raise AssertionError('dragging did not turn the 3D view')
+    frame.get_by_role('button', name='Reset view', exact=True).click()
+    frame.page.wait_for_timeout(300)
+    if frame.evaluate(eye) != start:
+        raise AssertionError('Reset view did not restore the first camera')
+
+
 # Record production CSP rejections too: a blocked CDN attempt must not count as a clean offline render.
 MONITOR = '''
 window.offlineViolations = [];
@@ -364,7 +422,7 @@ def main():
     os.environ.update(UV_OFFLINE='1', UV_PYTHON_DOWNLOADS='never', PIP_NO_INDEX='1')
     groups = [('math', MATH, math_marks), ('drawing', DRAW, drawing_marks), ('controls', CONTROLS, control_marks),
               ('charts', CHARTS, chart_marks), ('media', MEDIA, media_marks), ('native', NATIVE, native_marks),
-              ('narrow', NARROW, narrow_marks)]
+              ('narrow', NARROW, narrow_marks), ('balance', BALANCE, balance_marks)]
     failed = False
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw, shell_server() as port:
         with backend(HERE.parents[1], data, Path(tmp) / 'backend.stderr') as (boot, request), \

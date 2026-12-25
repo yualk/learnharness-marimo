@@ -128,6 +128,7 @@ class _RunLease:
         self.lock=threading.Lock()
         self.cancelled=False
         self.proc=None
+        self.notes=[]
     def bind(self,proc):
         with self.lock:
             if self.cancelled: raise RuntimeError('Validation cancelled')
@@ -137,8 +138,9 @@ class _RunLease:
             self.cancelled=True
             if self.proc is not None: kill_validator(self.proc)
 
-async def run_connected(request, code, timeout):
+async def run_connected(request, code, timeout, notes=None):
     lease=_RunLease()
+    if notes is not None: lease.notes=notes
     job=asyncio.create_task(asyncio.to_thread(dry_run,code,timeout,lease))
     try:
         while not job.done():

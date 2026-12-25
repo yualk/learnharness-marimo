@@ -140,8 +140,15 @@
   border: 0; opacity: 0; transition: opacity 35ms ease-out;
 }
 .lh-marimo-stage .lh-marimo-loaded { opacity: 1; }
-.lh-marimo-stage[data-preview="true"] { display: flex; flex-direction: column; }
-.lh-marimo-stage[data-preview="true"] .lh-marimo-status { position: static; padding: .5rem .875rem; flex: none; }
+/* While results arrive, show a thin line above the notebook. A status row would push it down, then up. */
+.lh-marimo-stage[data-preview="true"] .lh-marimo-status {
+  inset: 0 0 auto; height: 2px; padding: 0; gap: 0; overflow: hidden; background: transparent; z-index: 1; pointer-events: none;
+}
+.lh-marimo-stage[data-preview="true"] .lh-marimo-status > * { clip-path: inset(50%); }
+.lh-marimo-stage[data-preview="true"] .lh-marimo-status::before {
+  content: ""; flex: none; height: 2px; opacity: .6; animation: lh-marimo-slide 1.6s ease-in-out infinite;
+  background: linear-gradient(90deg, transparent, var(--muted-foreground), transparent);
+}
 .lh-marimo-status {
   display: flex;
   flex-direction: column;
@@ -240,5 +247,5 @@
 @media (prefers-reduced-motion: reduce) {
   .lh-marimo-stage iframe, .lh-marimo-icon, .lh-marimo-grip::after,
   .lh-marimo-size > :is(.lh-marimo-height, .lh-marimo-button) { transition: none; }
-  .lh-marimo-dot[data-state="loading"], .lh-marimo-shimmer::after { animation: none; }
+  .lh-marimo-dot[data-state="loading"], .lh-marimo-shimmer::after, .lh-marimo-status::before { animation: none !important; }
 }
