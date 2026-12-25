@@ -15,27 +15,26 @@ const helpers = {
         if latex:
             parts.append(mo.md("$$" + lh_tint(latex) + "$$"))
         return mo.vstack(parts, gap=0.3)`,
-  lh_formula: `    def lh_formula(latex, **drag):
-        """A formula whose \\\\tangle{name} numbers drag. Each name=(value, low, high, step[, color]) takes that or the next chart color."""
+  lh_formula: `    def lh_formula(latex, _plain=(), **drag):
+        """A formula whose \\\\tangle{name} numbers drag. Each name=(value, low, high, step[, color]). Numbers in _plain match nothing in the charts, so they stay neutral."""
         import marimo as mo
         from decimal import Decimal
         from wigglystuff import TangleLatex
         p = _lh_colors(lh_dark())
-        hues = [p[k] for k in ("blue", "pink", "teal", "gold", "purple")]
         specs = {}
-        for i, (name, (value, low, high, step, *hue)) in enumerate(drag.items()):
+        for name, (value, low, high, step, *hue) in drag.items():
             digits = max(0, -Decimal(str(step)).normalize().as_tuple().exponent)
-            specs[name] = dict(value=value, min_value=low, max_value=high, step=step, digits=digits, pixels_per_step=3, color=p.get(hue[0], hue[0]) if hue else hues[i % 5])
+            specs[name] = dict(value=value, min_value=low, max_value=high, step=step, digits=digits, pixels_per_step=3, color=p.get(hue[0], hue[0]) if hue and name not in _plain else p["fg"])
         return mo.ui.anywidget(TangleLatex(latex=lh_tint(latex), parameters=specs, theme="dark" if lh_dark() else "light"))`,
   lh_tint: `    def lh_tint(latex):
         p = _lh_colors(lh_dark())
         latex = latex.strip().strip("$").replace(chr(8) + "lue{", chr(92) + "blue{").replace(chr(9) + "eal{", chr(92) + "teal{")
-        for name in ("blue", "pink", "teal", "gold", "purple"):
+        for name in ("blue", "pink", "teal", "gold", "purple", "orange", "lime"):
             latex = latex.replace(chr(92) + name + "{", chr(92) + "textcolor{" + p[name] + "}{")
         return latex`,
-  lh_line: `    def lh_line(label, reference=False, *, engine="plotly"):
+  lh_line: `    def lh_line(label, reference=False, *, color=None, engine="plotly"):
         p = _lh_colors(lh_dark())
-        color = p["reference" if reference else "active"]
+        color = p.get(color, color) if color else p["reference" if reference else "active"]
         if engine == "mpl":
             return dict(label=label, color=color, linestyle="--" if reference else "-")
         if engine == "altair":
@@ -54,6 +53,9 @@ const helpers = {
             p = _lh_colors(dark)
             layout.template = "plotly_dark" if dark else "plotly_white"
             fill(layout, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", colorway=p["series"])
+            if layout.legend.orientation == "h" and (layout.legend.y or 0) < 0:
+                # A legend placed under the plot falls outside the bottom margin, so move it to the top.
+                layout.legend.update(x=0, xanchor="left", y=1.02, yanchor="bottom")
             if not any(getattr(layout.legend,k) is not None for k in ("orientation","x","y","xanchor","yanchor")):
                 fill(layout.legend, orientation="h", x=0, xanchor="left", y=1.02, yanchor="bottom")
             if layout.title.text:
@@ -253,15 +255,15 @@ const helpers = {
 
 // Generated color function must be public: marimo live kernels isolate underscore-prefixed cell globals.
 const colors = `    def _lh_colors(dark):
-        row = ("#141414 #222428 #F1F5F9 #B4BAC4 #94A3B8 #60A5FA #F472B6 #2DD4BF #C084FC #FBBF24" if dark else
-               "#FCFCFA #F1F2F3 #18181B #52525B #626A73 #1D4ED8 #BE185D #0F766E #7E22CE #9A3412")
-        stage, deck, fg, axis, outline, blue, amber, green, purple, coral = row.split()
+        row = ("#141414 #222428 #F1F5F9 #B4BAC4 #94A3B8 #60A5FA #F472B6 #2DD4BF #C084FC #FBBF24 #FB923C #A3E635" if dark else
+               "#FCFCFA #F1F2F3 #18181B #52525B #626A73 #1D4ED8 #BE185D #0F766E #7E22CE #854D0E #C2410C #3F6212")
+        stage, deck, fg, axis, outline, blue, amber, green, purple, coral, orange, lime = row.split()
         mb, ma, mg = ("#93C5FD", "#F9A8D4", "#5EEAD4") if dark else (blue, amber, green)
         grid = "rgba(255,255,255,0.08)" if dark else "rgba(15,23,42,0.08)"
         heat = [[0,"#151822"],[0.32,"#1e3a5f"],[0.68,"#2dd4bf"],[1,"#fbbf24"]] if dark else "Cividis"
         return dict(stage=stage, deck=deck, fg=fg, axis=axis, outline=outline, grid=grid, heatmap=heat,
-                    active=blue, reference=amber, series=[blue,amber,green,coral], scalar="cividis",
-                    blue=blue, pink=amber, teal=green, gold=coral, purple=purple, amber=amber, green=green, coral=coral,
+                    active=blue, reference=amber, series=[blue,amber,green,coral,purple,orange,lime], scalar="cividis",
+                    blue=blue, pink=amber, teal=green, gold=coral, purple=purple, orange=orange, lime=lime, amber=amber, green=green, coral=coral,
                     text_blue=blue, text_amber=amber, text_green=green,
                     math_blue=mb, math_amber=ma, math_green=mg)`;
 

@@ -38,6 +38,11 @@ def _(alt, go, mo, mpl, pd, pio):
     assert _fig.data[0].line.color == "purple" and _fig.layout.xaxis.tickfont.size == 19
     assert _fig.layout.annotations[0].text == "Peak: 2 units" and _fig.layout.annotations[0].x == _log10(2)
     assert _fig.layout.legend.orientation == "h" and _fig.layout.legend.y < 0
+    assert lh_line("Position", color="pink")["line"]["color"] == _p["pink"]
+    assert lh_line("Position", color="#123456")["line"]["color"] == "#123456"
+    _below = go.Figure(layout=dict(legend=dict(orientation="h", y=-0.22)))
+    lh_plotly(_below)
+    assert _below.layout.legend.y > 1 and _below.layout.legend.yanchor == "bottom"
     _anchored = go.Figure(layout=dict(legend=dict(orientation="v", x=1.1)))
     lh_plotly(_anchored)
     assert _anchored.layout.legend.orientation == "v" and _anchored.layout.legend.x == 1.1

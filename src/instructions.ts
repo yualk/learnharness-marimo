@@ -2,35 +2,35 @@ import type { PluginSettings } from "./contract.ts";
 
 export function buildTeacherInstructions(settings: PluginSettings): string {
   const routing = settings.preferOverDemo
-    ? "ALWAYS call `marimo_visualize` instead of the built-in `demo`, except for 60fps games. Every cue for a demo is a cue for it: a parameter to sweep, a process to step, a distribution to sample, a system to simulate, a wrong or unsure answer about how something changes, or \"show me\". There is no brief and no waiting: you write the lesson and it is on screen when the call returns. Open it on the numbers from the question just discussed. Keep `visual` for one static labeled figure."
+    ? "ALWAYS call `marimo_visualize` instead of the built-in `demo`, except for 60fps games. Every cue for a demo is a cue for it: a parameter to sweep, a process to step, a distribution to sample, a system to simulate, or \"show me\". After EVERY wrong or unsure answer about how something changes, show it before you explain. Open it on the question's numbers. Never point back to a figure above: to reuse a lesson, call marimo_update_visualizer with new starting numbers and it appears here. Keep `visual` for one static labeled figure."
     : "Prefer marimo_visualize when reactive Python beats demo.";
   return `${routing}
-Write code as plain Python cells split by "# %%". Imports, wiring, theme and layout are added for you. Fix a failed draft with a small edit, not a rewrite.
+Write code as plain Python cells split by "# %%". Imports, wiring, theme and layout are added for you.
 A lesson is an instrument to play with, not a page to read. Build it in this order, to fit one screen:
-1. lh_title("One question?", r"\\blue{y} = \\pink{a}x + \\teal{b}"): color each term like its trace in the charts.
+1. lh_title("One question?", r"\\blue{y} = \\pink{a}x + \\teal{b}"): color only terms with a matching trace.
 2. One hands-on control. Best: drag the thing itself or the numbers in its formula, eq = lh_formula(r"y = \\tangle{a}x", a=(2, 0, 5, 0.1, "pink")), then eq.values["a"]. A formula the learner drags replaces the one in lh_title.
 3. Two linked views of a real model, side by side: the thing itself (scene, field, map, 3D) and the curve that explains it, with the current state marked. If two inputs set the outcome, show the whole surface in 3D with the current point on it, beside its slice. Fixed axis ranges.
 4. lh_metrics((label, value, unit, note), ...): 3-4 live readings.
-5. One sentence with live numbers saying what just happened. Put all other explanation in your chat reply.
+5. One sentence with live numbers saying what just happened. Explain the rest in chat.
 Never rely on color alone. Local data only.
 Before your first lesson, call marimo_widget_help(["example"]) and ask for each CamelCase widget or lh_board you use.
 coefficient: lh_formula; angle: CircularSlider; matrix: mo.ui.matrix; else mo.ui.slider
 map, geometry: lh_board; point on a chart: ChartPuck; maze: GridDraw; graph: EdgeDraw
 clusters, classifier: ScatterWidget; field, kernel: HeatmapSelect; curve: SplineDraw, BezierCurve
 surface, landscape, cloud, spatial motion: Plotly 3D or ThreeWidget
-algorithm over time: record every state, then one step slider drives both views. Small tree or table traced by hand: lh_steps beside a chart
+algorithm over time: record every state, then one step slider drives both views. Small tree or table by hand: lh_steps beside a chart
 images: lh_compare; sound: mo.audio; derivation: FormulaAnimation; prior: TangleDistribution
 subgroups: mo.ui.altair_chart; many features: ParallelCoordinates; order: SortableList
-Helpers: lh_plotly(fig), lh_line(name), lh_table(rows), lh_altair(chart), lh_palette()["blue"|"pink"|"teal"|"gold"|"fg"|"outline"|"heatmap"].`;
+Helpers: lh_plotly(fig), lh_line(name), lh_table(rows), lh_altair(chart), lh_palette()["blue"|"pink"|"teal"|"gold"|"purple"|"orange"|"lime"|"fg"|"outline"|"heatmap"].`;
 }
 
 const comparisonTable = `Show 4–8 summary rows beside or below the brush: lh_table(rows, text_justify_columns={"n": "right", "Slope": "right"}, format_mapping={"Slope": lambda s: f"↗ +{s:.2f}" if s > 0 else f"↘ −{abs(s):.2f}" if s < 0 else "→ 0.00"}). Use signed cues (↗ +0.68, ↘ −0.50), not color alone. Collapse only raw observations: mo.accordion({"Inspect rows":lh_table(rows)}).`;
 
 const WIDGET_RECIPES = {
-  formula: `lh_title("Question?", r"\\blue{y} = \\pink{a}x") shows the question and a formula tinted \\blue, \\pink, \\teal, \\gold or \\purple, the same colors as lh_palette() and lh_line. eq = lh_formula(r"\\blue{y} = \\tangle{a}x", a=(2, 0, 5, 0.1, "pink")): each name=(value, low, high, step, color); numbers drag, or click to type. Read eq.values["a"] in a later cell. While eq.dragging, eq.committed_values holds the values from before the drag, for a dashed ghost curve. Use one of the two for a formula, never both, and 55 visible characters at most.`,
+  formula: `lh_title("Question?", r"\\blue{y} = \\pink{a}x") shows the question and a formula tinted \\blue, \\pink, \\teal, \\gold, \\purple, \\orange or \\lime, the same colors as lh_palette() and lh_line. eq = lh_formula(r"\\blue{y} = \\tangle{a}x", a=(2, 0, 5, 0.1, "pink")): each name=(value, low, high, step, color); give a color only when a mark with that color shows what the number does, and leave it out otherwise. Numbers drag, or click to type. Read eq.values["a"] in a later cell. While eq.dragging, eq.committed_values holds the values from before the drag, for a dashed ghost curve. Use one of the two for a formula, never both, and 55 visible characters at most.`,
   example: `The standard to match, in full:
 lh_title("Where do two waves cancel?")
-eq = lh_formula(r"I(\\theta) = 4\\cos^2\\!\\left(\\frac{\\pi \\cdot \\tangle{d}\\,\\sin\\theta}{\\tangle{lam}}\\right)", d=(3, 1, 6, 0.1), lam=(1, 0.5, 2, 0.05))
+eq = lh_formula(r"I(\\theta) = 4\\cos^2\\!\\left(\\frac{\\pi \\cdot \\tangle{d}\\,\\sin\\theta}{\\tangle{lam}}\\right)", d=(3, 1, 6, 0.1, "blue"), lam=(1, 0.5, 2, 0.05))
 eq
 # %%
 p = lh_palette()
@@ -51,7 +51,7 @@ mo.vstack([
     lh_metrics(("First dark angle", f"{dark:.1f}", "deg", "waves half a cycle apart"), ("Spacing d", f"{d:.1f}", "cm", "between sources"), ("Wavelength", f"{lam:.2f}", "cm", "crest to crest")),
     mo.md(f"At **{dark:.1f}°** one wave travels {lam / 2:.2f} cm farther, so crest meets trough. Spread the sources and the dark angle shrinks."),
 ])
-Why it works: the numbers in the formula are the control, both charts show the same state, and the colors match. A lesson with one flat chart, a stepper alone, or paragraphs of text is not finished. Choose a rich enough case: a landscape with several valleys, a real map, a cloud of points, not three boxes.`,
+Why it works: the numbers in the formula are the control, both charts show the same state, and d is blue because the sources it moves are blue. A lesson with one flat chart, a stepper alone, or paragraphs of text is not finished. Choose a rich enough case: a landscape with several valleys, a real map, a cloud of points, not three boxes.`,
   choose: `Pick in this order.
 1. Name the question in one sentence and the one quantity the learner changes. If nothing changes, answer in text or use a static figure, not a visualizer.
 2. Match the relationship to the chart:

@@ -183,6 +183,31 @@ def _lh_show_controls(cells):
             view = hidden[0] if len(hidden) == 1 else "mo.hstack([" + ", ".join(hidden) + '], wrap=True, justify="start", gap=1.5)'
             cells[i] = _LHCell(cell.src.rstrip() + "\n" + view)
 
+def _lh_plain_numbers(cells):
+    """A colored number promises a matching mark in a chart. Without one, it is shown in plain ink."""
+    ast, rest, calls = _lh_ast, "", []
+    for i, cell in enumerate(cells):
+        edits = []
+        for n in ast.walk(cell.tree):
+            if isinstance(n, ast.Call) and getattr(n.func, "id", "") in ("lh_formula", "lh_title"):
+                edits.append((*cell.span(n), ""))
+                if n.func.id == "lh_formula" and n.keywords:
+                    calls.append((i, n))
+        rest += _lh_splice(cell.src, edits) + "\n"
+    if "series" in rest:
+        return
+    used = {m.lower() for m in _lh_re.findall(r"""["'](#?\w+)["']""", rest)}
+    if "lh_line(" in rest:
+        used.add("blue")
+        if _lh_re.search(r"lh_line\([^)]*(True|reference)", rest):
+            used.add("pink")
+    for i, n in calls:
+        plain = [k.arg for k in n.keywords if isinstance(k.value, ast.Tuple) and len(k.value.elts) == 5
+                 and isinstance(k.value.elts[4], ast.Constant) and str(k.value.elts[4].value).lower() not in used]
+        if plain and "_plain" not in [k.arg for k in n.keywords]:
+            at = cells[i].span(n.keywords[-1].value)[1]
+            cells[i] = _LHCell(_lh_splice(cells[i].src, [(at, at, ", _plain=" + repr(plain))]))
+
 def _lh_pair_panes(cells):
     """Put a drawing canvas beside the chart that reads it, without rebuilding the canvas."""
     ast = _lh_ast
@@ -239,6 +264,7 @@ def _lh_assemble(code, notices):
         cells = [_lh_wrap_widgets(c) for c in cells]
     _lh_localize(cells)
     _lh_show_controls(cells)
+    _lh_plain_numbers(cells)
     _lh_pair_panes(cells)
     known = {n for c in cells for n in c.defs}
     bound = {(a.asname or a.name).split(".")[0] for line in imports for a in ast.parse(line).body[0].names}

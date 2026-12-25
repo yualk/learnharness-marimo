@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { DEFAULT_SETTINGS, RPC_OPS, TOPICS, type VisualizerRecord } from "../src/contract.ts";
 import { initialState, hydrate, reduceNotification } from "../src/ui-state.ts";
 import { buildHostThemePalette, resolveDark } from "../src/ui-frame.ts";
-import { extractToolDetails, extractToolDiagnostic, toolRenderer } from "../src/ui-card.ts";
+import { extractToolDetails, extractToolDiagnostic, isFailedDraft, toolRenderer } from "../src/ui-card.ts";
 
 import { bridge, first, mountedCard } from "./loading-ui-fixture.ts";
 const second = { ...first, revision: 2, routeSlug: "slope-123-v2", title: "Tangent" };
@@ -79,6 +79,13 @@ test("diagnostics prefer staged errors from details or output and bound untruste
   const output = { stage: "runtime", error: "x".repeat(500) };
   assert.equal(extractToolDiagnostic({ state, output }), `runtime: ${"x".repeat(299)}…`);
   assert.equal(extractToolDetails({ state, output, result: { ...result, details: { ...first, visualizerId: first.id } } }), null);
+});
+
+test("only a draft that failed validation is shown quietly", () => {
+  const output = { stage: "runtime", error: "NameError" };
+  assert.equal(isFailedDraft({ state: "output-available", output }), true);
+  assert.equal(isFailedDraft({ state: "output-error", errorText: "Local Python is off", output }), false);
+  assert.equal(isFailedDraft({ state: "output-available", output: first }), false);
 });
 
 test("failed calls fall back to errorText or native text; successful calls have no diagnostic", () => {

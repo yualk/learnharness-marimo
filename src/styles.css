@@ -168,6 +168,8 @@
 }
 .lh-marimo-notice, .lh-marimo-status, .lh-marimo-muted { font-size: .8125rem; overflow-wrap: anywhere; }
 .lh-marimo-notice { padding: .875rem; }
+.lh-marimo-draft { padding: .5rem .875rem .625rem; }
+.lh-marimo-draft summary { cursor: pointer; color: var(--muted-foreground); }
 .lh-marimo-shimmer {
   width: min(10rem, 100%); height: 3px; margin-top: .625rem;
   overflow: hidden; border-radius: 1rem; background: var(--muted);

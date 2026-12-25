@@ -20,6 +20,13 @@ export function extractToolDiagnostic(tool: ToolOutput): string | null {
   return `${stage || "Visualizer error"}: ${summary}`;
 }
 
+/** A draft the tutor is about to fix, not something the learner has to act on. */
+export function isFailedDraft(tool: ToolOutput): boolean {
+  const details = tool.result?.details ?? tool.output;
+  return tool.state === "output-available" && !tool.result?.isError && !!details && typeof details === "object" &&
+    "stage" in details && typeof details.stage === "string" && !!details.stage && "error" in details && !!details.error;
+}
+
 export function extractToolDetails(tool: ToolOutput, diagnostic = extractToolDiagnostic(tool)) {
   if (tool.state !== "output-available" || diagnostic) return null;
   const details = tool.result?.details ?? tool.output;
@@ -296,6 +303,14 @@ export function toolRenderer(toolName: string, store: PluginStore, ui?: Highligh
     if (!details) {
       const input = tool.input;
       if (input && typeof input === "object" && "title" in input && typeof input.title === "string") title.textContent = input.title;
+      if (diagnostic && isFailedDraft(tool)) {
+        dot.dataset.state = "idle";
+        const more = element(root, "details", "draft");
+        element(more, "summary", "muted", "A first draft that did not pass its checks. The tutor can fix it.");
+        element(more, "pre", "diagnostic", diagnostic);
+        tool.signal.addEventListener("abort", () => root.remove(), { once: true });
+        return;
+      }
       const busy = !diagnostic && (tool.state === "input-streaming" || tool.state === "input-available");
       dot.dataset.state = diagnostic ? "error" : busy ? "loading" : "idle";
       const status = element(root, "div", "notice", diagnostic ?? (busy ?

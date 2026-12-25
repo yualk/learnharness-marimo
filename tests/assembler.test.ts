@@ -27,6 +27,14 @@ test("a title gets its own cell, and a draggable formula is a control with chart
   assert.match(normalizeNotebookSource('lh_title("Why?")').code, /def lh_tint/);
 });
 
+test("a formula number is colored only when a chart uses that color", () => {
+  const formula = 'eq = lh_formula(r"\\tangle{m}\\tangle{c}\\tangle{k}", m=(1, 0, 5, 1, "gold"), c=(2, 0, 5, 1, "pink"), k=(3, 0, 5, 1, "blue"))\n# %%\n';
+  const plain = (rest: string) => normalizeNotebookSource(formula + rest).code.match(/, _plain=(\[.*?\])\)/)?.[1];
+  assert.equal(plain('fig = go.Figure(go.Scatter(line=dict(color=lh_palette()["pink"]), **lh_line("x")))'), "['m']");
+  assert.equal(plain('fig = go.Figure(go.Scatter(y=[eq.values["m"]]))'), "['m', 'c', 'k']");
+  assert.equal(plain('hues = lh_palette()["series"]'), undefined);
+});
+
 test("a control's value is read in a later cell, and the control is shown", () => {
   const [, control, reader] = cells('gain = mo.ui.slider(1, 5)\ny = gain.value * 2\nmo.md(f"{y}")');
   assert.equal(control, "def _(mo):\n    gain = mo.ui.slider(1, 5)\n    gain\n    return gain,");

@@ -122,7 +122,7 @@ A blocked card offers **Run notebooks on this computer**. Expanding it does not 
 
 ### Install manually from a release ZIP
 
-1. Download `marimo-visualizer-0.6.0.zip` from the [GitHub Release page](https://github.com/yualk/learnharness-marimo/releases/tag/v0.6.0).
+1. Download `marimo-visualizer-0.6.1.zip` from the [GitHub Release page](https://github.com/yualk/learnharness-marimo/releases/tag/v0.6.1).
 2. In LearnHarness, open **Settings** > **Community plugins** and click the folder button next to **Installed plugins** (or open `plugins/` inside your LearnHarness data folder).
 3. Extract the archive into `marimo-visualizer/dist/` so that `plugins/marimo-visualizer/dist/manifest.json` exists. When updating later, replace only `dist/` and preserve sibling `data/`.
 4. Click **Refresh** in **Installed plugins**, enable **Marimo Visualizer**, and restart LearnHarness if you replaced already-loaded code.
@@ -169,8 +169,8 @@ When the plugin saves a notebook, it expands referenced helpers into normal `@ap
 | `lh_mpl(figsize=(5.5, 3.6))` | Creates an isolated Matplotlib `Figure` and `Axes` without touching global `pyplot` state. |
 | `lh_altair(chart)` | Returns a themed final Altair composition with local defaults and preserves authored settings; wrap once with `mo.ui.altair_chart` if interaction is needed. |
 | `lh_line(label, reference=False, engine="plotly")` | Returns named solid/dashed line arguments for Plotly, Matplotlib (`engine="mpl"`) or Altair (`engine="altair"`). |
-| `lh_title(question, latex="")` | Shows the lesson's question and a formula. `\blue{…}`, `\pink{…}`, `\teal{…}`, `\gold{…}` and `\purple{…}` match the chart colors. |
-| `lh_formula(latex, name=(value, low, high, step, color))` | A formula whose `\tangle{name}` numbers can be dragged or typed. Read `formula.values["name"]`. |
+| `lh_title(question, latex="")` | Shows the lesson's question and a formula. `\blue{…}`, `\pink{…}`, `\teal{…}`, `\gold{…}`, `\purple{…}`, `\orange{…}` and `\lime{…}` match the chart colors. |
+| `lh_formula(latex, name=(value, low, high, step, color))` | A formula whose `\tangle{name}` numbers can be dragged or typed. A number is colored only when a chart uses that color. Read `formula.values["name"]`. |
 | `lh_metrics(*items)` | Displays a responsive strip of labels, values, optional units and notes. |
 | `lh_table(data, **options)` | Shows a compact table without pagination for small datasets. |
 | `lh_pane(el, side="left", width=None)` | Places content in a left or right pane with an optional width limit. |
@@ -222,7 +222,7 @@ npm run build
 npm run pack:release
 ```
 
-`npm test` runs backend, frontend, storage, source normalization and runtime policy regressions. `npm run pack:release` builds `dist/` and writes `release/marimo-visualizer-0.6.0.zip`.
+`npm test` runs backend, frontend, storage, source normalization and runtime policy regressions. `npm run pack:release` builds `dist/` and writes `release/marimo-visualizer-0.6.1.zip`.
 
 ## License
 

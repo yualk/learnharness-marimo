@@ -104,13 +104,13 @@ test("teacher prompt stays compact and routes concepts to specific widgets", () 
     /maze: GridDraw/, /graph: EdgeDraw/, /clusters, classifier: ScatterWidget/, /field, kernel: HeatmapSelect/, /curve: SplineDraw, BezierCurve/,
     /spatial motion: Plotly 3D or ThreeWidget/, /one step slider drives both views/, /lh_steps beside a chart/, /images: lh_compare/, /sound: mo\.audio/,
     /derivation: FormulaAnimation/, /prior: TangleDistribution/, /subgroups: mo\.ui\.altair_chart/, /many features: ParallelCoordinates/, /order: SortableList/,
-    /an instrument to play with, not a page to read/, /color each term like its trace/, /Two linked views of a real model/, /marimo_widget_help\(\["example"\]\)/,
+    /an instrument to play with, not a page to read/, /color only terms with a matching trace/, /Two linked views of a real model/, /marimo_widget_help\(\["example"\]\)/,
   ];
   for (const preferOverDemo of [true, false]) {
     const prompt = buildTeacherInstructions({ ...DEFAULT_SETTINGS, preferOverDemo });
     assert.ok(prompt.length <= 2500, `${prompt.length} characters`);
     assert.match(prompt, /plain Python cells split by "# %%"/);
-    assert.match(prompt, /Fix a failed draft with a small edit, not a rewrite/);
+    assert.doesNotMatch(prompt, /failed draft/, "the failure reply already says how to fix one");
     // Rules the plugin applies or checks itself must not cost standing tokens.
     assert.doesNotMatch(prompt, /@app\.cell|return tuples|n_jobs|mo\.cache|anywidget|import marimo|if\/else/);
     assert.ok(prompt.includes("marimo_visualize"));
