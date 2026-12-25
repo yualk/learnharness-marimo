@@ -4,9 +4,9 @@ import { DEFAULT_SETTINGS } from "../src/contract.ts";
 import { buildTeacherInstructions, failureHelp, getWidgetHelp } from "../src/instructions.ts";
 
 for (const preferOverDemo of [true, false]) {
-  test(`standing prompt stays within 2100 characters with preferOverDemo=${preferOverDemo}`, () => {
+  test(`standing prompt stays within 2500 characters with preferOverDemo=${preferOverDemo}`, () => {
     const prompt = buildTeacherInstructions({ ...DEFAULT_SETTINGS, preferOverDemo });
-    assert.ok(prompt.length <= 2100, `prompt grew to ${prompt.length} characters`);
+    assert.ok(prompt.length <= 2500, `prompt grew to ${prompt.length} characters`);
     assert.equal(prompt.includes("ALWAYS call `marimo_visualize`"), preferOverDemo);
   });
 }

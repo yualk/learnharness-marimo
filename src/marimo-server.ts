@@ -364,7 +364,7 @@ html.lh-embed, .lh-embed body, .lh-embed #root, .lh-embed #App {
   overflow: visible !important;
 }
 .lh-embed .katex-display .katex, marimo-tex .katex-display .katex {
-  font-size: 1.44rem !important;
+  font-size: 1.85rem !important;
 }
 .lh-embed [data-lh-pane="left"] marimo-ui-element:has(> marimo-slider),
 .lh-embed [data-lh-pane="left"] marimo-slider {
@@ -557,7 +557,7 @@ marimo-plotly { position: relative; }
   margin: 0.45rem 0 0.65rem !important; padding: 0.2rem 0 !important;
   background: transparent !important; border: 0 !important; overflow: visible !important;
 }
-:host(marimo-tex) .katex-display .katex { font-size: calc(1.44rem * var(--lh-tex-scale, 1)) !important; }
+:host(marimo-tex) .katex-display .katex { font-size: calc(1.85rem * var(--lh-tex-scale, 1)) !important; }
 :host(marimo-tex) .katex-display[data-lh-scroll] { overflow-x: auto !important; overflow-y: hidden !important; }
 /* Keep hover and box selection in the plot, not invisible axis drags on toolbar-free charts. */
 .js-plotly-plot:not(:has(.modebar)) .draglayer .drag:not(.nsewdrag) { pointer-events: none !important; }
@@ -686,7 +686,8 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
 .latex-tangle__formula [data-tangle-param] { border-bottom: 2px dotted color-mix(in srgb, currentColor 65%, transparent); }
 .latex-tangle__footer { min-height: 0 !important; padding: 0 !important; justify-content: center !important; }
 .latex-tangle__reset { background: none !important; color: var(--lh-muted-fg) !important; font-weight: 500 !important; }
-.latex-tangle__formula { font-size: clamp(.95rem, 1.7vw, 1.38rem) !important; }
+.latex-tangle__formula { font-size: 1.85rem !important; }
+.latex-tangle__formula .katex { font-size: calc(1em * var(--lh-tex-scale, 1)) !important; }
 .formula-animation__formula { font-size: clamp(1.05rem, 2.2vw, 1.8rem) !important; }
 .formula-animation__controls { flex-wrap: wrap; }
 .circular-slider-wrapper { --cs-track: var(--lh-border) !important; --cs-text: var(--lh-fg) !important; --cs-handle: var(--lh-bg) !important; }
@@ -1274,7 +1275,33 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      };
      watch();
      new MutationObserver(watch).observe(shadow, {childList:true, subtree:true});
+     // The math font often arrives after the first measurement and is wider than its fallback.
      document.fonts?.ready.then(() => watched && fit(watched));
+     document.fonts?.addEventListener('loadingdone', () => watched?.isConnected && fit(watched));
+   }
+   if (widget.localName === 'marimo-anywidget') {
+     // Draggable formulas shrink to their column like the page's other math. Dragging changes the text, so leave a margin.
+     let watched;
+     const fit = () => {
+       const formula = watched?.querySelector('.latex-tangle__formula'), math = formula?.querySelector('.katex-html');
+       if (!math || !watched.clientWidth) return;
+       watched.style.removeProperty('--lh-tex-scale');
+       const pad = getComputedStyle(watched), room = watched.clientWidth - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight);
+       const bases = [...math.querySelectorAll('.base')].map(base => base.getBoundingClientRect());
+       const width = bases.length ? Math.max(...bases.map(r => r.right)) - Math.min(...bases.map(r => r.left)) : math.scrollWidth;
+       if (width > room * 0.94) watched.style.setProperty('--lh-tex-scale', String(Math.max(0.5, room * 0.94 / width)));
+     };
+     const sizes = new ResizeObserver(fit);
+     const watch = () => {
+       const stage = shadow.querySelector('.latex-tangle__stage');
+       if (!stage?.querySelector('.katex-html') || stage === watched) return;
+       if (watched) sizes.unobserve(watched);
+       watched = stage; sizes.observe(stage);
+       document.fonts?.ready.then(fit);
+     };
+     watch();
+     new MutationObserver(watch).observe(shadow, {childList:true, subtree:true});
+     document.fonts?.addEventListener('loadingdone', () => watched?.isConnected && fit());
    }
    if (widget.localName === 'marimo-anywidget' || widget.localName === 'marimo-image-comparison') {
      visualSiblings ??= new ResizeObserver(entries => {

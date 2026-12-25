@@ -108,7 +108,7 @@ test("teacher prompt stays compact and routes concepts to specific widgets", () 
   ];
   for (const preferOverDemo of [true, false]) {
     const prompt = buildTeacherInstructions({ ...DEFAULT_SETTINGS, preferOverDemo });
-    assert.ok(prompt.length <= 2100, `${prompt.length} characters`);
+    assert.ok(prompt.length <= 2500, `${prompt.length} characters`);
     assert.match(prompt, /plain Python cells split by "# %%"/);
     assert.match(prompt, /Fix a failed draft with a small edit, not a rewrite/);
     // Rules the plugin applies or checks itself must not cost standing tokens.

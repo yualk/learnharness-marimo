@@ -50,11 +50,15 @@ The result stays short during model generation and runs directly in standalone `
 
 A cheap prompt that yields a dull lesson saves nothing. The 0.4.0 prompt listed tools but never described a good lesson, so models wrote long text, grey charts and lone steppers. The prompt now asks for one shape: a question with a color-linked formula, one hands-on control, two linked views of a real model, live readings and one sentence. `marimo_widget_help(["example"])` returns a complete lesson to match, and a test runs that example against every rule.
 
-Code supplies the finish: `lh_title` and `lh_formula` share the chart palette, `lh_plotly` gives surfaces, heatmaps and 3D scenes themed colors and a clear first view.
+Code supplies the finish: `lh_title` and `lh_formula` share the chart palette, `lh_plotly` gives surfaces, heatmaps and 3D scenes themed colors, mesh lines and a clear first view. Formulas render large and shrink to fit their column.
+
+## Taking over from the built-in demo
+
+LearnHarness tells the tutor to call `demo` whenever a concept is dynamic, and plugins can't remove or replace a built-in tool. The routing line therefore repeats the same cues and claims them for marimo, and the description of `marimo_visualize` does too. It also states what differs: no brief, no background job, and the lesson is on screen when the call returns. The reminder to point at a control comes back in the tool's reply, so it costs nothing until a lesson exists.
 
 ## Rules live in code, not in the prompt
 
-A rule in the model's instructions costs tokens in every chat and can still be ignored. The standing prompt therefore only says what to teach and which tool fits; a test caps its length at 2,100 characters. Everything mechanical belongs to one of two places.
+A rule in the model's instructions costs tokens in every chat and can still be ignored. The standing prompt therefore only says what to teach and which tool fits; a test caps its length at 2,500 characters. Everything mechanical belongs to one of two places.
 
 **The assembler does it.** It adds imports, cell functions, arguments, returns and `mo.ui.anywidget` wrappers. It starts a new cell where a control is first read, makes names reused across cells private, shows controls that nothing displays, and places a drawing canvas beside the chart that depends on it.
 

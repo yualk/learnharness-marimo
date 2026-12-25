@@ -76,14 +76,27 @@ const helpers = {
             for t in fig.data:
                 if t.type in ("heatmap", "surface", "contour") and t.colorscale is None and t.coloraxis is None:
                     t.colorscale = p["heatmap"]
+                if t.type == "surface" and t.z is not None:
+                    # Mesh lines and soft light make the shape readable without turning it.
+                    fill(t.lighting, ambient=0.62, diffuse=0.75, specular=0.18, roughness=0.6, fresnel=0.1)
+                    for name, size in zip("xy", np.shape(t.z)[::-1]):
+                        side, values = getattr(t.contours, name), getattr(t, name)
+                        low, high = (0, size - 1) if values is None else (float(np.nanmin(values)), float(np.nanmax(values)))
+                        if side.show is None and high > low:
+                            side.update(show=True, start=low, end=high, size=(high - low) / 14, color="#16323F" if lh_dark() else "#475569", width=1, highlight=False)
             for scene in fig.select_scenes() if solid else ():
                 if scene.camera.eye.x is None:
-                    scene.camera = dict(eye=dict(x=1.25, y=-1.4, z=0.8), center=dict(x=0, y=0, z=-0.15))
+                    scene.camera.eye = dict(x=1.3, y=-1.45, z=0.8)
+                if scene.camera.center.z is None:
+                    scene.camera.center = dict(x=0, y=0, z=-0.27 if any(t.type == "surface" for t in fig.data) else -0.14)
                 if scene.aspectmode is None and scene.aspectratio.x is None:
-                    scene.aspectmode = "cube"
+                    scene.aspectmode = "manual"
+                    scene.aspectratio = dict(x=1.1, y=1.1, z=0.85) if any(t.type == "surface" for t in fig.data) else dict(x=0.88, y=0.88, z=0.88)
                 for axis in (scene.xaxis, scene.yaxis, scene.zaxis):
                     # WebGL ignores the alpha in p["grid"], so these lines need a solid color.
                     fill(axis, backgroundcolor=p["deck"], gridcolor="#3B3F47" if lh_dark() else "#D4D4D8", zerolinecolor=p["outline"], showbackground=True, nticks=5)
+                    fill(axis.tickfont, size=11)
+                    fill(axis.title.font, size=13)
             axes = (*fig.select_xaxes(), *fig.select_yaxes())
             fixed_both = any(getattr(ax, "range", None) is not None for ax in fig.select_xaxes()) and any(getattr(ax, "range", None) is not None for ax in fig.select_yaxes())
             if fixed_both:

@@ -153,11 +153,11 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
         ? `\nQuality checks (consider fixing via ${TOOL_NAMES.update}):\n- ${validation.warnings.join("\n- ")}`
         : "";
       const checks = `\nVerified: it runs, layout rules pass${validation.sliders ? `, ${validation.sliders} slider${validation.sliders === 1 ? "" : "s"} moved end to end` : ""}.`;
-      return result(`${update ? "Updated" : "Created"} “${record.title}” (ID ${record.id}, revision ${record.revision}).${checks}${warnText}`, details);
+      return result(`${update ? "Updated" : "Created"} “${record.title}” (ID ${record.id}, revision ${record.revision}).${checks}${update ? "" : "\nIt is on screen now. Name one control to move, ask what will change, then let the learner try it."}${warnText}`, details);
     };
     return [
       { name: TOOL_NAMES.visualize, label: "Interactive marimo visualizer",
-        description: "Create a validated interactive Python notebook in this chat. Requires trusted local execution.",
+        description: `Show an interactive lesson in this chat${settings.preferOverDemo ? ", in place of `demo`" : ""}. Use it when the concept is DYNAMIC: something to sweep, step, sample or simulate. Not async: it is tested and on screen when the call returns.`,
         parameters: objSchema({ title, summary, code, packages }, ["title", "summary", "code"]), execute: write(false) },
       { name: TOOL_NAMES.update, label: "Update marimo visualizer", description: "Change a saved lesson with one unique literal {before,after} edit, or code. Give expectedRevision, except when visualizerId is \"draft\" (the last failed attempt).",
         parameters: objSchema({ visualizerId, expectedRevision: revision, edit: objSchema({ before: { type: "string", minLength: 1 }, after: { type: "string" } }, ["before", "after"]), code, title, summary, packages }, ["visualizerId"]), execute: write(true) },

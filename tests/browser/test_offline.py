@@ -30,7 +30,8 @@ def _(FormulaAnimation, TangleLatex, mo):
     solution = mo.ui.anywidget(FormulaAnimation(title="Solve for x", steps=[
         {"tex": "2x+4=10", "note": "Start"}, {"tex": "2x=6", "note": "Subtract four"},
         {"tex": "x=3", "note": "Divide by two"}], spotlight=False, height=240))
-    mo.vstack([coefficient, solution])
+    _long = mo.md(r"$$\text{cost per cell travelled}=1+\lambda / \text{clearance} + \text{turning penalty}$$")
+    mo.vstack([coefficient, solution, mo.hstack([_long, mo.md("Beside it")], widths="equal")])
     return coefficient, solution
 
 @app.cell
@@ -249,6 +250,9 @@ def math_marks(frame):
     frame.locator('.js-plotly-plot .gtitle-math-group svg path').first.wait_for(state='attached')
     if plot.evaluate('el => el.data[0].y[2]') != 6:
         raise AssertionError('wrong initial quadratic value')
+    frame.wait_for_function('''() => [...document.querySelectorAll('marimo-tex')].some(tex => {
+        const box = tex.shadowRoot?.querySelector('.katex-display'), math = box?.querySelector('.katex-html');
+        return math?.textContent.includes('turning') && math.scrollWidth <= box.clientWidth + 1; })''')  # long math shrinks to its column
     param.press('Enter')
     editor = frame.locator('.latex-tangle__editor')
     editor.fill('2.5')

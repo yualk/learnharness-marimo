@@ -2,14 +2,14 @@ import type { PluginSettings } from "./contract.ts";
 
 export function buildTeacherInstructions(settings: PluginSettings): string {
   const routing = settings.preferOverDemo
-    ? "ALWAYS call `marimo_visualize` instead of the built-in `demo`, except for shaders/60fps games."
+    ? "ALWAYS call `marimo_visualize` instead of the built-in `demo`, except for 60fps games. Every cue for a demo is a cue for it: a parameter to sweep, a process to step, a distribution to sample, a system to simulate, a wrong or unsure answer about how something changes, or \"show me\". There is no brief and no waiting: you write the lesson and it is on screen when the call returns. Open it on the numbers from the question just discussed. Keep `visual` for one static labeled figure."
     : "Prefer marimo_visualize when reactive Python beats demo.";
   return `${routing}
 Write code as plain Python cells split by "# %%". Imports, wiring, theme and layout are added for you. Fix a failed draft with a small edit, not a rewrite.
 A lesson is an instrument to play with, not a page to read. Build it in this order, to fit one screen:
 1. lh_title("One question?", r"\\blue{y} = \\pink{a}x + \\teal{b}"): color each term like its trace in the charts.
 2. One hands-on control. Best: drag the thing itself or the numbers in its formula, eq = lh_formula(r"y = \\tangle{a}x", a=(2, 0, 5, 0.1, "pink")), then eq.values["a"]. A formula the learner drags replaces the one in lh_title.
-3. Two linked views of a real model, side by side: the thing itself (scene, field, map, 3D) and the curve that explains it, with the current state marked. Fixed axis ranges.
+3. Two linked views of a real model, side by side: the thing itself (scene, field, map, 3D) and the curve that explains it, with the current state marked. If two inputs set the outcome, show the whole surface in 3D with the current point on it, beside its slice. Fixed axis ranges.
 4. lh_metrics((label, value, unit, note), ...): 3-4 live readings.
 5. One sentence with live numbers saying what just happened. Put all other explanation in your chat reply.
 Never rely on color alone. Local data only.

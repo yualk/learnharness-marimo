@@ -1,14 +1,93 @@
 # Marimo Visualizer for LearnHarness
 
-Ask your LearnHarness tutor for an experiment, then change the inputs right in the chat. [marimo](https://marimo.io) runs the Python on your computer and recalculates the parts that depend on each change. **Moving a slider doesn’t require another model call.**
+Ask your LearnHarness tutor to show you something, and get a live experiment in the chat: a formula with numbers you can drag, a 3D view you can turn, and a chart that follows along. [marimo](https://marimo.io) runs the Python on your computer. **Moving a control doesn't need another model call.**
 
-![Double-slit lab with wavelength and slit controls, a phase dial, an intensity graph and green interference fringes](docs/screenshots/double-slit.png)
+![Gradient descent lesson: a zigzag path on a 3D loss surface beside a chart of the loss at every step, under a formula with a draggable learning rate](docs/screenshots/gradient-descent.png)
 
-> Try asking: “Show me double-slit interference. Let me change wavelength, slit spacing and phase. Plot the intensity next to what I’d see on the screen.”
+> Try asking: "Why does gradient descent zigzag? Let me change the learning rate."
 
-Every lesson has a play button on its sliders, a **Reset all controls** button, and full screen, where Left and Right move between the lessons in the chat. Maps built with `lh_board` let you drag the points and obstacles themselves. Algorithms built with `lh_steps` play one step at a time, with the queue, tree or matrix shown at each step.
+Every lesson has a play button on its sliders, a **Reset all controls** button, and full screen, where Left and Right move between the lessons in the chat. Maps let you drag the points and obstacles themselves. Algorithms play one step at a time.
 
-[Install](#install) · [Offline use](#does-it-work-offline) · [Gallery](#gallery) · [Agent tools](#agent-tools) · [Settings](#settings)
+[HTML or marimo?](#html-demo-or-marimo-lesson) · [Gallery](#gallery) · [Install](#install) · [Offline use](#does-it-work-offline) · [Agent tools](#agent-tools) · [Settings](#settings)
+
+## HTML demo or marimo lesson?
+
+LearnHarness can already build HTML demos. With this plugin, the tutor uses marimo for the same moments: a parameter to sweep, a process to step, a distribution to sample, or an answer that shows you're unsure how something changes.
+
+These HTML demos came from real study sessions. The marimo lessons cover the same topic with the same numbers.
+
+**When does a bigger step make the loss worse?** Both show a learning rate of 0.90. The 3D view adds every other learning rate, so you can see the chasm at 0.5 and the ridge at 1.
+
+![Left: an HTML demo with sliders, preset buttons, a parabola and a step table. Right: a marimo lesson with a draggable formula, a 3D surface of loss against learning rate and step, and the walk on the curve](docs/screenshots/compare-rate.png)
+
+**When does simulated annealing accept a worse move?** Both show the same move, temperature and random draw.
+
+![Left: an HTML demo with one acceptance curve and three sliders. Right: a marimo lesson with a 3D surface over cost change and temperature beside the matching slice](docs/screenshots/compare-anneal.png)
+
+| | Built-in HTML demo | Marimo lesson |
+| --- | --- | --- |
+| Who writes it | A background builder that sees only a written brief | The tutor, who knows what you just got wrong |
+| Learning rate | 551 token brief + 3,777 tokens of HTML | 1,000 tokens of Python |
+| Annealing | 330 token brief + 2,677 tokens of HTML | 853 tokens of Python |
+| L1 and L2 | 505 token brief + 2,773 tokens of HTML | 989 tokens of Python |
+| Gradient depth | 599 token brief + 4,472 tokens of HTML | 848 tokens of Python |
+| From request to screen | Median 4 min 38 s, while the lesson carries on | On screen when the tool call ends. Checking takes about 1.5 s after the code is written |
+| Formula | Usually plain text | Typeset, colored like the chart, with numbers you can drag |
+| Better for | Games, custom animation, sharing one HTML file | Real models, 3D, data, and lessons you can revise |
+
+Token counts use the `o200k_base` tokenizer. The HTML times come from the job records of 34 demos. The four marimo lessons were written by hand for this comparison. In a separate test, 12 lessons written by a model had a median of 2,024 tokens. HTML demos may use a cheaper builder model, so fewer tokens doesn't always mean a lower price.
+
+## Gallery
+
+These are live lessons captured in Chromium with the plugin's own renderer. You can download any lesson as a `.py` file and open it with `marimo edit` once its dependencies are installed.
+
+### Where do two waves cancel?
+
+Drag the spacing and wavelength inside the formula. The ripples and the bands on a far screen change together.
+
+![3D ripples from two sources beside a curve of light intensity against angle](docs/screenshots/wave-interference.png)
+
+### How much gradient reaches the first layer?
+
+The surface shows every network at once. The pink path is yours, and the white line marks where the gradient neither shrinks nor grows.
+
+![3D surface of gradient size against gain and depth beside a chart of gradient size at each layer](docs/screenshots/gradient-flow.png)
+
+### Which way can you flatten a cloud and lose the least?
+
+Turn the press direction and watch the points collapse. PCA finds the darkest valley on the map.
+
+![3D point cloud pressed along one direction beside a heatmap of the spread lost for every direction](docs/screenshots/pca-cloud.png)
+
+### Which cell does A* open next?
+
+Change the weight on the estimate, then step through the search. The bars show why the next cell wins.
+
+![A* on a terrain map beside a bar chart of the waiting list, split into cost so far and estimate](docs/screenshots/astar-map.png)
+
+### Why would a search try a move that looks worse?
+
+Step through Monte Carlo tree search on a tic-tac-toe position and change how much it explores.
+
+![MCTS search tree beside UCB1 score bars split into win rate and exploration bonus](docs/screenshots/mcts-tree.png)
+
+### Where is the safest corridor?
+
+Drag the start, the goal or any obstacle. The curve shows how much clearance each extra step buys.
+
+![Voronoi corridor map with two routes beside a curve of clearance against route length](docs/screenshots/robot-clearance.png)
+
+### What does a double slit look like on the screen?
+
+Change the slits, the wavelength and the phase.
+
+![Double-slit controls, an intensity curve and green interference fringes](docs/screenshots/double-slit.png)
+
+### Light theme
+
+Lessons follow the app's theme.
+
+![The gradient descent lesson in the light theme](docs/screenshots/light-theme.png)
 
 ## Does it work offline?
 
@@ -24,46 +103,6 @@ Every lesson has a play button on its sliders, a **Reset all controls** button, 
 Lessons can't fetch remote data, load a script or image from another site, or start other programs. Put the data in the notebook instead. Older notebooks that download data will show an error. A few `wigglystuff` widgets that load their code from a CDN, such as `Excalidraw` and `ObservablePlot`, don't work, and neither do Plotly maps that download their outlines.
 
 **This is a guard against accidental requests, not a security sandbox.** Python still runs with your permissions, so native extensions or deliberately hostile code can get around it. Downloaded `.py` files opened outside LearnHarness don't have these limits and may load KaTeX or MathJax from a CDN.
-
-## Gallery
-
-These are live notebook cards captured in Chromium using the plugin’s renderer with external browser requests blocked. Each notebook can be downloaded as a `.py` file and opened with `marimo edit` once its dependencies are installed.
-
-### How much extra travel buys a safer route?
-
-Increase the clearance penalty and compare the robot’s route with the shortest path. The dip in the graph shows where the robot comes closest to a wall.
-
-![Voronoi corridor map with two routes and a graph of obstacle clearance at each step](docs/screenshots/robot-clearance.png)
-
-### Which flowers survive the filter?
-
-Drag along the petal-length axis. This selection keeps 83 of 150 flowers and excludes every Setosa. The bars and table describe only the selected rows.
-
-![Five labeled parallel axes with a petal-length brush selecting 34 Versicolor and 49 Virginica flowers](docs/screenshots/iris-brush.png)
-
-### What does an edge detector see?
-
-Scrub the 3×3 kernel weights, then drag the divider across the input and filtered images. Pink weights subtract, blue weights add, and gray weights contribute zero.
-
-![Signed Laplacian kernel beside a split image of detected edges and a pixel-intensity histogram](docs/screenshots/convolution.png)
-
-### When does a classifier overfit?
-
-Paint training points, pin a decision boundary, then change the RBF kernel width. Compare the regions with accuracy on the painted points and on held-out points.
-
-![Three classes of painted points, a support-vector classifier’s decision regions and a chart of training and held-out accuracy](docs/screenshots/svm-boundaries.png)
-
-### Why do predators peak after prey?
-
-Drag the red point to choose starting populations. Follow the orbit on the left and compare the timing of the two peaks on the right.
-
-![Lotka–Volterra phase portrait with a draggable point and linked predator and prey time series](docs/screenshots/ecology-chartpuck.png)
-
-### How much of an option’s price is time value?
-
-Pick a spot price and maturity on the heatmap. The shaded gap between the price curve and intrinsic payoff shows the time value. This card uses the light theme.
-
-![Light-mode Black–Scholes delta heatmap and payoff chart with one call price pinned](docs/screenshots/light-mode-finance.png)
 
 ## Requirements
 
@@ -83,7 +122,7 @@ A blocked card offers **Run notebooks on this computer**. Expanding it does not 
 
 ### Install manually from a release ZIP
 
-1. Download `marimo-visualizer-0.5.0.zip` from the [GitHub Release page](https://github.com/yualk/learnharness-marimo/releases/tag/v0.5.0).
+1. Download `marimo-visualizer-0.6.0.zip` from the [GitHub Release page](https://github.com/yualk/learnharness-marimo/releases/tag/v0.6.0).
 2. In LearnHarness, open **Settings** > **Community plugins** and click the folder button next to **Installed plugins** (or open `plugins/` inside your LearnHarness data folder).
 3. Extract the archive into `marimo-visualizer/dist/` so that `plugins/marimo-visualizer/dist/manifest.json` exists. When updating later, replace only `dist/` and preserve sibling `data/`.
 4. Click **Refresh** in **Installed plugins**, enable **Marimo Visualizer**, and restart LearnHarness if you replaced already-loaded code.
@@ -183,7 +222,7 @@ npm run build
 npm run pack:release
 ```
 
-`npm test` runs backend, frontend, storage, source normalization and runtime policy regressions. `npm run pack:release` builds `dist/` and writes `release/marimo-visualizer-0.5.0.zip`.
+`npm test` runs backend, frontend, storage, source normalization and runtime policy regressions. `npm run pack:release` builds `dist/` and writes `release/marimo-visualizer-0.6.0.zip`.
 
 ## License
 
