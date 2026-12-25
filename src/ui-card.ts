@@ -1,5 +1,5 @@
 import type { PluginToolRenderer, PluginToolRenderProps, PluginUi } from "learnharness-plugin-api";
-import { isMarimoToolDetails, type VisualizerRecord } from "./contract.ts";
+import { KEPT_REVISIONS, isMarimoToolDetails, type VisualizerRecord } from "./contract.ts";
 import { button, element, followHostScheme, localExecutionChoice, mountMarimoFrame } from "./ui-frame.ts";
 import { message, type PluginStore } from "./ui-state.ts";
 
@@ -337,7 +337,8 @@ export function toolRenderer(toolName: string, store: PluginStore, ui?: Highligh
       store.subscribe(tool.signal, state => {
         const saved = state.visualizers.find(item => item.id === details.visualizerId);
         if (confirmedDeleted && !saved) return;
-        const record = saved && saved.revision >= details.revision ? saved : { ...details, id: details.visualizerId };
+        // Keep the version this message describes. Older ones may have been pruned, so those show the newest.
+        const record = saved && saved.revision - details.revision >= KEPT_REVISIONS ? saved : { ...details, id: details.visualizerId };
         title.textContent = title.title = record.title;
         confirmedDeleted = !saved && state.loaded && !state.loading && !state.error;
         missing.hidden = !confirmedDeleted;

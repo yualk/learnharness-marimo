@@ -153,7 +153,7 @@ def _(HeatmapSelect, mo, np):
 @app.cell
 def _(field, go, mo):
     _fig = go.Figure([go.Scatter(x=[0, 1], y=[0, 1], name="Observed intensity"), go.Scatter(x=[0, 1], y=[1, 0], name="Diffraction envelope")])
-    _fig.update_layout(title="Detector screen view for one chosen wavelength")
+    _fig.update_layout(title="Detector screen view for a wavelength <0.01 mm")
     lh_pane(mo.vstack([mo.md(f"Pinned: {field.pinned_cell}"), lh_plotly(_fig)]), "right")
     return
 '''
@@ -208,6 +208,17 @@ s.add("Start at S.", on="S", lists={"Queue": ["S"]}, ask="Which node is next?")
 s.add(f"B costs {order.value}, and this longer caption wraps onto more lines on a narrow card so that the height of the caption would change if it were not reserved for every step. " * 2, on="B", path="SB", lists={"Queue": ["A", "B", "G"]}, grids={"W": np.eye(4)})
 s.add("Reach G.", on="G", path="SBG", lists={"Queue": []})
 s
+'''
+
+
+VIEW = '''n = mo.ui.slider(1, 5, value=1, label="Height")
+n
+# %%
+x, y = np.meshgrid(np.linspace(-1, 1, 20), np.linspace(-1, 1, 20))
+t = np.linspace(-1, 1, 40)
+fig = go.Figure(go.Surface(x=x, y=y, z=n.value * (x**2 - y**2)))
+fig.add_scatter3d(x=t, y=0 * t, z=n.value * t**2, mode="lines")
+lh_plotly(fig)
 '''
 
 
@@ -380,6 +391,72 @@ def balance_marks(frame):
         raise AssertionError('Reset view did not restore the first camera')
 
 
+MARKER = """n = mo.ui.slider(1, 5, value=1, label="Where")
+mo.vstack([n, lh_formula(r"y = \\tangle{a}x + \\tangle{b}\\tangle{c} + \\tangle{d}^2", a=(-1, -3, 3, 1), b=(-2, -3, 3, 1), c=(4, 0, 5, 1), d=(-3, -5, 5, 1))])
+# %%
+fig = go.Figure(go.Scatter(x=[0, 6], y=[0, 6]))
+fig.add_vline(x=n.value)
+fig.add_annotation(x=n.value, y=5, text=f"at {n.value}", showarrow=False)
+fig.add_annotation(x=0, y=1, text="A long note that starts at the left edge of the chart", showarrow=False)
+fig.update_xaxes(range=[0, 6]).update_yaxes(range=[0, 6])
+lh_plotly(fig)
+"""
+
+
+def marker_marks(frame):
+    # Plotly's own update leaves a moved line and its label behind.
+    slider = frame.locator('marimo-slider [role=slider]')
+    where = '''() => { const p = document.querySelector('marimo-plotly').shadowRoot, r = s => p.querySelector(s)?.getBoundingClientRect().left;
+        return [r('.shapelayer path'), r('.annotation')]; }'''
+    visible(frame, '.main-svg')
+    frame.page.wait_for_timeout(600)
+    start = frame.evaluate(where)
+    for _ in range(3):
+        slider.press('ArrowRight')
+    frame.page.wait_for_timeout(900)
+    moved = [b - a for a, b in zip(start, frame.evaluate(where))]
+    if min(moved) < 100 or abs(moved[0] - moved[1]) > 4:
+        raise AssertionError(f'a moving line or label stayed behind: {moved}')
+    if not frame.evaluate('''() => { const p = document.querySelector('marimo-plotly').shadowRoot, chart = p.querySelector('.main-svg').getBoundingClientRect();
+        return [...p.querySelectorAll('.annotation')].every(note => note.getBoundingClientRect().left >= chart.left); }'''):
+        raise AssertionError('a note runs off the edge of the chart')
+    # A negative number after a plus reads as a subtraction, unless it is squared.
+    expect(frame.locator('.latex-tangle__formula .katex-html')).to_have_text('y=−1x−24+−32')
+
+
+def view_marks(frame):
+    # The learner's view of a 3D chart survives moving a control, and Reset view still goes home.
+    page, slider = frame.page, frame.locator('marimo-slider [role=slider]')
+    plot = '''document.querySelector('marimo-plotly').shadowRoot.querySelector('.js-plotly-plot')'''
+    eye = f'''() => {{ const {{x, y, z}} = {plot}._fullLayout.scene._scene.getCamera().eye; return [x, y, z]; }}'''
+    canvas = visible(frame, '.gl-container canvas')
+    page.wait_for_timeout(800)
+    near = lambda a, b: max(abs(p - q) for p, q in zip(a, b)) < 0.05
+    start, box = frame.evaluate(eye), canvas.bounding_box()
+    x, y = box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 80, y + 10, steps=6)
+    page.mouse.up()
+    page.wait_for_timeout(400)
+    turned = frame.evaluate(eye)
+    if near(turned, start):
+        raise AssertionError('dragging did not turn the 3D view')
+    for value in ('2', '3'):
+        slider.focus()
+        slider.press('ArrowRight')
+        frame.wait_for_function(f'''() => Math.max(...{plot}.data[1].customdata) === {value}''')
+        page.wait_for_timeout(500)
+        if not near(frame.evaluate(eye), turned):
+            raise AssertionError(f'moving a control lost the 3D view: {turned} became {frame.evaluate(eye)}')
+    frame.get_by_role('button', name='Reset view', exact=True).click()
+    page.wait_for_timeout(400)
+    slider.press('ArrowRight')
+    page.wait_for_timeout(900)
+    if not near(frame.evaluate(eye), start):
+        raise AssertionError('Reset view did not stick after the next change')
+
+
 def plain_marks(frame):
     page = frame.page
     frame.get_by_text('Distance: 7.81', exact=True).wait_for()
@@ -514,6 +591,7 @@ def check(browser, boot, request, name, source, marks):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('--data', type=Path, required=True, help='disposable data directory containing the preinstalled .venv')
+    cli.add_argument('--only', help='run one group')
     cli.add_argument('--chromium', type=Path, required=True, help='installed Chromium executable')
     args = cli.parse_args()
     data = args.data.resolve()
@@ -524,13 +602,15 @@ def main():
     os.environ.update(UV_OFFLINE='1', UV_PYTHON_DOWNLOADS='never', PIP_NO_INDEX='1')
     groups = [('math', MATH, math_marks), ('drawing', DRAW, drawing_marks), ('controls', CONTROLS, control_marks),
               ('charts', CHARTS, chart_marks), ('media', MEDIA, media_marks), ('native', NATIVE, native_marks),
-              ('narrow', NARROW, narrow_marks), ('balance', BALANCE, balance_marks), ('plain', PLAIN, plain_marks), ('trace', TRACE, trace_marks)]
+              ('narrow', NARROW, narrow_marks), ('balance', BALANCE, balance_marks), ('view', VIEW, view_marks), ('marker', MARKER, marker_marks), ('plain', PLAIN, plain_marks), ('trace', TRACE, trace_marks)]
     failed = False
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw, shell_server() as port:
         with backend(HERE.parents[1], data, Path(tmp) / 'backend.stderr') as (boot, request), \
                 pw.chromium.launch(executable_path=str(args.chromium.resolve()), args=['--enable-unsafe-swiftshader']) as browser:
             boot['shell_port'] = port
             for name, source, marks in groups:
+                if args.only and name != args.only:
+                    continue
                 try:
                     check(browser, boot, request, name, source, marks)
                 except Exception as exc:

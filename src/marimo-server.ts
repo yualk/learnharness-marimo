@@ -134,8 +134,18 @@ try:
       model.save_changes();
     }, 35);
   }"""
-    if _tangle_old in _tangle_esm:
-        _LHTangleLatex._esm = _tangle_esm.replace(_tangle_old, _tangle_new, 1)
+    # Show "a - 6b" when b is negative, not "a + -6b". A squared number keeps its own sign.
+    _tangle_sign = """          parameterTex(name),
+        )"""
+    _tangle_signed = _tangle_sign + r"""
+        .replace(/([\w)}\]]\s*)([+-])(\s*(?:\\[,;:!]\s*)*(?:\\textcolor\{[^{}]*\}\{\s*)?\\htmlData\{tangle-param=[\w-]+\}\{)-([^{}]*\})(?!\s*\}?\s*\^)/g,
+          (_, before, sign, open, rest) => before + (sign === "+" ? "-" : "+") + open + rest)"""
+    for _old, _new in ((_tangle_old, _tangle_new), (_tangle_sign, _tangle_signed)):
+        if _tangle_esm.count(_old) == 1:
+            _tangle_esm = _tangle_esm.replace(_old, _new)
+        else:
+            sys.stderr.write('[lh-marimo] TangleLatex patch did not match\n')
+    _LHTangleLatex._esm = _tangle_esm
 except Exception:
     pass
 
@@ -189,6 +199,58 @@ try:
 except Exception:
     pass
 
+try:
+    from wigglystuff import ChartPuck as _LHChartPuck
+    _puck_make = _LHChartPuck.from_callback.__func__
+
+    def _lh_puck(cls, draw_fn, *args, **kwargs):
+        """Draw on the card in its own theme instead of on a white sheet."""
+        import marimo as mo
+        dark = (mo.query_params().get('theme') or mo.app_meta().theme) == 'dark'
+        ink, axis, line, pink = ('#F1F5F9', '#B4BAC4', '#94A3B8', '#F472B6') if dark else ('#18181B', '#52525B', '#626A73', '#BE185D')
+        kwargs.setdefault('puck_color', pink)
+
+        def draw(ax, puck):
+            ax.figure.set_facecolor('none')
+            ax.set_facecolor('none')
+            ax.tick_params(colors=axis)
+            for spine in ax.spines.values():
+                spine.set_color(line)
+            draw_fn(ax, puck)
+            for text in (ax.title, ax.xaxis.label, ax.yaxis.label, *ax.texts):
+                if text.get_color() in ('black', 'k'):
+                    text.set_color(ink)
+        return _puck_make(cls, draw, *args, **kwargs)
+
+    _LHChartPuck.from_callback = classmethod(_lh_puck)
+    # Draw sharply on dense screens, and shrink to a narrow card instead of being cropped.
+    import wigglystuff.chart_puck as _puck_module
+    _pk_raw = _LHChartPuck._esm
+    _pk_esm = _pk_raw.read_text(encoding='utf-8') if isinstance(_pk_raw, Path) else str(_pk_raw)
+    _pk_edits = (
+        ('canvas.width = model.get("width");', 'const W = model.get("width"), H = model.get("height");canvas.width = W * 2;'),
+        ('canvas.height = model.get("height");', 'canvas.height = H * 2;canvas.style.width = W + "px";canvas.style.height = "auto";canvas.style.maxWidth = container.style.maxWidth = "100%";'),
+        ('const ctx = canvas.getContext("2d");', 'const ctx = canvas.getContext("2d");ctx.scale(2, 2);'),
+        ('ctx.drawImage(chartImage, 0, 0);', 'ctx.drawImage(chartImage, 0, 0, W, H);'),
+        ('x: event.clientX - rect.left,', 'x: (event.clientX - rect.left) * W / rect.width,'),
+        ('y: event.clientY - rect.top,', 'y: (event.clientY - rect.top) * W / rect.width,'),
+    )
+    _pk_touch = re.compile(r'coords = \{\s*x: event\.touches\[0\]\.clientX[^}]*\};')
+    if all(_pk_esm.count(old) == 1 for old, _ in _pk_edits) and len(_pk_touch.findall(_pk_esm)) == 2:
+        for _pk_old, _pk_new in _pk_edits:
+            _pk_esm = _pk_esm.replace(_pk_old, _pk_new)
+        _LHChartPuck._esm = _pk_touch.sub('coords = getCanvasCoords(event.touches[0]);', _pk_esm)
+
+        def _sharp_png(fig):
+            import base64, io
+            buf = io.BytesIO()
+            fig.savefig(buf, format='png', dpi=fig.dpi * 2, pil_kwargs={'compress_level': 1})
+            return 'data:image/png;base64,' + base64.b64encode(buf.getvalue()).decode()
+        _puck_module.fig_to_base64 = _sharp_png
+    else:
+        sys.stderr.write('[lh-marimo] ChartPuck scaling patch did not match\n')
+except Exception as _puck_err:
+    sys.stderr.write(f'[lh-marimo] ChartPuck theme patch skipped: {_puck_err}\n')
 try:
     from wigglystuff import SplineDraw as _LHSplineDraw
     _sd_raw = getattr(_LHSplineDraw, '_esm', '')
@@ -352,6 +414,7 @@ html.lh-embed, .lh-embed body, .lh-embed #root, .lh-embed #App {
 .lh-embed #App h2 { font-size: 1.18rem; }
 .lh-embed #App h3 { font-size: 1.04rem; }
 .lh-embed #App :is(h1, h2, h3):first-child { margin-top: 0; }
+.lh-embed #App :is(h1, h2, h3):last-child { margin-bottom: 0; }
 .lh-embed #App :is(p, li) { line-height: 1.62; max-inline-size: 74ch; text-wrap: pretty; }
 .lh-embed #App :is(code, pre) { font-family: var(--lh-mono, ui-monospace, Consolas, monospace); }
 .lh-embed #App :not(pre) > code { background: var(--lh-muted); color: var(--lh-fg); padding: 0.1em 0.3em; border-radius: 0.25em; font-size: 0.9em; }
@@ -419,6 +482,15 @@ html.lh-embed, .lh-embed body, .lh-embed #root, .lh-embed #App {
   }
   .lh-embed [data-lh-pane="left"]:not([style*="lh-board"]) > [style*="flex-flow: column"] > [style*="display: flex"] { display: flex !important; }
 }
+/* On a phone a formula beside another control would be cut off, so the row wraps. */
+/* A formula and its dial are one set of controls: keep them together in the middle, like a formula on its own. */
+@media (min-width: 561px) { .lh-embed :is([style*="flex-flow: row"], [style*="flex-flow: wrap"]):has(marimo-anywidget, marimo-matrix):not(:has(marimo-plotly, canvas, img)) { justify-content: center !important; column-gap: 4.5rem !important; } }
+@media (max-width: 560px) { .lh-embed [style*="flex-flow: row"]:has(> marimo-ui-element > marimo-anywidget) { flex-wrap: wrap !important; justify-content: center !important; } }
+/* Buttons keep their words on one line and move to the next row instead. */
+.lh-embed [style*="flex-flow: row"]:has(> marimo-ui-element > marimo-button) { flex-wrap: wrap !important; }
+.lh-embed marimo-ui-element:has(> marimo-button) { flex: 0 0 auto; }
+/* Beside charts, a canvas keeps its own controls underneath. In a row they would squeeze the charts into a strip. */
+@media (min-width: 820px) { .lh-embed [data-lh-pane="left"] > :is([style*="flex-flow: row"], [style*="flex-flow: wrap"]):has(> marimo-ui-element > marimo-anywidget) { flex-flow: column nowrap !important; align-items: flex-start !important; justify-content: flex-start !important; gap: 1rem !important; } }
 /* A draggable map needs the full width once panes stack. */
 @media (max-width: 819px) { .lh-embed [data-lh-pane="left"][style*="lh-board"] { width: 100% !important; } }
 html.lh-inline { min-height: 0 !important; height: auto !important; overflow-y: auto !important; scrollbar-gutter: stable; }
@@ -504,6 +576,7 @@ marimo-plotly { position: relative; }
   --dd-input-bg: color-mix(in srgb, var(--lh-fg) 24%, transparent) !important;
   padding: 0 !important;
 }
+.dd-scatter-container .dd-scatter-controls { flex-direction: row !important; }
 .dd-scatter-container input[type="range"] {
   -webkit-appearance: none !important; appearance: none !important;
   height: 6px !important; border-radius: 999px !important;
@@ -618,6 +691,9 @@ marimo-matrix { display: inline-block; max-width: 100%; overflow: visible !impor
 :is(:host(marimo-slider), :host(marimo-range-slider)) .bg-blue-500 { background-color: var(--lh-tangle) !important; }
 :is(:host(marimo-slider), :host(marimo-range-slider)) .border-blue-500 { border-color: var(--lh-tangle) !important; }
 :host(marimo-range-slider) .text-xs.text-muted-foreground { min-width: 9ch; }
+/* A slider on its own line has room for a longer, finer track. Sliders sharing a row keep the short one. */
+:host(:is(marimo-slider, marimo-range-slider):not([data-full-width="true"])) .gap-2 > [data-orientation="horizontal"] { width: clamp(9rem, 32vw, 24rem); }
+:host-context(:is([style*="flex-flow: row"], [style*="flex-flow: wrap"])) .mo-label .gap-2 > [data-orientation="horizontal"][data-orientation] { width: 9rem; }
 :host-context([data-lh-pane="left"]) .mo-label {
   display: flex !important; flex-direction: column !important; align-items: stretch !important;
   width: 100% !important; gap: 0.35rem !important; padding-right: 0 !important;
@@ -640,6 +716,10 @@ marimo-matrix { display: inline-block; max-width: 100%; overflow: visible !impor
   padding: 0.5rem 0.75rem; line-height: 1.45; color: var(--lh-fg);
   border-bottom: 1px solid color-mix(in srgb, var(--lh-fg) 10%, transparent);
 }
+/* A short table needs no column picker or row count. Search, paging and selection keep their bars. */
+:host(marimo-table) .rounded-md > .border-b.h-10:has(> .ml-auto:only-child),
+:host(marimo-table) .border-t:has(> .justify-end):not(:has(button, input, select)) { display: none !important; }
+:host(marimo-button) button, :host(marimo-button) button * { white-space: nowrap; }
 :host(marimo-table) tbody tr:hover { background: color-mix(in srgb, var(--lh-fg) 4%, transparent); }
 :host(marimo-table) td:focus,
 :host(marimo-table) td:focus-within,
@@ -919,10 +999,11 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
  const isSinglePlot = target => !layoutState.expanded && !target.closest?.(rowSelector);
  // On narrow charts, wrap the title and make room for every legend row above the plot.
  const fitHeader = (data, layout, width) => {
-   const title = layout?.title?.text;
-   if (typeof title !== 'string' || !title || width >= 560 || /[$<]/.test(title)) return null;
-   const base = Number(layout.font?.size) || 12, size = Number(layout.title.font?.size) || base * 1.4;
-   const limit = Math.max(12, Math.floor((width - 12) / (size * 0.49)));
+   const title = layout?.title?.text ?? '';
+   if (typeof title !== 'string' || width >= 560 || /[$]|<[/a-z]/i.test(title)) return null;
+   const base = Number(layout?.font?.size) || 12, size = Number(layout?.title?.font?.size) || base * 1.4;
+   // The view buttons sit in the corner of a 3D chart.
+   const limit = Math.max(12, Math.floor((width - (sceneNames(layout).length ? 108 : 12)) / (size * 0.49)));
    const lines = [''];
    for (const word of title.split(/\s+/)) {
      const line = lines.at(-1);
@@ -940,6 +1021,11 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
        : Math.ceil(named.length / Math.max(1, Math.floor(inner / Math.max(...sizes))));
    }
    const top = Number(layout.margin?.t ?? 72);
+   if (!title) {
+     const above = (layout.annotations ?? []).some(note => note.yref === 'paper' && note.y >= 1) ? 24 : 0;
+     const extra = rows ? Math.max(0, Math.ceil(14 + rows * base * 1.55 + above - top)) : 0;
+     return extra ? {text:'', top:top + extra, extra, pad:0} : null;
+   }
    // Plotly anchors a wrapped title by its first line's middle; pad it back inside the chart.
    const pad = lines.length > 1 ? Math.round(size * 0.7) : 0;
    const extra = Math.max(0, Math.ceil(14 + pad + lines.length * size * 1.3 + (rows ? rows * base * 1.55 + 8 : 0) - top));
@@ -957,13 +1043,42 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      ? Object.fromEntries(Object.keys(value).sort().map(name => [name, value[name]])) : value;
    return JSON.stringify([data, {...layout, ...axes}], (name, value) => name[0] === '_' ? undefined : sort(value));
  };
+ // The bundled Plotly's react() leaves moved lines, bands and labels where they were. Move them with relayout().
+ const marks = new WeakMap();
+ const moveMarks = (gd, layout, result) => {
+   if (!gd || typeof gd !== 'object' || !layout) return result;
+   const now = JSON.stringify([layout.shapes, layout.annotations], (name, value) => name[0] === '_' ? undefined : value);
+   const last = marks.get(gd);
+   marks.set(gd, now);
+   if (last === undefined || last === now) return result;
+   return Promise.resolve(result).then(async drawnPlot => {
+     if (marks.get(gd) !== now || !gd.isConnected) return drawnPlot; // A newer update draws its own.
+     const busy = relayoutingPlots.has(gd);
+     relayoutingPlots.add(gd);
+     try { await window.Plotly.relayout(gd, {shapes:gd.layout.shapes ?? [], annotations:gd.layout.annotations ?? []}); }
+     finally { if (!busy) relayoutingPlots.delete(gd); }
+     return drawnPlot;
+   });
+ };
+ // A note centred near an edge can be wider than the room it has. Slide it back into the chart.
+ const keepNotesInside = gd => {
+   const chart = gd?.querySelector?.('.main-svg')?.getBoundingClientRect();
+   for (const note of chart?.width ? gd.querySelectorAll('.annotation') : []) {
+     if (note.querySelector('.annotation-arrow-g')) continue;
+     note.style.transform = '';
+     const box = note.getBoundingClientRect();
+     const shift = box.width >= chart.width ? 0 : Math.max(0, chart.left + 2 - box.left) - Math.max(0, box.right - chart.right + 2);
+     if (shift) note.style.transform = 'translateX(' + shift + 'px)';
+   }
+ };
  const drawOnce = (react, self, gd, data, layout, config) => {
    let key;
    try { if (config?.displayModeBar === false) key = figureKey(gd, data, layout); } catch { /* Draw unserializable figures. */ }
    const last = drawn.get(gd), fresh = !gd?._fullLayout;
    const blank = gd?.querySelector && !gd.querySelector('.main-svg');
    if (key && !fresh && !blank && last?.key === key && performance.now() - last.at < 250) return last.result;
-   const result = react.call(self, gd, data, layout, config);
+   const result = moveMarks(gd, layout, react.call(self, gd, data, layout, config));
+   if (layout?.annotations?.length) Promise.resolve(result).then(() => keepNotesInside(gd)).catch(() => {});
    if (key && fresh) key = figureKey(gd, data, layout); // Axis types are known only after the first draw.
    if (gd && typeof gd === 'object') {
      drawn.set(gd, {key, at: performance.now(), result: Promise.resolve(result)});
@@ -986,6 +1101,31 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    if (!names.length) return [layout, config];
    const scenes = Object.fromEntries(names.map(name => [name, {...layout?.[name], dragmode:layout?.[name]?.dragmode || 'turntable'}]));
    return [{uirevision:'lh', ...layout, ...scenes}, {...config, scrollZoom:'gl3d'}];
+ };
+ // On a phone the axis names take up more of a 3D view, so look from a little further away.
+ const stepBack = layout => ({...layout, ...Object.fromEntries(sceneNames(layout).filter(name => layout[name].camera?.eye).map(name => {
+   const {eye} = layout[name].camera;
+   return [name, {...layout[name], camera:{...layout[name].camera, eye:{x:eye.x * 1.18, y:eye.y * 1.18, z:eye.z * 1.18}}}];
+ }))});
+ // marimo rebuilds the chart element when its cell reruns, so the learner's view is kept by position in the lesson.
+ const views = new Map();
+ const viewKey = host => {
+   const cell = host?.closest?.('.marimo-cell');
+   return cell && cell.id + '/' + [...cell.querySelectorAll('marimo-plotly')].indexOf(host);
+ };
+ const saveView = (host, changes) => {
+   const turned = Object.entries(changes ?? {}).filter(([name, value]) => /^scene\d*\.(camera|aspect)/.test(name) && value);
+   if (turned.length) views.set(viewKey(host), {...views.get(viewKey(host)), ...Object.fromEntries(turned)});
+ };
+ const withView = (host, layout) => {
+   const saved = views.size && views.get(viewKey(host));
+   if (!saved) return layout;
+   const next = {...layout};
+   for (const [name, value] of Object.entries(saved)) {
+     const [scene, part] = name.split('.');
+     if (next[scene]) next[scene] = {...next[scene], [part]:value};
+   }
+   return next;
  };
  const icons = {
    reset:['Reset view', 'M3 12a9 9 0 1 0 3-6.7M3 4v5h5'], in:['Zoom in', 'M12 5v14M5 12h14'], out:['Zoom out', 'M5 12h14'],
@@ -1067,7 +1207,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    // Beside the value, so the pair never wraps apart. Marimo draws the row late and may redraw it.
    const attach = () => {
      const row = shadow.querySelector('[role="slider"]')?.closest('.flex.items-center.gap-2');
-     if (row && button.parentNode !== row) row.append(button);
+     if (row && row.lastElementChild !== button) row.append(button);
    };
    attach();
    new MutationObserver(attach).observe(shadow, {childList:true, subtree:true});
@@ -1096,6 +1236,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
            if (host.classList.contains('lh-single-plot') !== single) host.classList.toggle('lh-single-plot', single);
            const measuredW = Math.round(host.getBoundingClientRect().width);
            if (measuredW > 0) {
+             if (measuredW < 380) layout = stepBack(layout);
              const sized = computeManagedSize(host, layout, measuredW);
              const fit = fitHeader(data, layout, sized.width);
              const width = sized.width, height = sized.height + (fit?.extra ?? 0);
@@ -1105,7 +1246,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
              applySquareClasses(host, sized);
              expectedSizes.set(gd, {width, height});
              relayoutingPlots.add(gd);
-             const result = drawOnce(origReact, this, gd, data, {...layout, autosize:false, width, height,
+             const result = drawOnce(origReact, this, gd, data, {...withView(host, layout), autosize:false, width, height,
                ...(fit && {title:{...layout.title, text:fit.text, pad:{...layout.title.pad, t:fit.pad}}, margin:{...layout.margin, t:fit.top}})}, config);
              Promise.resolve(result).finally(() => {
                relayoutingPlots.delete(gd);
@@ -1117,7 +1258,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
          }
        }
      } catch { /* Fall back to unmanaged Plotly.react on unexpected inputs. */ }
-     return drawOnce(origReact, this, gd, data, layout, config);
+     return drawOnce(origReact, this, gd, data, withView(gd?.getRootNode?.()?.host, layout), config);
    };
    wrapped.__lhWrapped = true;
    P.react = wrapped;
@@ -1138,7 +1279,8 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      plot.on?.('plotly_afterplot', afterPlot);
      plot.addEventListener?.('plotly_afterplot', afterPlot);
      boundPlots.add(plot);
-     if (sceneNames(plot._fullLayout).length) addViewControls(target.shadowRoot, () => plot.querySelector('.gl-container canvas'), () => resetScene(plot));
+     if (sceneNames(plot._fullLayout).length) addViewControls(target.shadowRoot, () => plot.querySelector('.gl-container canvas'), () => { views.delete(viewKey(target)); resetScene(plot); });
+     plot.on?.('plotly_relayout', changes => saveView(target, changes));
    }
    return plot;
  };
@@ -1192,6 +1334,8 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
        if (text && plot.layout.title?.text !== text) {
          changes = {...changes, 'title.text':text, 'title.pad.t':fit?.pad ?? 0, 'margin.t':fit ? fit.top : source.layout.margin?.t ?? null};
        }
+       const top = fit ? fit.top : source?.layout.margin?.t;
+       if (!text && top != null && plot.layout.margin?.t !== top) changes = {...changes, 'margin.t':top};
        target.classList.add('lh-managed');
        target.style.setProperty('--lh-plot-height', expected.height + 'px');
        applySquareClasses(target, sized);
@@ -1220,6 +1364,8 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      widgetSheet.replaceSync(document.getElementById('lh-widget-styles').textContent);
    }
    shadow.adoptedStyleSheets.push(widgetSheet);
+   // A slider always shows its value, even when the lesson forgot to ask for it.
+   if (/^marimo-(range-)?slider$/.test(widget.localName) && widget.dataset.showValue !== 'true') widget.dataset.showValue = 'true';
    if (widget.localName === 'marimo-slider') addPlayButton(widget);
    if (widget.localName === 'marimo-plotly') {
      plots ??= new ResizeObserver(entries => {
@@ -1973,12 +2119,14 @@ def audit_layout_quality(tree):
                             elif kw.arg == 'flex' and re.match(r'\s*0\b', val):
                                 errors.append(f"Layout rule [fluid-charts]: Do not cap lh_plotly(...) with flex='{val}'; use flex='1 1 0' or mo.hstack(..., widths='equal') so charts fill wide screens without right-side dead space.")
 
+    any_paired_row = False
     for fn in cells:
         has_paired_row = any(
             isinstance(c, ast.Call) and _cname(c) == 'hstack' and c.args and isinstance(c.args[0], (ast.List, ast.Tuple))
             and sum(1 for elt in c.args[0].elts if any(isinstance(sub, ast.Call) and _cname(sub) == 'lh_plotly' for sub in ast.walk(elt))) >= 2
             for c in ast.walk(fn)
         )
+        any_paired_row = any_paired_row or has_paired_row
         if has_paired_row:
             top_margins = []
             for c in ast.walk(fn):
@@ -2004,7 +2152,7 @@ def audit_layout_quality(tree):
             if any(_displays_bare_var(s.value, wname) for s in display_stmts):
                 errors.append(f"Layout rule [no-widget-remount]: Widget '{wname}' is read and re-displayed in the same cell (causes remount jitter). Display '{wname}' in an upstream cell wrapped in lh_pane(..., 'left') and place reactive outputs in a downstream cell wrapped in lh_pane(..., 'right').")
 
-    if canvas_vars and plotly_calls > 0 and not (has_left_pane and has_right_pane) and not has_tabs:
+    if canvas_vars and plotly_calls > 0 and not (has_left_pane and has_right_pane) and not has_tabs and not any_paired_row:
         for fn in cells:
             defs = {t.id for s in fn.body if isinstance(s, ast.Assign) for t in s.targets if isinstance(t, ast.Name) and t.id in canvas_vars}
             if defs and any(isinstance(s, ast.Expr) for s in fn.body):
@@ -2033,7 +2181,7 @@ def audit_layout_quality(tree):
         warnings.insert(0, NOTHING_SHOWN)
     calls = [_cname(n) for fn in cells if not fn.body or not (isinstance(fn.body[0], ast.FunctionDef) and fn.body[0].name.startswith('lh_')) for n in ast.walk(fn) if isinstance(n, ast.Call)]
     if 'lh_title' in calls or 'lh_steps' in calls:
-        views = sum(calls.count(name) for name in ('lh_plotly', 'lh_altair', 'lh_board', 'lh_compare', 'lh_steps', 'image', 'image_compare', *canvas_ctors, 'ThreeWidget'))
+        views = sum(calls.count(name) for name in ('lh_plotly', 'lh_altair', 'lh_board', 'lh_compare', 'lh_steps', 'image', 'image_compare', *canvas_ctors, 'from_callback', 'ThreeWidget'))
         missing = [text for ok, text in (
             ('lh_title' in calls, 'lh_title with the question and its color-linked formula'),
             (views >= 2, 'a second linked view of the same state'),

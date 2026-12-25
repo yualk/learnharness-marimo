@@ -143,6 +143,19 @@ def _lh_wrap_widgets(cell):
                 edits += [(a, a, "mo.ui.anywidget("), (b, b, ")")]
     return _LHCell(_lh_splice(cell.src, edits)) if edits else cell
 
+def _lh_share_private(cells):
+    """marimo hides _names from other cells. When another cell needs one, give it a public name."""
+    for i, cell in enumerate(cells):
+        for name in cell.defs:
+            if not name.strip("_") or not name.startswith("_") or any(name in c.defs for c in cells if c is not cells[i]) or not any(name in c.refs for j, c in enumerate(cells) if j != i):
+                continue
+            public, everything = name.lstrip("_"), "\n".join(c.src for c in cells)
+            while not public.isidentifier() or public in _LH_MODULES or hasattr(_lh_builtins, public) or _lh_re.search(r"\b" + public + r"\b", everything):
+                public = "shared_" + public
+            for j, c in enumerate(cells):
+                if j == i or name in c.refs:
+                    cells[j] = _LHCell(_lh_re.sub(r"(?<![\w.])" + name + r"(?!\w)", public, c.src))
+
 def _lh_localize(cells):
     """fig, i or x reused in several cells become private to each cell, unless another cell needs them."""
     ast, owners = _lh_ast, {}
@@ -208,6 +221,35 @@ def _lh_plain_numbers(cells):
             at = cells[i].span(n.keywords[-1].value)[1]
             cells[i] = _LHCell(_lh_splice(cells[i].src, [(at, at, ", _plain=" + repr(plain))]))
 
+def _lh_tidy_text(cells):
+    """Bold marks inside $math$ would show as stars, and a whole-number dial would read 45.0."""
+    ast = _lh_ast
+    dials = {k for c in cells for k, v in c.controls().items() if v == "CircularSlider"}
+    for i, cell in enumerate(cells):
+        src = _lh_re.sub(r"(?<![\\$])\$(?=[^\s$])[^$\n]*(?<!\s)\$(?!\$)",
+                         lambda m: _lh_re.sub(r"(?<![\w)\]*])\*\*(?=\S)([^*$]+?)(?<=\S)\*\*(?![\w*])", r"\1", m[0]), cell.src)
+        reads = {n.targets[0].id for n in ast.walk(cell.tree) if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
+                 and any(_lh_re.fullmatch(d + r"""\.value(\[["']value["']\])?""", ast.unparse(n.value)) for d in dials)}
+        shown = {n.value.id for n in ast.walk(cell.tree) if isinstance(n, ast.FormattedValue) and isinstance(n.value, ast.Name) and not n.format_spec and n.conversion == -1}
+        for name in reads & shown:
+            src = _lh_re.sub(r"(?<!\{)\{" + name + r"\}(?!\})", "{" + name + ":g}", src)
+        # "+ Add" is a bullet point to marimo, not a plus sign.
+        src = _lh_re.sub(r"""(\blabel=f?)(["'])([+\-*] )""", r"\1\2\\\\\3", src)
+        if src != cell.src:
+            cells[i] = _LHCell(src)
+def _lh_level_margins(cells):
+    """Charts side by side need the same top margin to line up."""
+    ast = _lh_ast
+    for i, cell in enumerate(cells):
+        rows = [c for c in ast.walk(cell.tree) if isinstance(c, ast.Call) and _lh_attr(c.func, "mo", "hstack")]
+        if not any(sum(getattr(n, "id", "") == "lh_plotly" for n in ast.walk(row)) > 1 for row in rows):
+            continue
+        tops = [k.value for c in ast.walk(cell.tree) if isinstance(c, ast.Call) and getattr(c.func, "attr", "") == "update_layout"
+                for m in c.keywords if m.arg == "margin" and isinstance(m.value, ast.Call)
+                for k in m.value.keywords if k.arg == "t" and isinstance(k.value, ast.Constant) and isinstance(k.value.value, (int, float))]
+        if len({t.value for t in tops}) > 1:
+            cells[i] = _LHCell(_lh_splice(cell.src, [(*cell.span(t), str(max(t.value for t in tops))) for t in tops]))
+
 def _lh_pair_panes(cells):
     """Put a drawing canvas beside the chart that reads it, without rebuilding the canvas."""
     ast = _lh_ast
@@ -226,6 +268,9 @@ def _lh_pair_panes(cells):
             if "lh_plotly" in cells[j].refs and isinstance(cells[j].tree.body[-1], ast.Expr):
                 right.append(j)
     if len(right) != 1:
+        return
+    # Two charts already share the width; a third column would squeeze them and leave a hole under the controls.
+    if "lh_board" not in cells[i].refs and any(isinstance(c, ast.Call) and _lh_attr(c.func, "mo", "hstack") and sum(getattr(n, "id", "") == "lh_plotly" for n in ast.walk(c)) > 1 for c in ast.walk(cells[right[0]].tree)):
         return
     for j, side in ((i, "left"), (right[0], "right")):
         a, b = cells[j].span(cells[j].tree.body[-1].value)
@@ -262,9 +307,12 @@ def _lh_assemble(code, notices):
     cells = _lh_split_reads(cells)
     if not any("anywidget" in c.src for c in cells):
         cells = [_lh_wrap_widgets(c) for c in cells]
+    _lh_share_private(cells)
     _lh_localize(cells)
     _lh_show_controls(cells)
     _lh_plain_numbers(cells)
+    _lh_tidy_text(cells)
+    _lh_level_margins(cells)
     _lh_pair_panes(cells)
     known = {n for c in cells for n in c.defs}
     bound = {(a.asname or a.name).split(".")[0] for line in imports for a in ast.parse(line).body[0].names}

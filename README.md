@@ -39,7 +39,31 @@ Token counts use the `o200k_base` tokenizer. The HTML times come from the job re
 
 ## Gallery
 
-These are live lessons captured in Chromium with the plugin's own renderer. You can download any lesson as a `.py` file and open it with `marimo edit` once its dependencies are installed.
+These are live lessons captured in Chromium with the plugin's own renderer. The first four and the light one were written by the tutor during real LearnHarness chats. You can download any lesson as a `.py` file and open it with `marimo edit` once its dependencies are installed.
+
+### Why does a neural network need hidden neurons?
+
+Paint your own points, then add neurons. A straight line can't fence off the middle, but a few bends can.
+
+![Painted blue and orange points beside sliders, a closed decision boundary around the blue points, and the matching 3D score surface](docs/screenshots/neural-network.png)
+
+### How does a robot arm reach a point?
+
+Drag the hand. The two circles show where the elbow can sit, and the shaded bands are out of reach.
+
+![Two-link arm with a draggable hand and both elbow poses beside a chart of elbow angle against distance](docs/screenshots/robot-arm.png)
+
+### How do smooth waves add up to a square one?
+
+Add one wave at a time. The corners get sharper, but the overshoot beside the jump stays near 9%.
+
+![Seven sine waves summed into a near-square wave beside a zoomed view of the overshoot](docs/screenshots/square-wave.png)
+
+### You tested positive. How worried should you be?
+
+Press the buttons to add test results. With a rare illness, one positive test still leaves you probably healthy.
+
+![100 dots, nine of them sick, beside a line showing belief rising from 0.1% to 8.7% after one positive test](docs/screenshots/medical-test.png)
 
 ### Where do two waves cancel?
 
@@ -65,29 +89,11 @@ Change the weight on the estimate, then step through the search. The bars show w
 
 ![A* on a terrain map beside a bar chart of the waiting list, split into cost so far and estimate](docs/screenshots/astar-map.png)
 
-### Why would a search try a move that looks worse?
-
-Step through Monte Carlo tree search on a tic-tac-toe position and change how much it explores.
-
-![MCTS search tree beside UCB1 score bars split into win rate and exploration bonus](docs/screenshots/mcts-tree.png)
-
-### Where is the safest corridor?
-
-Drag the start, the goal or any obstacle. The curve shows how much clearance each extra step buys.
-
-![Voronoi corridor map with two routes beside a curve of clearance against route length](docs/screenshots/robot-clearance.png)
-
-### What does a double slit look like on the screen?
-
-Change the slits, the wavelength and the phase.
-
-![Double-slit controls, an intensity curve and green interference fringes](docs/screenshots/double-slit.png)
-
 ### Light theme
 
-Lessons follow the app's theme.
+Lessons follow the app's theme. Here, drag the numbers to turn a dome into a saddle, and turn the dial to slice it in any direction.
 
-![The gradient descent lesson in the light theme](docs/screenshots/light-theme.png)
+![A saddle surface with a pink slice across it, beside the slice drawn as a curve, in the light theme](docs/screenshots/light-theme.png)
 
 ## Does it work offline?
 
@@ -122,7 +128,7 @@ A blocked card offers **Run notebooks on this computer**. Expanding it does not 
 
 ### Install manually from a release ZIP
 
-1. Download `marimo-visualizer-0.6.1.zip` from the [GitHub Release page](https://github.com/yualk/learnharness-marimo/releases/tag/v0.6.1).
+1. Download `marimo-visualizer-0.6.2.zip` from the [GitHub Release page](https://github.com/yualk/learnharness-marimo/releases/tag/v0.6.2).
 2. In LearnHarness, open **Settings** > **Community plugins** and click the folder button next to **Installed plugins** (or open `plugins/` inside your LearnHarness data folder).
 3. Extract the archive into `marimo-visualizer/dist/` so that `plugins/marimo-visualizer/dist/manifest.json` exists. When updating later, replace only `dist/` and preserve sibling `data/`.
 4. Click **Refresh** in **Installed plugins**, enable **Marimo Visualizer**, and restart LearnHarness if you replaced already-loaded code.
@@ -153,7 +159,7 @@ When enabled, the plugin registers five tools for both the `teacher` and `practi
 | `marimo_widget_help` | Retrieve widget and layout usage recipes, including portable `predict` (predict → observe → explain) and `reference` (matched baseline) experiments. |
 | `marimo_install_package` | Stage packages from the default set or learner-approved extra distribution names. New packages in a live environment require an explicit restart. |
 
-Full replacements and small patches both create a new notebook revision. Control values and keyboard focus may reset. A stale expected revision or ambiguous edit refuses the write; re-read before retrying. **An earlier chat card follows the newest saved revision**; it is not an immutable transcript snapshot. Its Source and Download actions fetch the exact revision displayed when the action starts, not necessarily the one originally created by that message. To recover a particular historical version, call `marimo_read_visualizer` with its revision number before pruning; an unavailable revision fails instead of returning newer code.
+Full replacements and small patches both create a new notebook revision. Control values and keyboard focus may reset. A stale expected revision or ambiguous edit refuses the write; re-read before retrying. **Each chat card keeps the revision its message created**, so the explanation beside it stays true. A card five or more revisions behind shows the newest one instead, because pruning may have removed its own. Source and Download fetch the revision on display. To recover a particular historical version, call `marimo_read_visualizer` with its revision number before pruning; an unavailable revision fails instead of returning newer code.
 
 Agent read/update tools are host-scoped to the current chat. The local settings UI can see the desktop owner’s full library; the frontend RPC does not supply an authenticated chat ID. Do not share live URLs. Neither chat scoping nor the browser perimeter confines trusted local Python.
 
@@ -222,7 +228,7 @@ npm run build
 npm run pack:release
 ```
 
-`npm test` runs backend, frontend, storage, source normalization and runtime policy regressions. `npm run pack:release` builds `dist/` and writes `release/marimo-visualizer-0.6.1.zip`.
+`npm test` runs backend, frontend, storage, source normalization and runtime policy regressions. `npm run pack:release` builds `dist/` and writes `release/marimo-visualizer-0.6.2.zip`.
 
 ## License
 

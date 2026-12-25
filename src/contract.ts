@@ -98,6 +98,9 @@ export interface VisualizerWithSource extends VisualizerRecord {
   code: string;
 }
 
+/** Pruning keeps this many of a lesson's newest revisions, so chat cards can rely on them. */
+export const KEPT_REVISIONS = 5;
+
 export type RevisionSource = Pick<VisualizerWithSource, "id" | "file" | "routeSlug" | "revision" | "code">;
 
 export interface PluginStateSnapshot {

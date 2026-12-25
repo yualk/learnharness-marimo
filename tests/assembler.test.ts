@@ -35,6 +35,20 @@ test("a formula number is colored only when a chart uses that color", () => {
   assert.equal(plain('hues = lh_palette()["series"]'), undefined);
 });
 
+test("a _name another cell needs becomes public, and one it does not stays private", () => {
+  const out = cells("_g = 9\n_k = _g / 3\ndef _roll(x):\n    return x * _g\n# %%\nmo.md(f\"{_roll(2)}\")").join("\n");
+  assert.match(out, /def roll\(x\):\n +return x \* _g/);
+  assert.match(out, /def _\(mo, roll\):\n    mo\.md\(f"\{roll\(2\)\}"\)/);
+  assert.match(out, /_k = _g \/ 3/);
+  const taken = cells("_roll = 1\n# %%\nroll = 2\nmo.md(str(_roll + roll))").join("\n");
+  assert.match(taken, /shared_roll = 1[^]*str\(shared_roll \+ roll\)/);
+});
+
+test("charts side by side get the same top margin", () => {
+  const make = (row: string) => cells(`a, b = go.Figure(), go.Figure()\na.update_layout(margin=dict(t=36, b=0))\nb.update_layout(margin=dict(t=55))\n${row}`).join("\n");
+  assert.match(make("mo.hstack([lh_plotly(a), lh_plotly(b)])"), /dict\(t=55, b=0\)[^]*dict\(t=55\)/);
+  assert.match(make("mo.vstack([lh_plotly(a), lh_plotly(b)])"), /dict\(t=36, b=0\)[^]*dict\(t=55\)/);
+});
 test("a control's value is read in a later cell, and the control is shown", () => {
   const [, control, reader] = cells('gain = mo.ui.slider(1, 5)\ny = gain.value * 2\nmo.md(f"{y}")');
   assert.equal(control, "def _(mo):\n    gain = mo.ui.slider(1, 5)\n    gain\n    return gain,");
@@ -80,4 +94,23 @@ test("the authoring example assembles; reads hide helper code; edits accept flus
   assert.match(normalizeNotebookSource(seen).code, /def lh_plotly/, "resent source gets its helpers back");
   const before = 'gain.value * t)))\nfig.update_xaxes(title="Time (s)"';
   assert.match(applyExactEdit(code, { before, after: before.replace("Time (s)", "t (s)") }), /\n    fig\.update_xaxes\(title="t \(s\)"/);
+});
+
+test("stars inside math are dropped, and a dial reads as a whole number", () => {
+  const out = cells('dial = CircularSlider(start=0, stop=360, step=5, value=45)\ndial\n# %%\ndeg = dial.value["value"]\nd = deg**2\nmo.md(f"At **{deg}°**, $D = {deg**2} = **{d:+.2f}**$ and $x$ is **big**, not $y$ {deg:.1f}")').join("\n");
+  assert.match(out, /At \*\*\{deg:g\}°\*\*, \$D = \{deg\*\*2\} = \{d:\+\.2f\}\$ and \$x\$ is \*\*big\*\*, not \$y\$ \{deg:\.1f\}/);
+  assert.match(out, /d = deg\*\*2/);
+});
+test("controls stay above two charts that already sit side by side", () => {
+  const make = (view: string) => cells(`m = mo.ui.matrix([[1, 0], [0, 1]])\nm\n# %%\na = go.Figure(go.Bar(y=m.value[0]))\n${view}`).join("\n");
+  assert.doesNotMatch(make("mo.hstack([lh_plotly(a), lh_plotly(a)])"), /lh_pane/);
+  assert.match(make("lh_plotly(a)"), /lh_pane\(m, "left"/);
+  const paint = cells("w = ScatterWidget(width=420, height=320)\nw\n# %%\na = go.Figure(go.Scatter(x=lh_scatter_xy(w)[:, 0]))\nmo.hstack([lh_plotly(a), lh_plotly(a)])").join("\n");
+  assert.doesNotMatch(paint, /lh_pane/);
+});
+
+test("a button that starts with a plus sign keeps it", () => {
+  const out = cells('add = mo.ui.button(label="+ Positive test")\nadd\n# %%\nx = mo.ui.button(label="Undo")\nx').join("\n");
+  assert.match(out, /label="\\\\\+ Positive test"/);
+  assert.match(out, /label="Undo"/);
 });

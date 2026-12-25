@@ -86,11 +86,30 @@ const helpers = {
                         low, high = (0, size - 1) if values is None else (float(np.nanmin(values)), float(np.nanmax(values)))
                         if side.show is None and high > low:
                             side.update(show=True, start=low, end=high, size=(high - low) / 14, color="#16323F" if lh_dark() else "#475569", width=1, highlight=False)
+                if t.type == "bar" and t.orientation == "h" and t.textposition == "outside" and t.x is not None and isinstance(t.text, (tuple, list)):
+                    # A long label past the end of a long bar would leave the chart. Continue it on the next line.
+                    from textwrap import wrap
+                    low, high = layout.xaxis.range or (0, max([float(v or 0) for v in t.x], default=0) * 1.15)
+                    share = [(float(v or 0) - low) / ((high - low) or 1) for v in t.x]
+                    if min(share, default=0) >= 0:
+                        t.text = [text if "<" in str(text) else "<br>".join(wrap(str(text), max(10, int((1 - s) * 390 / 7)), break_long_words=False)) for s, text in zip(share, t.text)]
+                if t.type == "scatter" and t.fill == "toself" and t.mode is None:
+                    # Plotly puts dots on the corners of a short outline.
+                    t.mode = "lines"
+            heights = [v for t in fig.data if t.type == "surface" and t.z is not None for v in (float(np.nanmin(t.z)), float(np.nanmax(t.z)))]
+            for t in fig.data if solid else ():
+                if t.name is None and t.hovertemplate is None:
+                    fill(t, hoverinfo="x+y+z")
+                if t.type == "scatter3d" and heights and t.z is not None and "lines" in (t.mode or "lines") and t.customdata is None and t.hovertemplate is None:
+                    # A curve drawn on a surface sinks into it. Lift it a hair, and report its true height.
+                    t.update(customdata=[None if v is None else float(v) for v in t.z], z=[None if v is None else v + 0.015 * (max(heights) - min(heights)) for v in t.z],
+                             hovertemplate="x: %{x:.3g}<br>y: %{y:.3g}<br>z: %{customdata:.3g}<extra>" + (t.name or "") + "</extra>")
             for scene in fig.select_scenes() if solid else ():
                 if scene.camera.eye.x is None:
-                    scene.camera.eye = dict(x=1.3, y=-1.45, z=0.8)
+                    # Off the diagonal, so a curve along x, y or a diagonal is never seen end on.
+                    scene.camera.eye = dict(x=0.85, y=-1.86, z=1.0)
                 if scene.camera.center.z is None:
-                    scene.camera.center = dict(x=0, y=0, z=-0.27 if any(t.type == "surface" for t in fig.data) else -0.14)
+                    scene.camera.center = dict(x=0, y=0, z=-0.3 if any(t.type == "surface" for t in fig.data) else -0.14)
                 if scene.aspectmode is None and scene.aspectratio.x is None:
                     scene.aspectmode = "manual"
                     scene.aspectratio = dict(x=1.1, y=1.1, z=0.85) if any(t.type == "surface" for t in fig.data) else dict(x=0.88, y=0.88, z=0.88)
@@ -106,6 +125,8 @@ const helpers = {
             equal_aspect = any(getattr(ax, "scaleanchor", None) is not None for ax in axes)
             if equal_aspect and isinstance(layout.meta, dict) and layout.meta.get("lhAutoHeight") is not False:
                 layout.meta["lhSquare"] = True
+            if fixed_both and layout.margin.l and layout.margin.l < 66 and any(ax.title.text and (ax.ticksuffix or "%" in (ax.tickformat or "")) for ax in fig.select_yaxes()):
+                layout.margin.l = 66  # "100%" is wider than a plain number and would touch the axis title.
             for axis in axes:
                 fill(axis, automargin=not fixed_both, fixedrange=not selectable, gridcolor=p["grid"], zerolinecolor=p["grid"])
                 if equal_aspect:
@@ -158,14 +179,16 @@ const helpers = {
         for item in items:
             label, value, *details = (escape(str(field)) for field in item)
             unit = f' <span style="font-size:0.85rem;font-weight:400;opacity:0.72">{details[0]}</span>' if details else ""
-            note = f'<span style="display:block;font-size:0.78rem;font-weight:400;opacity:0.70;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{details[1]}</span>' if len(details) > 1 else ""
+            note = f'<span style="display:block;font-size:0.78rem;font-weight:400;opacity:0.70;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="{details[1]}">{details[1]}</span>' if len(details) > 1 else ""
             rows.append(
                 '<div style="min-width:0;overflow-wrap:anywhere">'
                 f'<dt style="font-size:0.78rem;opacity:0.72;font-weight:500">{label}</dt>'
                 '<dd style="margin:0;font-size:1.25rem;font-weight:600;font-variant-numeric:tabular-nums">'
                 f'{value}{unit}{note}</dd></div>')
+        # Four readings sit in one row or two by two, three in one row or stacked: never a lone leftover.
+        column = {4: "clamp(25% - 1rem, (36rem - 100%) * 999, 50% - 0.7rem)", 3: "clamp(33% - 1rem, (24rem - 100%) * 999, 100%)"}.get(len(rows), "min(100%, 9.5rem)")
         return mo.Html(
-            '<dl style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%, 9.5rem), 1fr));'
+            f'<dl style="display:grid;grid-template-columns:repeat(auto-fit,minmax({column}, 1fr));'
             'gap:0.75rem 1.25rem;margin:0;padding-top:0.75rem;'
             'border-top:1px solid color-mix(in srgb, currentColor 16%, transparent)">'
             + "".join(rows) + "</dl>")`,

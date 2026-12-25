@@ -1,6 +1,6 @@
 import type { PluginBackendContext, PluginTools } from "learnharness-plugin-api";
 import type { TSchema } from "typebox";
-import { DEFAULT_PACKAGES, MAX_CODE_BYTES, MAX_PACKAGES_PER_CALL, MAX_SUMMARY_LENGTH, MAX_TITLE_LENGTH,
+import { DEFAULT_PACKAGES, KEPT_REVISIONS, MAX_CODE_BYTES, MAX_PACKAGES_PER_CALL, MAX_SUMMARY_LENGTH, MAX_TITLE_LENGTH,
   RPC_OPS, TOOL_NAMES, TOPICS, isValidVisualizerId, normalizePackageList,
   type MarimoToolDetails, type PluginSettings, type PluginStateSnapshot } from "./contract.ts";
 import { applyExactEdit, lineWindow, positive, withoutHelpers } from "./edits.ts";
@@ -213,7 +213,7 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
       ctx.events.emit(TOPICS.visualizerDeleted, { id: key });
       return { id: key, ...outcome };
     },
-    [RPC_OPS.pruneRevisions]: () => { requireStopped(); return store.pruneRevisions({ keep: 5, quiescent: true }); },
+    [RPC_OPS.pruneRevisions]: () => { requireStopped(); return store.pruneRevisions({ keep: KEPT_REVISIONS, quiescent: true }); },
     [RPC_OPS.ensureReady]: () => { trusted(); return runtime.ensureStarted(settings); },
     [RPC_OPS.restart]: () => {
       trusted();

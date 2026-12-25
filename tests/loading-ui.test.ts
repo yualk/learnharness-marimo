@@ -30,6 +30,9 @@ test("failed popover promotion falls back in place and revision changes unwind e
   toggle.dispatchEvent(new Event("click"));
   assert.equal(card.attributes.get("popover"), "manual");
   c.emit({ topic: TOPICS.visualizerUpdated, data: { ...first, revision: 2, routeSlug: "slope-123-v2" } });
+  assert.equal(frame.removed, false, "an update leaves the earlier message on the version it describes");
+  assert.equal(card.dataset.expanded, "true");
+  c.emit({ topic: TOPICS.visualizerUpdated, data: { ...first, revision: 6, routeSlug: "slope-123-v6" } });
   assert.equal(hides, 1);
   assert.equal(card.attributes.has("popover"), false);
   assert.equal(card.dataset.expanded, undefined);
