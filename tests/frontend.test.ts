@@ -1108,7 +1108,7 @@ test("untrusted cards never navigate or restart Python; source still works offli
   for (const state of ["input-streaming", "output-available"]) {
     const card = await mountedCard(false, [first], state, false);
     t.after(() => card.activation.abort());
-    card.nodes.find(node => node.title === "Reload")?.dispatchEvent(new Event("click"));
+    card.nodes.find(node => node.title === "Reset all controls")?.dispatchEvent(new Event("click"));
     assert.equal(card.requests.length, 1);
     assert.equal(card.frames.length, 0);
     if (state === "output-available") {
@@ -1140,7 +1140,7 @@ test("Open Settings only opens the plugin settings, for a saved card or a failed
       // The trust-off control must not disappear when an offscreen observation is delivered.
       card.visible(false);
       assert.equal(card.nodes.find(node => node.className === "lh-marimo-status")!.hidden, false);
-      assert.equal(card.nodes.find(node => node.title === "Reload")!.hidden, true);
+      assert.equal(card.nodes.find(node => node.title === "Reset all controls")!.hidden, true);
     }
     assert.equal(action.hidden, false);
     action.dispatchEvent(new Event("click"));

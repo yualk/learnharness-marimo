@@ -40,10 +40,33 @@ Most visualizers repeat the same setup: detect dark mode, pick readable colors, 
 Shipping a private Python module would break any `.py` file you download and open outside LearnHarness. Instead, the backend sends raw source to a Python normalization endpoint. Its stdlib-only parser, embedded from `src/source/normalizer.ts`, does not execute the submitted source:
 
 1. It strips outer Markdown fences and leading BOM bytes.
-2. It adds missing `import marimo`, `app = marimo.App(...)`, and `app.run()` wrappers automatically.
-3. It injects each referenced helper (`lh_dark`, `lh_palette`, `lh_plotly`, `lh_mpl`, `lh_scatter_xy`, `lh_graph_from`, `lh_line`, `lh_altair`, or `lh_table`) as a plain `@app.cell` and wires its name into dependent cell arguments.
+2. It turns plain Python cells, split by `# %%`, into a marimo notebook (`src/source/assembler.ts`). See the next section.
+3. It adds missing `import marimo`, `app = marimo.App(...)`, and `app.run()` wrappers.
+4. It injects each referenced `lh_*` helper as a plain `@app.cell` and wires its name into dependent cell arguments.
 
 The result stays short during model generation and runs directly in standalone `marimo edit` with zero custom dependencies.
+
+## Rules live in code, not in the prompt
+
+A rule in the model's instructions costs tokens in every chat and can still be ignored. The standing prompt therefore only says what to teach and which tool fits; a test caps its length at 1,400 characters. Everything mechanical belongs to one of two places.
+
+**The assembler does it.** It adds imports, cell functions, arguments, returns and `mo.ui.anywidget` wrappers. It starts a new cell where a control is first read, makes names reused across cells private, shows controls that nothing displays, and places a drawing canvas beside the chart that depends on it.
+
+**The validator checks it.** Errors stop the lesson; notes don't.
+
+| Rule | Result |
+| --- | --- |
+| `hidden-output`: output inside `if`/`else` is never shown | Error |
+| `nothing-shown`: no cell shows anything | Error |
+| `single-job`: `n_jobs` would start processes | Error |
+| `no-widget-remount`, `side-by-side-panes`, `locked-axes`, `fluid-charts`, `paired-chart-heights`, `paired-top-margins`, `expanded-derivations` | Error |
+| `no-cache`, `repeated-fits`, `tangle-digits` | Note |
+| `free-axes`: an axis rescales as a slider moves | Note |
+| A slider changes nothing or raises an error | Note |
+
+Rules apply when a lesson is created or changed. Saved lessons keep opening as they are.
+
+A failed lesson is kept for that chat, so the model repairs it with one small edit to `draft` instead of sending the whole lesson again. A successful result says what was checked.
 
 ## Fast validation without stale state
 
@@ -61,6 +84,7 @@ Each validation starts a separate Python process on demand, with the same user p
 - **Balanced rows:** Equal-width cells leave uneven gaps around square charts. The bridge sizes each square chart to its row, gives any other chart the remaining width, and narrows and centers the lesson when a row of squares cannot fill the card. In full screen, chart height is whatever the rest of the lesson leaves free. Rows that pair a chart with a drawing canvas keep their own sizing.
 - **Interactive 3D:** Plotly scenes and `ThreeWidget` turn on drag and carry zoom and reset buttons. The camera survives redraws. The wheel scrolls the page until the learner clicks into the scene, and always zooms in full screen.
 - **Instant chat return:** LearnHarness deletes a chat's DOM on every switch, which would restart its notebooks. Just before that, cards move their live iframe aside with `Element.moveBefore()`, which does not reload it, and take it back when the chat reopens. Up to eight are kept, for the session retention time. Where `moveBefore` is missing, cards reload as before. A `removeChild` guard is installed on the card's own ancestors only and is removed with the last card.
+- **Play, reset and full screen:** Each slider with at least four positions gets a play button. It waits for the chart between steps and stops as soon as the learner touches a control. Reset loads a fresh copy behind the current lesson and swaps them when it is ready. In full screen, Left and Right move between lessons unless a control is using those keys.
 - **Steady scrolling:** A card reserves the height it had last time at that width and applies its final height once, when its output has settled. Cards passed in a fast scroll do not start, and at most two notebooks open at a time.
 - **One draw per update:** marimo's Plotly component asks for several identical redraws after each value change. The bridge skips a request that repeats the same figure within 250 ms. Charts with a visible mode bar are always redrawn.
 - **Narrow cards:** Below 560 px, the bridge wraps chart titles and grows the top margin and height so the legend sits below the title; the authored figure is kept and restored on widening. Below 820 px, stacked controls share a row. Display equations shrink to at most 55% before scrolling. `HeatmapSelect` draws smaller cells, so its labels and pointer positions stay accurate, and `ThreeWidget` narrows its scene. Cards can grow to 2200 px before they scroll internally.

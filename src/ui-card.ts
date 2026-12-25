@@ -30,6 +30,8 @@ const paths = {
   code: '<path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/>',
   download: '<path d="M12 3v12m-5-5 5 5 5-5M3 16v3a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"/>',
   reload: '<path d="M3 12a9 9 0 1 1 3 6.7M3 4v8h8"/>',
+  previous: '<path d="m15 5-7 7 7 7"/>',
+  next: '<path d="m9 5 7 7-7 7"/>',
   maximize: '<path d="M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6"/>',
   minimize: '<path d="M3 9h6V3m6 0v6h6M3 15h6v6m6 0v-6h6"/>',
 };
@@ -47,18 +49,44 @@ function setIcon(node: HTMLButtonElement, icon: keyof typeof paths) {
   node.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[icon]}</svg>`;
 }
 
+// Lessons on the page, so full screen can move between them.
+const lessons = new Map<HTMLElement, (expanded: boolean) => void>();
+function lessonOrder() {
+  return [...lessons.keys()].filter(card => card.isConnected)
+    .sort((a, b) => a.compareDocumentPosition(b) & 4 /* DOCUMENT_POSITION_FOLLOWING */ ? -1 : 1);
+}
+
 function addExpandToggle(card: HTMLElement, controls: HTMLElement, signal: AbortSignal, syncLayout: (expanded: boolean) => void) {
   const doc = card.ownerDocument;
   const win = doc.defaultView!;
   let promoted = false;
   let returnFocus: HTMLElement | undefined;
+  const steps = element(controls, "div", "steps");
+  iconButton(steps, "previous", "Previous lesson (Left arrow)", signal, () => step(-1));
+  const place = element(steps, "span", "place");
+  iconButton(steps, "next", "Next lesson (Right arrow)", signal, () => step(1));
+  function step(by: number) {
+    const all = lessonOrder(), next = all[(all.indexOf(card) + by + all.length) % all.length];
+    if (!next || next === card || card.dataset.expanded !== "true") return;
+    returnFocus = undefined;
+    setExpanded(false);
+    // Leaving full screen should land on the lesson that was open.
+    next.scrollIntoView({ block: "nearest" });
+    lessons.get(next)?.(true);
+  }
   const toggle = iconButton(controls, "maximize", "Expand visualizer", signal, () => {
     setExpanded(card.dataset.expanded !== "true");
   });
   toggle.title = "Expand view (Esc to exit)";
   toggle.setAttribute("aria-pressed", "false");
   function onKey(event: KeyboardEvent) {
-    if (event.key !== "Escape" || event.defaultPrevented) return;
+    if (event.defaultPrevented) return;
+    if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      if (event.composedPath().some(node => "matches" in node && (node as Element).matches("input, pre, [role=separator]"))) return;
+      event.preventDefault();
+      return step(event.key === "ArrowLeft" ? -1 : 1);
+    }
+    if (event.key !== "Escape") return;
     event.preventDefault();
     setExpanded(false);
   }
@@ -76,6 +104,9 @@ function addExpandToggle(card: HTMLElement, controls: HTMLElement, signal: Abort
   function setExpanded(expanded: boolean) {
     if (expanded === (card.dataset.expanded === "true")) return;
     if (expanded) {
+      const all = lessonOrder();
+      steps.hidden = all.length < 2;
+      place.textContent = `${all.indexOf(card) + 1} / ${all.length}`;
       const active = (card.getRootNode?.() as Document | ShadowRoot | undefined)?.activeElement ?? doc.activeElement;
       returnFocus = active && active !== doc.body && "focus" in active ? active as HTMLElement : toggle;
       card.dataset.expanded = "true";
@@ -112,7 +143,9 @@ function addExpandToggle(card: HTMLElement, controls: HTMLElement, signal: Abort
       returnFocus = undefined;
     }
   }
-  return () => setExpanded(false);
+  lessons.set(card, setExpanded);
+  signal.addEventListener("abort", () => { if (lessons.get(card) === setExpanded) lessons.delete(card); }, { once: true });
+  return { exit: () => setExpanded(false), step };
 }
 
 type Notebook = Pick<VisualizerRecord, "id" | "revision" | "title" | "routeSlug" | "file">;
@@ -194,8 +227,8 @@ function mountNotebook(body: HTMLElement, bar: HTMLElement, dot: HTMLElement, st
     source.setAttribute("aria-expanded", "false");
   }
   // Unwind the top layer before the frame's abort handler removes the notebook.
-  signal.addEventListener("abort", () => exitExpanded(), { once: true });
-  const frame = mountMarimoFrame(body, { ...record, store, signal, openSettings, onEscape: () => exitExpanded(), onState(state) {
+  signal.addEventListener("abort", () => expand.exit(), { once: true });
+  const frame = mountMarimoFrame(body, { ...record, store, signal, openSettings, onEscape: () => expand.exit(), onStep: by => expand.step(by), onState(state) {
     dot.dataset.state = state;
     dot.title = `Notebook: ${state}`;
   } });
@@ -225,7 +258,7 @@ function mountNotebook(body: HTMLElement, bar: HTMLElement, dot: HTMLElement, st
   source.setAttribute("aria-controls", drawer.id);
   source.setAttribute("aria-expanded", "false");
   element(source, "span", "source-label", "Source");
-  const reload = iconButton(controls, "reload", "Reload", signal, frame.reload);
+  const reload = iconButton(controls, "reload", "Reset all controls", signal, frame.reload);
   store.subscribe(signal, ({ settings, loaded }) => {
     reload.hidden = !loaded || !settings.trustLocalPython;
     source.hidden = !settings.includeCode;
@@ -246,7 +279,7 @@ function mountNotebook(body: HTMLElement, bar: HTMLElement, dot: HTMLElement, st
       if (!signal.aborted) feedback.textContent = message(error);
     } finally { if (!signal.aborted) download.disabled = false; }
   });
-  const exitExpanded = addExpandToggle(body, controls, signal, frame.syncLayout);
+  const expand = addExpandToggle(body, controls, signal, frame.syncLayout);
   signal.addEventListener("abort", () => { closeSource(); controls.remove(); feedback.remove(); drawer.remove(); }, { once: true });
 }
 

@@ -3,7 +3,7 @@ import type { TSchema } from "typebox";
 import { DEFAULT_PACKAGES, MAX_CODE_BYTES, MAX_PACKAGES_PER_CALL, MAX_SUMMARY_LENGTH, MAX_TITLE_LENGTH,
   RPC_OPS, TOOL_NAMES, TOPICS, isValidVisualizerId, normalizePackageList,
   type MarimoToolDetails, type PluginSettings, type PluginStateSnapshot } from "./contract.ts";
-import { applyExactEdit, lineWindow, positive } from "./edits.ts";
+import { applyExactEdit, lineWindow, positive, withoutHelpers } from "./edits.ts";
 import { buildTeacherInstructions, getWidgetHelp } from "./instructions.ts";
 import { MarimoRuntime } from "./marimo-server.ts";
 import { Store } from "./store.ts";
@@ -12,7 +12,7 @@ const objSchema = (properties: Record<string, unknown>, required: string[] = [])
   (required.length ? { type: "object", properties, required } : { type: "object", properties }) as unknown as TSchema;
 const title = { type: "string", minLength: 1, maxLength: MAX_TITLE_LENGTH };
 const summary = { type: "string", minLength: 1, maxLength: MAX_SUMMARY_LENGTH };
-const code = { type: "string", description: "Marimo Python cells or complete notebook, without Markdown fences." };
+const code = { type: "string", description: 'Plain Python cells split by "# %%", or a complete marimo notebook.' };
 const packages = { type: "array", items: { type: "string" }, maxItems: MAX_PACKAGES_PER_CALL, minItems: 1 };
 const visualizerId = { type: "string" };
 const revision = { type: "integer", minimum: 1 };
@@ -87,6 +87,8 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
   function requireStopped() {
     if (settings.trustLocalPython || !suspendVerified || !runtime.safeToRelease) throw new Error("Turn off local Python and wait for shutdown before notebook maintenance. After an unclean stop, restart the computer.");
   }
+  // The last source that failed validation in each chat, so the teacher can send a small fix.
+  const drafts = new Map<string, { title: unknown; summary: unknown; packages: unknown; code: string; base?: { id: string; revision: number } }>();
   function owned(key: unknown, chatId: string) {
     const value = id(key);
     const record = store.listVisualizers().find(item => item.id === value && item.sessionId === chatId);
@@ -96,8 +98,15 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
 
   async function save(input: unknown, sessionId: string, update: boolean, signal: AbortSignal) {
     signal.throwIfAborted();
-    const args = object(input);
-    const previous = update ? owned(args.visualizerId, sessionId) : undefined;
+    let args = object(input);
+    const failed = update && args.visualizerId === "draft" ? drafts.get(sessionId) : undefined;
+    if (update && args.visualizerId === "draft") {
+      if (!failed) throw new Error("There is no failed draft in this chat. Create or read a visualizer first.");
+      if (args.edit !== undefined && args.code !== undefined) throw new Error("Use either edit or code, not both");
+      args = { title: args.title ?? failed.title, summary: args.summary ?? failed.summary, packages: args.packages ?? failed.packages,
+        code: args.edit === undefined ? args.code : applyExactEdit(failed.code, args.edit), visualizerId: failed.base?.id, expectedRevision: failed.base?.revision };
+    }
+    const previous = update && (!failed || failed.base) ? owned(args.visualizerId, sessionId) : undefined;
     if (previous && previous.revision !== positive(args.expectedRevision, "expectedRevision")) throw new Error("Stale revision. Read the latest revision and retry.");
     const title = text(args.title === undefined ? previous?.title : args.title, "title", MAX_TITLE_LENGTH);
     const summary = text(args.summary === undefined ? previous?.summary : args.summary, "summary", MAX_SUMMARY_LENGTH);
@@ -119,7 +128,11 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
     }
     const validation = await runtime.validateCode(code, signal);
     signal.throwIfAborted();
-    if (!validation.ok) return { validation };
+    if (!validation.ok) {
+      drafts.set(sessionId, { title, summary, packages: args.packages, code: raw, base: previous && { id: previous.id, revision: previous.revision } });
+      return { validation };
+    }
+    drafts.delete(sessionId);
     const draft = { title, summary, code, packages };
     const record = previous ? store.updateVisualizer(previous.id, draft, previous.revision) : store.createVisualizer({ ...draft, sessionId });
     ctx.events.emit(previous ? TOPICS.visualizerUpdated : TOPICS.visualizerCreated, record);
@@ -128,11 +141,10 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
 
   unregister.push(ctx.registerTools({ agents, create({ chatId }) {
     const write = (update: boolean) => async (_callId: string, input: unknown, signal?: AbortSignal) => {
-      const tool = update ? TOOL_NAMES.update : TOOL_NAMES.visualize;
       const { record, validation } = await save(input, chatId, update, signal ? AbortSignal.any([active, signal]) : active);
       if (!record) {
         const { stage, error } = validation;
-        return result(`Validation failed (${stage}): ${error}\nFix the code and call ${tool} again.`, { stage, error });
+        return result(`Validation failed (${stage}): ${error}\nFix it with ${TOOL_NAMES.update}: visualizerId "draft" and one edit {before, after}. The draft is kept, so don't resend the lesson.`, { stage, error });
       }
       const details: MarimoToolDetails = { visualizerId: record.id, revision: record.revision, title: record.title,
         summary: record.summary, file: record.file, routeSlug: record.routeSlug, packages: record.packages,
@@ -140,14 +152,15 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
       const warnText = validation.warnings.length
         ? `\nQuality checks (consider fixing via ${TOOL_NAMES.update}):\n- ${validation.warnings.join("\n- ")}`
         : "";
-      return result(`${update ? "Updated" : "Created"} “${record.title}” (ID ${record.id}, revision ${record.revision}).${warnText}`, details);
+      const checks = `\nVerified: it runs, layout rules pass${validation.sliders ? `, ${validation.sliders} slider${validation.sliders === 1 ? "" : "s"} moved end to end` : ""}.`;
+      return result(`${update ? "Updated" : "Created"} “${record.title}” (ID ${record.id}, revision ${record.revision}).${checks}${warnText}`, details);
     };
     return [
       { name: TOOL_NAMES.visualize, label: "Interactive marimo visualizer",
         description: "Create a validated interactive Python notebook in this chat. Requires trusted local execution.",
         parameters: objSchema({ title, summary, code, packages }, ["title", "summary", "code"]), execute: write(false) },
-      { name: TOOL_NAMES.update, label: "Update marimo visualizer", description: "Update at expectedRevision using code or one unique literal {before,after} edit. A revision may reset controls.",
-        parameters: objSchema({ visualizerId, expectedRevision: revision, edit: objSchema({ before: { type: "string", minLength: 1 }, after: { type: "string" } }, ["before", "after"]), code, title, summary, packages }, ["visualizerId", "expectedRevision"]), execute: write(true) },
+      { name: TOOL_NAMES.update, label: "Update marimo visualizer", description: "Change a saved lesson with one unique literal {before,after} edit, or code. Give expectedRevision, except when visualizerId is \"draft\" (the last failed attempt).",
+        parameters: objSchema({ visualizerId, expectedRevision: revision, edit: objSchema({ before: { type: "string", minLength: 1 }, after: { type: "string" } }, ["before", "after"]), code, title, summary, packages }, ["visualizerId"]), execute: write(true) },
       { name: TOOL_NAMES.read, label: "Read marimo visualizer", description: "Read source in this chat, optionally by revision or line window.",
         parameters: objSchema({ visualizerId, revision, startLine: revision, lineCount: { ...revision, maximum: 200 } }, ["visualizerId"]), async execute(_callId, input, signal) {
           active.throwIfAborted(); signal?.throwIfAborted();
@@ -155,7 +168,7 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
           const current = owned(args.visualizerId, chatId);
           const { code, ...record } = args.revision === undefined ? store.getVisualizerWithSource(current.id)
             : store.readRevisionSource(current.id, positive(args.revision, "revision"));
-          if (args.startLine === undefined && args.lineCount === undefined) return result(`${JSON.stringify(record)}\n${code}`, record);
+          if (args.startLine === undefined && args.lineCount === undefined) return result(`${JSON.stringify(record)}\n${withoutHelpers(code)}`, record);
           const { code: selection, ...range } = lineWindow(code, args.startLine, args.lineCount);
           const details = { ...record, ...range };
           return result(`${JSON.stringify(details)}\n${selection}`, details);

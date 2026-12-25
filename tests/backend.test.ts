@@ -100,29 +100,24 @@ with patch.object(time, 'monotonic', lambda: now), patch.object(_vf_changed, 'wa
 
 test("teacher prompt stays compact and routes concepts to specific widgets", () => {
   const routes = [
-    /coefficients.*TangleLatex.*55 visible chars.*committed_values ghost curve/,
-    /derivations.*FormulaAnimation/, /angle.*CircularSlider.*CircularRangeSlider/,
-    /trajectory.*ChartPuck/, /mazes.*GridDraw/, /PageRank.*EdgeDraw/,
-    /clusters.*regression.*ScatterWidget/, /sketched curve.*SplineDraw.*BezierCurve/,
-    /kernel.*HeatmapSelect/, /SVD.*lh_compare/, /sound.*mo\.audio/,
-    /Simpson.*mo\.ui\.altair_chart brush.*lh_table/, /Markov.*mo\.ui\.matrix/,
-    /Monte Carlo.*TangleDistribution.*mo\.state buttons/,
-    /3D structure only.*ThreeWidget.*else 2D/, /many features.*ParallelCoordinates/, /ordering.*SortableList/,
-    /thresholds.*mo\.stat.*mo\.callout.*caption/, /intervals.*mo\.ui\.range_slider/,
-    /counts.*mo\.ui\.number/, /one value.*mo\.ui\.slider/, /Every slider position must visibly change a chart/, /Slow fits.*@mo\.cache.*mo\.lazy.*mo\.ui\.form/,
+    /equation: TangleLatex/, /derivation: FormulaAnimation/, /angle: CircularSlider/, /drag things on a map: lh_board/,
+    /drag on a chart: ChartPuck/, /maze: GridDraw/, /graph: EdgeDraw/, /clusters, classifier: ScatterWidget/, /sketched curve: SplineDraw, BezierCurve/,
+    /field, kernel: HeatmapSelect/, /images: lh_compare/, /sound: mo\.audio/, /subgroups: mo\.ui\.altair_chart/, /matrix: mo\.ui\.matrix/,
+    /prior: TangleDistribution/, /true 3D only: ThreeWidget/, /many features: ParallelCoordinates/, /order: SortableList/,
+    /number: mo\.ui\.slider, mo\.ui\.number, mo\.ui\.range_slider/,
   ];
   for (const preferOverDemo of [true, false]) {
     const prompt = buildTeacherInstructions({ ...DEFAULT_SETTINGS, preferOverDemo });
-    assert.ok(prompt.length <= 2750, `${prompt.length} characters`);
-    assert.match(prompt, /expectedRevision.*unique literal edit:\{before,after\} or code/);
-    assert.match(prompt, /Preinstalled:.*numpy.*wigglystuff/);
-    assert.match(prompt, /never display inside if\/else/);
+    assert.ok(prompt.length <= 1400, `${prompt.length} characters`);
+    assert.match(prompt, /plain Python cells split by "# %%"/);
+    assert.match(prompt, /Fix a failed draft with a small edit, not a rewrite/);
+    // Rules the plugin applies or checks itself must not cost standing tokens.
+    assert.doesNotMatch(prompt, /@app\.cell|return tuples|n_jobs|mo\.cache|anywidget|import marimo|if\/else/);
     assert.ok(prompt.includes("marimo_visualize"));
     assert.equal(prompt.includes("ALWAYS call `marimo_visualize` instead of the built-in `demo`"), preferOverDemo);
     for (const route of routes) assert.match(prompt, route);
-    assert.match(prompt, /Always call marimo_widget_help before unfamiliar widgets/);
-    assert.match(prompt, /Fix axis ranges while scrubbing/);
-    assert.match(prompt, /lh_plotly.*selectable=True/);
+    assert.match(prompt, /Before a CamelCase widget or lh_board, ask marimo_widget_help/);
+    assert.match(prompt, /fixed axis ranges/);
   }
 });
 
@@ -196,7 +191,7 @@ test("normalization preserves prose, existing definitions and dependencies", () 
   const interpolated = normalizeNotebookSource('@app.cell\ndef _():\n    f"Theme: {lh_dark()}"\n    return');
   assert.match(interpolated.code, /def _\(lh_dark\):/);
   for (const language of ["", "py", "python"]) {
-    assert.equal(normalizeNotebookSource(`\ufeff  \`\`\`${language}\r\nx = 1\r\n\`\`\`  `).code, "x = 1");
+    assert.match(normalizeNotebookSource(`\ufeff  \`\`\`${language}\r\nx = 1\r\n\`\`\`  `).code, /@app\.cell\ndef _\(\):\n    x = 1\n    return x,/);
   }
   const source = `import marimo
 app = marimo.App(
@@ -355,7 +350,7 @@ test("activation, validation retry, update, read, sample, instructions and idemp
     events: { emit(topic: string) { events.push(topic); }, on() { return () => {}; } },
   } satisfies Partial<PluginBackendContext>;
   const normalize = t.mock.method(MarimoRuntime.prototype, "normalizeCode", async (raw: string) => normalizeNotebookSource(raw));
-  const validate = t.mock.method(MarimoRuntime.prototype, "validateCode", async (code: string) => code === "broken"
+  const validate = t.mock.method(MarimoRuntime.prototype, "validateCode", async (code: string) => /\bbroken\b/.test(code)
     ? { ok: false, stage: "runtime", error: "NameError", warnings: [], durationMs: 1 }
     : { ok: true, warnings: [], durationMs: 10 });
   const dispose = activate(ctx as Partial<PluginBackendContext> as PluginBackendContext);
@@ -441,9 +436,12 @@ test("activation, validation retry, update, read, sample, instructions and idemp
     await assert.rejects(invoke(TOOL_NAMES.installPackage, { packages: ["-U"] }), /Invalid/);
     const failed = await call("\ufeffbroken");
     assert.deepEqual(failed.details, { error: "NameError", stage: "runtime" });
-    assert.match(JSON.stringify(failed.content), /Fix the code and call marimo_visualize again/);
+    assert.match(JSON.stringify(failed.content), /visualizerId \\"draft\\" and one edit/);
     assert.deepEqual(new Store(ctx.dataDirectory).listVisualizers(), []);
-    const { details } = await call(draft.code);
+    // The failed source is kept: one edit finishes the lesson without sending it again.
+    await assert.rejects(tools!.create({ chatId: "other-chat", agent: "practice" }).find(t => t.name === TOOL_NAMES.update)!.execute("x", { visualizerId: "draft", edit: { before: "a", after: "b" } }), /no failed draft/);
+    const { details } = await invoke(TOOL_NAMES.update, { visualizerId: "draft", edit: { before: "broken", after: "lh_palette()" } });
+    await assert.rejects(invoke(TOOL_NAMES.update, { visualizerId: "draft", edit: { before: "a", after: "b" } }), /no failed draft/);
     assert.ok(isMarimoToolDetails(details));
     const visualizerId = details.visualizerId;
     await invoke(TOOL_NAMES.update, { visualizerId, expectedRevision: 1, code: "broken" });
@@ -633,6 +631,7 @@ def _():
     assert 'LH_TEST_API_KEY' not in os.environ and 'LH_MARIMO_SECRET' not in os.environ
     assert os.environ['MPLBACKEND'] == 'Agg' and os.environ['PYTHONIOENCODING'] == 'utf-8'
     assert b'\\r\\r\\n' not in open(sys.argv[0], 'rb').read()
+    go.Figure()
     return
 `).replaceAll("\n", "\r\n");
       for (let i = 0; i < 2; i++) {
@@ -898,8 +897,9 @@ def _():
 def _():
     import plotly.graph_objects as go
     _f = go.Figure(go.Scatter3d(x=[0, 1], y=[0, 1], z=[0, 1]))
-    lh_plotly(_f)
+    _shown = lh_plotly(_f)
     assert (_f.layout.margin.l, _f.layout.margin.r, _f.layout.margin.b) == (0, 0, 0)
+    _shown
     return`);
       assert.ok(solid.ok, solid.error);
 
@@ -922,9 +922,25 @@ def _(g, go, lh_pane, lh_plotly):
     _f.update_yaxes(range=[0, 5], scaleanchor="x", scaleratio=1)
     lh_pane(lh_plotly(_f), "right")
     return`);
-      assert.equal(loneSquare.ok, false);
-      assert.equal(loneSquare.stage, "layout");
-      assert.match(loneSquare.error ?? "", /\[fill-wide-stage\]/);
+      assert.ok(loneSquare.ok, loneSquare.error);
+
+      const hidden = await check("s = mo.ui.slider(1, 3)\n# %%\nif s.value > 1:\n    mo.md('big')\nelse:\n    mo.md('small')");
+      assert.match(hidden.error ?? "", /\[hidden-output\]/);
+      const parallel = await check("m = LogisticRegression(n_jobs=-1)\nmo.md(str(m))");
+      assert.match(parallel.error ?? "", /\[single-job\]/);
+      const silent = await check("x = 1");
+      assert.equal(silent.stage, "layout");
+      assert.match(silent.error ?? "", /\[nothing-shown\]/);
+      const loose = await check("a = mo.ui.slider(1, 9)\nb = mo.ui.slider(1, 9)\nlh_plotly(go.Figure(go.Bar(x=['p', 'q'], y=[a.value, b.value])))");
+      assert.ok(loose.ok, loose.error);
+      assert.equal(loose.sliders, 2);
+      assert.equal(loose.warnings.filter(text => text.includes("[free-axes]")).length, 1, "one note per axis, not per slider");
+      const board = await check(`board = lh_board(points={"Start": (1, 1), "Goal": (8, 5)}, boxes=[(3, 2, 5, 4)], xlim=(0, 10), ylim=(0, 6), label="Drag the start or goal")
+start, goal = board.points["Start"], board.points["Goal"]
+board.draw([dict(x=[start[0], goal[0]], y=[start[1], goal[1]], name="Path")])
+# %%
+lh_metrics({"Distance": f"{math.dist(board.points['Start'], board.points['Goal']):.2f} m"})`);
+      assert.ok(board.ok, board.error);
 
       const hiddenAnim = await check(`@app.cell
 def _():
@@ -1150,7 +1166,7 @@ def _(go, lh_pane, lh_plotly, mat):
       assert.ok(log.length <= 1800);
       assert.match(log,/\/r\/<cap>\/nb token=<redacted> secret=<redacted>/);
       assert.ok(!log.includes(cap) && !log.includes(secret) && !log.includes("abc123") && !log.includes("def456"));
-      const result = await runtime.validateCode(header + cell("x", "", "42"));
+      const result = await runtime.validateCode(header + "\n\n@app.cell\ndef _():\n    x = 42\n    [x]\n    return\n");
       assert.ok(result.ok, result.error);
       const recovered = await runtime.ensureStarted();
       assert.equal(recovered.phase, "ready");

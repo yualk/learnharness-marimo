@@ -182,6 +182,23 @@ def _(go):
 '''
 
 
+# What a model writes: no imports, decorators, arguments, returns or layout wiring.
+PLAIN = '''weight = mo.ui.slider(0, 6, value=2, label="Pull", show_value=True)
+weight
+# %%
+board = lh_board(points={"A": (2, 2), "B": (8, 7)}, boxes=[(4, 6, 0, 3)], snap=1, label="Forces")
+mo.vstack([mo.md("Drag A, B or the block."), board])
+# %%
+a, b = np.array(board.points["A"]), np.array(board.points["B"])
+board.draw([dict(x=[a[0], b[0]], y=[a[1], b[1]])], heat=np.arange(100).reshape(10, 10))
+gap = float(np.hypot(*(b - a)))
+# %%
+fig = go.Figure(go.Bar(x=["Distance", "Pull"], y=[gap, weight.value]))
+fig.update_yaxes(range=[0, 14], title="Value")
+mo.vstack([lh_plotly(fig), mo.md(f"Distance: {gap:.2f}")])
+'''
+
+
 def visible(frame, selector):
     node = frame.locator(selector).first
     node.wait_for(state="visible")
@@ -348,6 +365,52 @@ def balance_marks(frame):
         raise AssertionError('Reset view did not restore the first camera')
 
 
+def plain_marks(frame):
+    page = frame.page
+    frame.get_by_text('Distance: 7.81', exact=True).wait_for()
+    slider = frame.locator('marimo-slider [role=slider]')
+    pin, chart = visible(frame, '.lh-board g[data-key=A]'), visible(frame, 'marimo-plotly')
+    if not frame.evaluate('''() => document.querySelector('marimo-plotly').getBoundingClientRect().left > innerWidth * .3'''):
+        raise AssertionError('the chart is not beside the board')
+    # One unit left with the keyboard, then a drag of the block: only the point changes the distance.
+    pin.focus()
+    pin.press('ArrowLeft')
+    frame.get_by_text('Distance: 8.60', exact=True).wait_for()
+    board, box = frame.locator('.lh-board svg').bounding_box(), pin.locator('circle').nth(1).bounding_box()
+    x, y, unit = box['x'] + box['width'] / 2, box['y'] + box['height'] / 2, board['width'] / 10
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 3 * unit, y - 5 * unit, steps=8)
+    page.mouse.up()
+    frame.get_by_text('Distance: 4.00', exact=True).wait_for()
+    frame.get_by_role('button', name='Play through every value').click()
+    expect(slider).to_have_attribute('aria-valuenow', '6', timeout=20000)
+    frame.get_by_role('button', name='Play through every value').wait_for()
+    # Reset keeps the old lesson on screen until the fresh one replaces it.
+    page.get_by_role('button', name='Reset all controls').click()
+    page.wait_for_function("document.querySelectorAll('iframe').length === 2")
+    page.wait_for_function("document.querySelectorAll('iframe').length === 1")
+    fresh = frame_of(page)
+    fresh.get_by_text('Distance: 7.81', exact=True).wait_for()
+    expect(fresh.locator('marimo-slider [role=slider]')).to_have_attribute('aria-valuenow', '2')
+    # Arrow keys walk the lessons in full screen, from the page and from inside a lesson.
+    page.evaluate('void mountAgain()')
+    page.get_by_role('button', name='Expand visualizer').first.click()
+    place = page.locator('[data-expanded=true] .lh-marimo-place')
+    expect(place).to_have_text('1 / 2')
+    page.keyboard.press('ArrowRight')
+    expect(place).to_have_text('2 / 2')
+    # Opening a lesson in full screen starts it even if it was still off screen.
+    loaded = page.locator('[data-expanded=true] iframe.lh-marimo-loaded')
+    loaded.wait_for()
+    second = loaded.element_handle().content_frame()
+    second.get_by_text('Drag A, B or the block.').click()
+    page.keyboard.press('ArrowLeft')
+    expect(place).to_have_text('1 / 2')
+    page.keyboard.press('Escape')
+    expect(page.locator('[data-expanded=true]')).to_have_count(0)
+
+
 # Record production CSP rejections too: a blocked CDN attempt must not count as a clean offline render.
 MONITOR = '''
 window.offlineViolations = [];
@@ -394,6 +457,7 @@ def check(browser, boot, request, name, source, marks):
         mount(page, boot, item, 'light')
         frame = frame_of(page)
         marks(frame)
+        frame = frame_of(page)
         frame.evaluate('async () => { await document.fonts.ready; await new Promise(requestAnimationFrame); }')
         for current in page.frames:
             errors.extend(f'CSP: {rule} {host}' for rule, host in current.evaluate('window.offlineViolations || []'))
@@ -422,7 +486,7 @@ def main():
     os.environ.update(UV_OFFLINE='1', UV_PYTHON_DOWNLOADS='never', PIP_NO_INDEX='1')
     groups = [('math', MATH, math_marks), ('drawing', DRAW, drawing_marks), ('controls', CONTROLS, control_marks),
               ('charts', CHARTS, chart_marks), ('media', MEDIA, media_marks), ('native', NATIVE, native_marks),
-              ('narrow', NARROW, narrow_marks), ('balance', BALANCE, balance_marks)]
+              ('narrow', NARROW, narrow_marks), ('balance', BALANCE, balance_marks), ('plain', PLAIN, plain_marks)]
     failed = False
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw, shell_server() as port:
         with backend(HERE.parents[1], data, Path(tmp) / 'backend.stderr') as (boot, request), \

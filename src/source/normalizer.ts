@@ -1,3 +1,6 @@
+import { ASSEMBLER_PY } from "./assembler.ts";
+import { BOARD_PY } from "./board.ts";
+
 const helpers = {
   lh_dark: `    def lh_dark():
         import marimo as _mo
@@ -183,6 +186,7 @@ const helpers = {
                 'return () => { model.off("change:after_src", onAfter); model.off("change:after_label", onLabel); }; }'
             )
         return mo.ui.anywidget(_LHCompare(before_src=_uri(b_arr), after_src=_uri(after), before_label=str(before_label), after_label=str(after_label), aspect=f"{w} / {h}", position=float(value)))`,
+  lh_board: BOARD_PY,
   lh_scatter_xy: `    def lh_scatter_xy(w):
         import numpy as np
         if not w.data:
@@ -212,7 +216,7 @@ const colors = `    def _lh_colors(dark):
 
 // Embedded in the existing Python process. Only parse/symtable/tokenize; never execute the input.
 // Keep bytes outside insertions, including comments, annotations, Unicode and string quote choices.
-export const NORMALIZER_PY = String.raw`
+export const NORMALIZER_PY = String.raw`${ASSEMBLER_PY}
 import ast as _lh_ast
 import bisect as _lh_bisect
 import io as _lh_io
@@ -422,6 +426,7 @@ def normalize_source(raw):
             return code, notices
         code = "\n".join(parts[1:-1])
         notices.append("stripped_fence")
+    code = _lh_assemble(code, notices)
     code = _lh_expand(code, notices)
     if len(code.encode("utf-8")) > 200000:
         raise ValueError("Normalized notebook exceeds 200000 bytes")

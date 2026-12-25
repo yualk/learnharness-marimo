@@ -1,0 +1,243 @@
+// Turns plain Python cells ("# %%" between them) into a marimo notebook.
+// Everything this writes is something the teacher no longer has to know, spend tokens on or get wrong.
+export const ASSEMBLER_PY = String.raw`
+import builtins as _lh_builtins
+import re as _lh_re
+import sys as _lh_sys
+_LH_MODULES = {"mo": "import marimo as mo", "np": "import numpy as np", "pd": "import pandas as pd",
+    "go": "import plotly.graph_objects as go", "px": "import plotly.express as px", "alt": "import altair as alt",
+    "nx": "import networkx as nx", "make_subplots": "from plotly.subplots import make_subplots", "math": "import math"}
+_LH_WIDGETS = set("""BezierCurve ChartPuck CircularRangeSlider CircularSlider EdgeDraw FormulaAnimation GridDraw
+    HeatmapSelect ParallelCoordinates PlaySlider ScatterWidget SortableList SplineDraw TangleChoice TangleDistribution
+    TangleLatex TangleSlider ThreeWidget""".split())
+_LH_CANVASES = {"BezierCurve", "ChartPuck", "EdgeDraw", "GridDraw", "HeatmapSelect", "ScatterWidget", "SplineDraw", "lh_board"}
+_LH_BOARD_WIDTH = ', width="min(46vw, var(--lh-board-height, 34rem))"'
+
+def _lh_splice(src, edits):
+    for a, b, text in sorted(edits, reverse=True):
+        src = src[:a] + text + src[b:]
+    return src
+
+class _LHCell:
+    def __init__(self, src):
+        ast = _lh_ast
+        self.src = src
+        self.tree = ast.parse(src)
+        self.lines = src.split("\n")
+        self.starts = [0]
+        for line in self.lines:
+            self.starts.append(self.starts[-1] + len(line) + 1)
+        table = _lh_symtable.symtable(src, "<cell>", "exec")
+        self.defs, self.refs = [], set()
+        for n in self.tree.body:
+            self._scan(n, frozenset())
+        self.defs = list(dict.fromkeys(self.defs))
+        stack = list(table.get_children())
+        while stack:
+            tab = stack.pop()
+            self.refs.update(s.get_name() for s in tab.get_symbols() if s.is_referenced() and s.is_global())
+            stack.extend(tab.get_children())
+        self.bare = self._bare()
+
+    def _scan(self, n, hidden):
+        # symtable reports comprehension variables as cell names since Python 3.12, so bindings are read here.
+        ast = _lh_ast
+        if isinstance(n, ast.Name):
+            if n.id not in hidden:
+                self.refs.add(n.id) if isinstance(n.ctx, ast.Load) else self.defs.append(n.id)
+            return
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            self.defs.append(n.name)
+            args = getattr(n, "args", None)
+            for part in [*n.decorator_list, *getattr(n, "bases", []), *([*args.defaults, *filter(None, args.kw_defaults)] if args else [])]:
+                self._scan(part, hidden)
+            return
+        if isinstance(n, (ast.Import, ast.ImportFrom)):
+            self.defs += [(a.asname or a.name).split(".")[0] for a in n.names]
+            return
+        if isinstance(n, ast.Lambda):
+            return
+        if isinstance(n, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            hidden = hidden | {x.id for g in n.generators for x in ast.walk(g.target) if isinstance(x, ast.Name)}
+        if isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name):
+            self.refs.add(n.target.id)
+        for child in ast.iter_child_nodes(n):
+            self._scan(child, hidden)
+
+    def _bare(self):
+        ast = _lh_ast
+        owned = {id(n.value) for n in ast.walk(self.tree) if isinstance(n, ast.Attribute)}
+        return {n.id for n in ast.walk(self.tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and id(n) not in owned}
+
+    def at(self, line, col):
+        # AST columns count UTF-8 bytes.
+        return self.starts[line - 1] + len(self.lines[line - 1].encode()[:col].decode())
+
+    def span(self, node):
+        return self.at(node.lineno, node.col_offset), self.at(node.end_lineno, node.end_col_offset)
+
+    def controls(self):
+        """Top-level names that hold an interactive control."""
+        ast, found = _lh_ast, {}
+        for n in self.tree.body:
+            if not (isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)):
+                continue
+            for call in (c for c in ast.walk(n.value) if isinstance(c, ast.Call)):
+                f = call.func
+                root = f.value if isinstance(f, ast.Attribute) and f.attr == "from_callback" else f
+                if isinstance(root, ast.Name) and (root.id in _LH_WIDGETS or root.id in ("lh_board", "lh_compare")):
+                    found[n.targets[0].id] = root.id
+                elif isinstance(f, ast.Attribute) and isinstance(f.value, ast.Attribute) and _lh_attr(f.value, "mo", "ui") and f.attr != "anywidget":
+                    found.setdefault(n.targets[0].id, f.attr)
+        return found
+
+def _lh_hoist_imports(cells):
+    """One import cell: repeated imports are otherwise a duplicate-definition error."""
+    ast, seen, out = _lh_ast, [], []
+    for cell in cells:
+        edits = []
+        for n in cell.tree.body:
+            if not isinstance(n, (ast.Import, ast.ImportFrom)):
+                continue
+            for a in n.names:
+                line = ast.unparse(ast.Import([a]) if isinstance(n, ast.Import) else ast.ImportFrom(n.module, [a], n.level))
+                if line not in seen:
+                    seen.append(line)
+            a, b = cell.span(n)
+            tail = _lh_re.match(r"[ \t]*;[ \t]*", cell.src[b:])
+            edits.append((a, b + (tail.end() if tail else 0), ""))
+        out.append(_LHCell(_lh_splice(cell.src, edits).strip("\n")) if edits else cell)
+    return seen, out
+
+def _lh_split_reads(cells):
+    """A control's value is only readable in a later cell, so start one where the first read happens."""
+    ast, out, queue = _lh_ast, [], list(cells)
+    while queue:
+        cell = queue.pop(0)
+        names, seen = cell.controls(), set()
+        for n in cell.tree.body:
+            reads = {x.value.id for x in ast.walk(n) if isinstance(x, ast.Attribute) and isinstance(x.ctx, ast.Load)
+                     and isinstance(x.value, ast.Name) and x.attr not in ("from_callback", "form", "batch", "set_image", "set_after", "draw")}
+            if reads & seen and not isinstance(n, (ast.FunctionDef, ast.ClassDef)):
+                at = cell.at(min([n.lineno] + [d.lineno for d in getattr(n, "decorator_list", [])]), 0) if n.col_offset == 0 else cell.span(n)[0]
+                out.append(_LHCell(cell.src[:at].rstrip("; \t\n")))
+                queue.insert(0, _LHCell(cell.src[at:]))
+                break
+            if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and n.targets[0].id in names:
+                seen.add(n.targets[0].id)
+        else:
+            out.append(cell)
+    return out
+
+def _lh_wrap_widgets(cell):
+    ast, edits = _lh_ast, []
+    for n in cell.tree.body:
+        if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call):
+            f = n.value.func
+            root = f.value if isinstance(f, ast.Attribute) and f.attr == "from_callback" else f
+            if isinstance(root, ast.Name) and root.id in _LH_WIDGETS:
+                a, b = cell.span(n.value)
+                edits += [(a, a, "mo.ui.anywidget("), (b, b, ")")]
+    return _LHCell(_lh_splice(cell.src, edits)) if edits else cell
+
+def _lh_localize(cells):
+    """fig, i or x reused in several cells become private to each cell, unless another cell needs them."""
+    ast, owners = _lh_ast, {}
+    for i, cell in enumerate(cells):
+        for name in cell.defs:
+            owners.setdefault(name, []).append(i)
+    for name, where in owners.items():
+        if len(where) < 2 or name.startswith("_") or any(name in c.refs for i, c in enumerate(cells) if i not in where):
+            continue
+        plans = []
+        for i in where:
+            cell = cells[i]
+            nodes = [n for n in ast.walk(cell.tree) if isinstance(n, ast.Name) and n.id == name]
+            other = any((isinstance(n, ast.arg) and n.arg == name) or getattr(n, "name", None) == name or
+                        (isinstance(n, ast.alias) and (n.asname or n.name) == name) or
+                        (isinstance(n, (ast.Global, ast.Nonlocal)) and name in n.names) for n in ast.walk(cell.tree))
+            quoted = _lh_sys.version_info < (3, 12) and any(n in nodes for s in ast.walk(cell.tree) if isinstance(s, ast.JoinedStr) for n in ast.walk(s))
+            # A read before the first assignment would need the other cell's value.
+            first = min(nodes, key=lambda n: cell.span(n)) if nodes else None
+            order = next((n for n in cell.tree.body if any(x in nodes for x in ast.walk(n))), None)
+            early = order is not None and isinstance(order, (ast.Expr, ast.AugAssign))
+            if other or quoted or first is None or early or "_" + name in cell.refs | set(cell.defs):
+                break
+            plans.append((i, [(*cell.span(n), "_" + name) for n in nodes]))
+        else:
+            for i, edits in plans:
+                cells[i] = _LHCell(_lh_splice(cells[i].src, edits))
+
+def _lh_show_controls(cells):
+    """A control nobody displays cannot be used. Show it where it is made."""
+    ast, shown = _lh_ast, set().union(*(c.bare for c in cells)) if cells else set()
+    for i, cell in enumerate(cells):
+        hidden = [n for n in cell.controls() if n not in shown and not n.startswith("_")]
+        if hidden and not isinstance(cell.tree.body[-1], ast.Expr):
+            view = hidden[0] if len(hidden) == 1 else "mo.hstack([" + ", ".join(hidden) + '], wrap=True, justify="start", gap=1.5)'
+            cells[i] = _LHCell(cell.src.rstrip() + "\n" + view)
+
+def _lh_pair_panes(cells):
+    """Put a drawing canvas beside the chart that reads it, without rebuilding the canvas."""
+    ast = _lh_ast
+    if any({"lh_pane", "tabs"} & {n.id if isinstance(n, ast.Name) else n.attr for n in ast.walk(c.tree) if isinstance(n, (ast.Name, ast.Attribute))} for c in cells):
+        return
+    left = [(i, {k for k, v in c.controls().items() if v in _LH_CANVASES or v == "matrix"}) for i, c in enumerate(cells)]
+    left = [(i, names) for i, names in left if names and isinstance(cells[i].tree.body[-1], ast.Expr) and names & cells[i].bare and "lh_plotly" not in cells[i].refs]
+    if len(left) != 1:
+        return
+    i, names = left[0]
+    reach = set(names)
+    right = []
+    for j in range(i + 1, len(cells)):
+        if reach & cells[j].refs:
+            reach |= set(cells[j].defs)
+            if "lh_plotly" in cells[j].refs and isinstance(cells[j].tree.body[-1], ast.Expr):
+                right.append(j)
+    if len(right) != 1:
+        return
+    for j, side in ((i, "left"), (right[0], "right")):
+        a, b = cells[j].span(cells[j].tree.body[-1].value)
+        cells[j] = _LHCell(_lh_splice(cells[j].src, [(a, a, "lh_pane("), (b, b, ', "' + side + '"' + (_LH_BOARD_WIDTH if side == "left" and "lh_board" in cells[j].refs else "") + ")")]))
+
+def _lh_cell_text(args, body, defs):
+    ast, keep = _lh_ast, set()
+    for n in ast.walk(ast.parse(body)):
+        if isinstance(n, (ast.Constant, ast.JoinedStr)) and n.end_lineno > n.lineno and (isinstance(n, ast.JoinedStr) or isinstance(n.value, (str, bytes))):
+            keep.update(range(n.lineno + 1, n.end_lineno + 1))
+    lines = [line if i in keep or not line.strip() else "    " + line for i, line in enumerate(body.split("\n"), 1)]
+    tail = "    return" + (" " + ", ".join(defs) + ("," if len(defs) == 1 else "") if defs else "")
+    return "@app.cell\ndef _(" + ", ".join(args) + "):\n" + "\n".join(lines) + "\n" + tail + "\n"
+
+def _lh_assemble(code, notices):
+    ast = _lh_ast
+    if _lh_re.search(r"^\s*@app\.|\bApp\s*\(|^\s*app\s*=", code, _lh_re.M):
+        return code
+    try:
+        cells = [_LHCell(part.strip("\n")) for part in _lh_re.split(r"(?m)^#[ \t]*%%.*$", code)]
+    except (SyntaxError, ValueError):
+        return code  # Validation reports the error against the source the teacher sent.
+    cells = [c for c in cells if c.tree.body]
+    if not cells:
+        return code
+    imports, cells = _lh_hoist_imports(cells)
+    cells = [c for c in cells if c.tree.body]
+    cells = _lh_split_reads(cells)
+    if not any("anywidget" in c.src for c in cells):
+        cells = [_lh_wrap_widgets(c) for c in cells]
+    _lh_localize(cells)
+    _lh_show_controls(cells)
+    _lh_pair_panes(cells)
+    known = {n for c in cells for n in c.defs}
+    bound = {(a.asname or a.name).split(".")[0] for line in imports for a in ast.parse(line).body[0].names}
+    for name in sorted(set().union(*(c.refs for c in cells)) - known - bound - set(dir(_lh_builtins))) if cells else []:
+        line = _LH_MODULES.get(name) or ("from wigglystuff import " + name if name in _LH_WIDGETS else "")
+        if line:
+            imports.append(line)
+            bound.add(name)
+    if imports:
+        cells.insert(0, _LHCell("\n".join(imports)))
+    owners = {n for c in cells for n in c.defs if not n.startswith("_")}
+    notices.append("assembled_cells")
+    return "\n\n".join(_lh_cell_text(sorted((c.refs - set(c.defs)) & owners), c.src, sorted(n for n in set(c.defs) if not n.startswith("_"))) for c in cells)
+`;

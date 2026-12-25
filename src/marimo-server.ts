@@ -409,16 +409,18 @@ html.lh-embed, .lh-embed body, .lh-embed #root, .lh-embed #App {
 /* Between phone and paired layouts, use the row beside short controls before pushing results down. */
 @media (min-width: 480px) and (max-width: 819px) {
   .lh-embed [data-lh-pane="left"] { width: 100% !important; }
-  .lh-embed [data-lh-pane="left"] > [style*="flex-flow: column"] {
+  .lh-embed [data-lh-pane="left"]:not([style*="lh-board"]) > [style*="flex-flow: column"] {
     flex-flow: row wrap !important; align-items: center !important; column-gap: 1.5rem !important;
   }
-  .lh-embed [data-lh-pane="left"] > [style*="flex-flow: column"] > * { flex: 0 1 auto; min-width: 0; }
-  .lh-embed [data-lh-pane="left"] > [style*="flex-flow: column"] > :is(
+  .lh-embed [data-lh-pane="left"]:not([style*="lh-board"]) > [style*="flex-flow: column"] > * { flex: 0 1 auto; min-width: 0; }
+  .lh-embed [data-lh-pane="left"]:not([style*="lh-board"]) > [style*="flex-flow: column"] > :is(
     :has(> marimo-slider, > marimo-range-slider, > marimo-number, > marimo-dropdown, > marimo-radio), .markdown, [style*="display: flex"]) {
     display: block; flex: 1 1 14rem !important;
   }
-  .lh-embed [data-lh-pane="left"] > [style*="flex-flow: column"] > [style*="display: flex"] { display: flex !important; }
+  .lh-embed [data-lh-pane="left"]:not([style*="lh-board"]) > [style*="flex-flow: column"] > [style*="display: flex"] { display: flex !important; }
 }
+/* A draggable map needs the full width once panes stack. */
+@media (max-width: 819px) { .lh-embed [data-lh-pane="left"][style*="lh-board"] { width: 100% !important; } }
 html.lh-inline { min-height: 0 !important; height: auto !important; overflow-y: auto !important; scrollbar-gutter: stable; }
 html.lh-inline body,
 html.lh-inline body[data-scroll-locked],
@@ -475,6 +477,14 @@ marimo-plotly.lh-managed {
 :host(marimo-plotly.lh-square-center) .js-plotly-plot { margin-inline: auto !important; }
 marimo-plotly { position: relative; }
 .lh-view { position: absolute; inset: 0 0 auto auto; z-index: 30; display: flex; gap: 2px; opacity: .6; transition: opacity 120ms ease; }
+/* A slider's play button. */
+.lh-play {
+  display: inline-grid; flex: none; place-items: center; vertical-align: middle; width: 1.5rem; height: 1.5rem; margin: -.25rem 0; padding: 0;
+  border: 0; border-radius: 50%; background: transparent; color: var(--lh-muted-fg); cursor: pointer;
+}
+.lh-play:hover, .lh-play[aria-pressed="true"] { background: var(--lh-muted); color: var(--lh-fg); }
+.lh-play:focus-visible { outline: 2px solid var(--lh-tangle); outline-offset: 1px; }
+.lh-play svg { width: .8rem; height: .8rem; fill: currentColor; }
 .three-widget-container > .lh-view { inset: .4rem .4rem auto auto; }
 .lh-view:is(:hover, :focus-within) { opacity: 1; }
 .lh-view button {
@@ -1012,11 +1022,61 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    const scene = event.composedPath()[0], box = scene.querySelector('.three-widget-container');
    addViewControls(box, () => box.querySelector('canvas'), () => scene.dispatchEvent(new CustomEvent('lh-view-reset')));
  });
+ // Play a slider from end to end. Each step waits for the chart, so slow lessons do not fall behind.
+ let lastDraw = 0, stopPlaying;
+ const playIcon = on => '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="' + (on ? 'M2 1h3v10H2zM7 1h3v10H7z' : 'M2.5 1v10l8-5z') + '"/></svg>';
+ const addPlayButton = host => {
+   const shadow = host.shadowRoot, {start, stop, step, steps, disabled, orientation = ''} = host.dataset;
+   const stops = JSON.parse(steps || '[]') ?? [], count = stops.length ? stops.length - 1 : Math.round((stop - start) / (Number(step) || (stop - start) / 100));
+   // A slider inside a form does nothing until it is submitted.
+   if (!(count >= 3) || disabled === 'true' || orientation.includes('vertical') || host.getRootNode() !== document || shadow.querySelector('.lh-play')) return;
+   const button = document.createElement('button');
+   button.type = 'button';
+   button.className = 'lh-play';
+   const show = on => { button.innerHTML = playIcon(on); button.title = on ? 'Pause' : 'Play through every value'; button.setAttribute('aria-label', button.title); button.setAttribute('aria-pressed', String(on)); };
+   const press = key => shadow.querySelector('[role="slider"]')?.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles:true, composed:true, cancelable:true}));
+   const stride = Math.max(1, Math.round(count / 60)), pause = Math.max(90, Math.min(700, 6000 * stride / count));
+   button.addEventListener('click', () => {
+     if (stopPlaying?.host === host) return stopPlaying();
+     stopPlaying?.();
+     let timer;
+     stopPlaying = () => { clearTimeout(timer); stopPlaying = undefined; show(false); };
+     stopPlaying.host = host;
+     show(true);
+     const thumb = () => shadow.querySelector('[role="slider"]');
+     const done = () => !host.isConnected || !thumb() || thumb().getAttribute('aria-valuenow') === thumb().getAttribute('aria-valuemax');
+     if (done()) press('Home');
+     const next = () => {
+       if (done()) return stopPlaying?.();
+       const began = performance.now();
+       for (let i = 0; i < stride; i++) press('ArrowRight');
+       const wait = () => {
+         const slow = document.querySelector('marimo-plotly') && lastDraw < began && performance.now() - began < 900;
+         timer = setTimeout(slow ? wait : next, slow ? 60 : 0);
+       };
+       timer = setTimeout(wait, pause);
+     };
+     timer = setTimeout(next, 250);
+   });
+   show(false);
+   // Beside the value, so the pair never wraps apart. Marimo draws the row late and may redraw it.
+   const attach = () => {
+     const row = shadow.querySelector('[role="slider"]')?.closest('.flex.items-center.gap-2');
+     if (row && button.parentNode !== row) row.append(button);
+   };
+   attach();
+   new MutationObserver(attach).observe(shadow, {childList:true, subtree:true});
+ };
+ // Taking over a control by hand ends playback.
+ for (const type of ['pointerdown', 'keydown']) addEventListener(type, event => {
+   if (event.isTrusted && stopPlaying && !event.composedPath().some(node => node.classList?.contains('lh-play'))) stopPlaying();
+ }, true);
  const wrapPlotlyReact = () => {
    const P = window.Plotly;
    if (!P || typeof P.react !== 'function' || P.react.__lhWrapped) return;
    const origReact = P.react;
    const wrapped = function(gd, data, layout, config) {
+     lastDraw = performance.now();
      try {
        const host = gd?.getRootNode?.()?.host;
        [layout, config] = liveScene(data, layout, config);
@@ -1155,6 +1215,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      widgetSheet.replaceSync(document.getElementById('lh-widget-styles').textContent);
    }
    shadow.adoptedStyleSheets.push(widgetSheet);
+   if (widget.localName === 'marimo-slider') addPlayButton(widget);
    if (widget.localName === 'marimo-plotly') {
      plots ??= new ResizeObserver(entries => {
        for (const {target, contentRect} of entries) {
@@ -1552,6 +1613,12 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      if (event.composedPath().some(node => node.matches?.(popup))) return;
      parent.postMessage({type:'lh-marimo-escape'}, '*');
    }, true);
+   // In full screen, arrow keys move between lessons unless a control wants them.
+   addEventListener('keydown', event => {
+     if (!layoutState.expanded || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !/^Arrow(Left|Right)$/.test(event.key)) return;
+     const takesKeys = 'input, textarea, select, audio, video, canvas, [contenteditable], [tabindex="0"], [role="slider"], [role="tab"], [role="radio"], [role="listbox"], [role="option"]';
+     if (!event.composedPath().some(node => node.matches?.(takesKeys))) parent.postMessage({type:'lh-marimo-step', step:event.key === 'ArrowLeft' ? -1 : 1}, '*');
+   });
    // CSP does not cover navigation: an external link would load inside this frame.
    addEventListener('click', event => {
      const link = event.composedPath().find(node => node.matches?.('a[href], area[href]'));
@@ -1578,6 +1645,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      if (!fromParent(e) || relayouting) return;
      const data = e.data;
      if (data?.type === 'lh-marimo-parked') {
+       stopPlaying?.();
        for (const host of [document, ...[...document.querySelectorAll('*')].flatMap(node => node.shadowRoot ?? [])]) {
          for (const media of host.querySelectorAll('audio, video')) media.pause();
          for (const button of host.querySelectorAll('.play-slider-btn:has(rect)')) button.click();
@@ -1590,6 +1658,9 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
        layoutState = {expanded:!!data.expanded, availableHeight:Number(data.availableHeight) || 0};
        if (layoutState.expanded) cancelShrink();
        fitted = {key:''};
+       // Leave room for the header, controls and caption around a drag board.
+       if (layoutState.expanded) root.style.setProperty('--lh-board-height', Math.max(320, layoutState.availableHeight - 230) + 'px');
+       else root.style.removeProperty('--lh-board-height');
      }
      for (const target of document.querySelectorAll('marimo-plotly')) {
        queuePlot(target, target.getBoundingClientRect().width);
@@ -1714,7 +1785,7 @@ def dry_run(code, timeout, lease):
         if proc.returncode and not path.with_name('_lh_notes.json').exists():
             return log.finish() or f'Python exited {proc.returncode}'
         try:
-            lease.notes.extend(json.loads(path.with_name('_lh_notes.json').read_text(encoding='utf-8')))
+            lease.report.update(json.loads(path.with_name('_lh_notes.json').read_text(encoding='utf-8')))
         except (OSError, ValueError):
             pass
 
@@ -1738,11 +1809,12 @@ async def source_request(request):
     finally:
         ADMISSION.release()
 
+NOTHING_SHOWN = 'Authoring rule [nothing-shown]: No cell ends with something to show. Put the chart or text on the last line of its cell.'
+
 def audit_layout_quality(tree):
     errors = []
     warnings = []
     canvas_ctors = {'GridDraw', 'EdgeDraw', 'ScatterWidget', 'HeatmapSelect', 'ChartPuck', 'BezierCurve', 'SplineDraw'}
-    fixed_canvas_ctors = {'GridDraw', 'EdgeDraw', 'ScatterWidget', 'BezierCurve', 'ThreeWidget'}
     widget_ctors = canvas_ctors | {'TangleLatex', 'TangleDistribution'}
     widget_reads = {'value', 'values', 'dots', 'lines', 'links', 'data_as_X_y', 'points', 'pinned_cell', 'params', 'x', 'y'}
     control_ctors = widget_ctors | {'slider', 'range_slider', 'number', 'matrix', 'anywidget', 'dropdown', 'radio', 'checkbox'}
@@ -1754,12 +1826,10 @@ def audit_layout_quality(tree):
     has_right_pane = False
     has_tabs = False
     has_controls = False
-    has_fixed_canvas = False
     has_contour = False
     has_heatmap = False
     has_sklearn_predict = False
     plotly_calls = 0
-    square_calls = 0
     cells = [n for n in tree.body if isinstance(n, ast.FunctionDef) and any(
         isinstance(d, ast.Attribute) and d.attr == 'cell' or (isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and d.func.attr == 'cell')
         for d in n.decorator_list
@@ -1810,7 +1880,6 @@ def audit_layout_quality(tree):
             if isinstance(node, ast.Call):
                 cname = _cname(node)
                 if cname in control_ctors: has_controls = True
-                if cname in fixed_canvas_ctors: has_fixed_canvas = True
                 if cname == 'tabs': has_tabs = True
                 elif cname == 'Contour': has_contour = True
                 elif cname == 'Heatmap': has_heatmap = True
@@ -1829,8 +1898,6 @@ def audit_layout_quality(tree):
                     plotly_calls += 1
                 elif cname in ('update_xaxes', 'update_yaxes'):
                     for kw in node.keywords:
-                        if kw.arg == 'scaleanchor':
-                            square_calls += 1
                         if kw.arg == 'range' and _is_dynamic_bound(kw.value):
                             errors.append(f"Layout rule [locked-axes]: Dynamic min/max axis range in {cname}(range=...) causes scrubbing jitter. Lock constant numeric bounds (e.g. range=[0, 10]).")
                 elif cname == 'accordion':
@@ -1901,8 +1968,25 @@ def audit_layout_quality(tree):
                     errors.append("Layout rule [side-by-side-panes]: Interactive widget cell and downstream chart cell are stacked vertically, creating dead space and vertical scroll. Wrap the upstream widget cell in lh_pane(..., 'left', width='...') and the downstream chart cell in lh_pane(..., 'right').")
                     break
 
-    if has_fixed_canvas and plotly_calls == 1 and square_calls >= 1:
-        errors.append("Layout rule [fill-wide-stage]: A single square (scaleanchor) plot beside a fixed-size canvas leaves ~50% empty void on wide monitors. Pair a fluid non-square analytical chart alongside it (e.g., error/complexity/basis/variance curve) OR place two equal-aspect panels side by side so the full width is utilized.")
+    shown = 0
+    for fn in cells:
+        body = [s for s in fn.body if not isinstance(s, ast.Return)]
+        last = body[-1] if body else None
+        shown += isinstance(last, ast.Expr) and not isinstance(last.value, ast.Constant)
+        if isinstance(last, ast.If):
+            branches, node = [], last
+            while isinstance(node, ast.If):
+                branches.append(node.body)
+                node = node.orelse[0] if len(node.orelse) == 1 and isinstance(node.orelse[0], ast.If) else branches.append(node.orelse)
+            if any(b and isinstance(b[-1], ast.Expr) and isinstance(b[-1].value, ast.Call) and (_cname(b[-1].value).startswith('lh_') or ast.unparse(b[-1].value.func).startswith('mo.')) for b in branches):
+                errors.append("Authoring rule [hidden-output]: A cell shows its last expression, but this one ends in an if, so nothing appears. Assign the result in each branch and put it on the last line.")
+        for node in ast.walk(fn):
+            if isinstance(node, ast.keyword) and node.arg == 'n_jobs' and not (isinstance(node.value, ast.Constant) and node.value.value in (1, None)):
+                errors.append("Authoring rule [single-job]: Use n_jobs=1. Worker processes are blocked in lessons.")
+            elif isinstance(node, ast.Attribute) and node.attr in ('cache', 'persistent_cache') and isinstance(node.value, ast.Name) and node.value.id == 'mo':
+                warnings.append(f"Authoring note [no-cache]: Remove mo.{node.attr}. Compute slow results in an earlier cell that does not read the control.")
+    if cells and not shown:
+        warnings.insert(0, NOTHING_SHOWN)
 
     if not has_controls:
         errors = [e for e in errors if '[locked-axes]' not in e]
@@ -1955,6 +2039,8 @@ async def validate(request,data):
         diagnostics = await engine.check_notebook(notebook, code)
         errors = []
         for d in diagnostics:
+            if d.code == 'MF007':  # Markdown indentation has no effect on the lesson.
+                continue
             target = errors if d.severity.value == 'breaking' else warnings
             target.append(f'{d.code} line {d.line}: {d.message}')
         if errors:
@@ -1970,12 +2056,15 @@ async def validate(request,data):
             code += '\napp.run()\n'
         stage = 'runtime'
         timeout = min(12, max(0.1, float(data.get('timeoutSeconds', 12))))
-        notes = []
-        error = await run_connected(request, code, timeout, notes)
-        warnings.extend(f'Interaction note {note}' for note in notes)
+        report = {}
+        error = await run_connected(request, code, timeout, report)
+        warnings.extend(f'Interaction note {note}' for note in report.get('notes', ()))
         if error:
             return reply(ok=False, stage=stage, error=error)
-        return reply(ok=True)
+        if NOTHING_SHOWN in warnings:
+            warnings.remove(NOTHING_SHOWN)
+            return reply(ok=False, stage='layout', error=NOTHING_SHOWN)
+        return reply(ok=True, sliders=report.get('tested', 0))
     except Exception as exc:
         return reply(ok=False, stage=stage, error=str(exc)[-1500:])
 

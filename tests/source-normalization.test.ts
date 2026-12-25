@@ -92,10 +92,10 @@ raw = "app = factory()\n@app.cell\ndef _():\n    return"
 assert not _lh_apps(_lh_ast.parse(raw)) and normalize_source(raw)[0] == raw
 `;
   const py = process.platform === "win32" ? "py" : "python3";
-  const args = [...(py === "py" ? ["-3"] : []), "-I", "-S", "-c", check];
-  let proc = spawnSync(py, args, { encoding: "utf8", windowsHide: true });
+  const args = [...(py === "py" ? ["-3"] : []), "-I", "-S", "-"];
+  let proc = spawnSync(py, args, { input: check, encoding: "utf8", windowsHide: true });
   if (py === "py" && (proc.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT")
-    proc = spawnSync("python", args.slice(1), { encoding: "utf8", windowsHide: true });
+    proc = spawnSync("python", args.slice(1), { input: check, encoding: "utf8", windowsHide: true });
   assert.equal(proc.status, 0, proc.stderr);
 });
 

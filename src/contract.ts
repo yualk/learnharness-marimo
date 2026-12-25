@@ -124,6 +124,8 @@ export interface ValidationResult {
   stage?: "syntax" | "marimo" | "runtime" | "layout" | "server";
   error?: string;
   warnings: string[];
+  /** Sliders moved through their range without an error. */
+  sliders?: number;
   durationMs: number;
 }
 

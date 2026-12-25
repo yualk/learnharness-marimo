@@ -22,7 +22,8 @@ window.mountBench=(record, runtime, settings, scheme) => {
  const ctrl=new AbortController(); const state={loaded:true,loading:false,error:null,settings,runtime,visualizers:[record]};
  const store={state,subscribe(signal,fn){if(!signal.aborted)fn(state)},ensureReady:async()=>runtime};
  const detail={...record,visualizerId:record.id,sessionId:'bench',validationMs:0,warnings:[]};
- toolRenderer('marimo_create_visualizer',store).mount(document.querySelector('main'),{state:'output-available',output:detail,signal:ctrl.signal});
+ toolRenderer('marimo_create_visualizer',store).mount(document.querySelector('main').appendChild(document.createElement('section')),{state:'output-available',output:detail,signal:ctrl.signal});
+ window.mountAgain=()=>mountBench(record,runtime,settings,scheme);
  return ()=>ctrl.abort(); };`,resolveDir:repo,loader:'ts'},bundle:true,platform:'browser',write:false,logLevel:'silent'})).outputFiles[0].text;
 try {
  const state=await runtime.ensureStarted(settings);

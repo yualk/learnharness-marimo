@@ -249,6 +249,7 @@ interface FrameOptions extends Notebook {
   signal: AbortSignal;
   openSettings?: () => void;
   onEscape: () => void;
+  onStep?: (step: number) => void;
   onState: (state: "loading" | "ready" | "error" | "idle") => void;
 }
 
@@ -286,6 +287,8 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
   function syncLayout(next: boolean) {
     if (expanded === next) return;
     expanded = next;
+    // A full-screen card is outside the scroll area that decides which lessons start.
+    if (next && !visible) { io?.disconnect(); io = undefined; visible = true; render(); }
     postLayout?.();
   }
   const rootWidth = () => root.getBoundingClientRect?.().width ?? 0;
@@ -293,6 +296,9 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     height => rememberHeight(win, options.routeSlug, rootWidth(), height));
   let frame: HTMLIFrameElement | undefined;
   let queued = false, admitted = false;
+  // The old lesson stays on screen until its reset copy is ready to replace it.
+  let previous: HTMLIFrameElement | undefined;
+  function dropPrevious() { previous?.remove(); previous = undefined; }
   let loadedRoute: string | undefined;
   let navigation: AbortController | undefined;
   let starting = false;
@@ -375,6 +381,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
   }
   function fail(text: string, action = "Some output may be unavailable. Retry to reload the notebook.", title = "Notebook couldn't render") {
     onState("error");
+    dropPrevious();
     heading.textContent = title;
     retry.textContent = connection === "disconnected" ? "Reload" : "Retry";
     dismiss.hidden = connection !== "complete";
@@ -589,6 +596,9 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
         case "lh-marimo-escape":
           options.onEscape();
           break;
+        case "lh-marimo-step":
+          if (expanded && (data.step === 1 || data.step === -1)) options.onStep?.(data.step);
+          break;
         case "lh-marimo-paint":
         case "lh-marimo-painted":
           if (painted) return;
@@ -600,6 +610,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
         case "lh-marimo-settled":
           if (!settled && (ready || data.type === "lh-marimo-rendered")) {
             settled = painted = true;
+            dropPrevious();
             freeSlot();
             applyHeight();
             win.clearTimeout(timeout);
@@ -666,6 +677,13 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     const stalled = startupStalled;
     const refreshRuntime = connection === "timed-out" || connection === "disconnected" || store.state.runtime.phase !== "ready";
     endStartupWait();
+    if (frame && connection === "complete" && !refreshRuntime && banner.hidden) {
+      dropPrevious();
+      previous = frame;
+      frame = undefined;
+      previous.inert = true;
+      previous.classList.add("lh-marimo-previous");
+    }
     clearFrame();
     if (stalled) {
       watchStartup();
@@ -676,7 +694,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     else render();
   }
   signal.addEventListener("abort", () => {
-    clearSettingsWait(); endStartupWait(); win.clearTimeout(settling); io?.disconnect(); clearFrame(); root.remove();
+    clearSettingsWait(); endStartupWait(); win.clearTimeout(settling); io?.disconnect(); dropPrevious(); clearFrame(); root.remove();
   }, { once: true });
   beforeRemoval(root, signal, () => keep?.());
   store.subscribe(signal, render);

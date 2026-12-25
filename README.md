@@ -6,6 +6,8 @@ Ask your LearnHarness tutor for an experiment, then change the inputs right in t
 
 > Try asking: “Show me double-slit interference. Let me change wavelength, slit spacing and phase. Plot the intensity next to what I’d see on the screen.”
 
+Every lesson has a play button on its sliders, a **Reset all controls** button, and full screen, where Left and Right move between the lessons in the chat. Maps built with `lh_board` let you drag the points and obstacles themselves.
+
 [Install](#install) · [Offline use](#does-it-work-offline) · [Gallery](#gallery) · [Agent tools](#agent-tools) · [Settings](#settings)
 
 ## Does it work offline?
@@ -81,7 +83,7 @@ A blocked card offers **Run notebooks on this computer**. Expanding it does not 
 
 ### Install manually from a release ZIP
 
-1. Download `marimo-visualizer-0.2.2.zip` from the [GitHub Release page](https://github.com/yualk/learnharness-marimo/releases/tag/v0.2.2).
+1. Download `marimo-visualizer-0.3.0.zip` from the [GitHub Release page](https://github.com/yualk/learnharness-marimo/releases/tag/v0.3.0).
 2. In LearnHarness, open **Settings** > **Community plugins** and click the folder button next to **Installed plugins** (or open `plugins/` inside your LearnHarness data folder).
 3. Extract the archive into `marimo-visualizer/dist/` so that `plugins/marimo-visualizer/dist/manifest.json` exists. When updating later, replace only `dist/` and preserve sibling `data/`.
 4. Click **Refresh** in **Installed plugins**, enable **Marimo Visualizer**, and restart LearnHarness if you replaced already-loaded code.
@@ -106,9 +108,9 @@ When enabled, the plugin registers five tools for both the `teacher` and `practi
 
 | Tool | Purpose |
 | --- | --- |
-| `marimo_visualize` | Validate a marimo notebook, save it, and display it inline in the active chat. |
-| `marimo_update_visualizer` | Supply `expectedRevision` plus new `code` or one literal `edit: {before, after}` with an exact, unique anchor in the stored source. Read the latest revision first. Updates validate before committing. |
-| `marimo_read_visualizer` | Read the current or specified `revision` in this chat. Optionally request a 1-based `startLine` and `lineCount` from 1–200. |
+| `marimo_visualize` | Take plain Python cells split by `# %%` (or a full marimo notebook), assemble and validate them, save the notebook and show it in the chat. |
+| `marimo_update_visualizer` | Send `expectedRevision` with one `edit: {before, after}` whose `before` text appears exactly once, or with new `code`. After a failed attempt, use `visualizerId: "draft"` and one edit; the failed source is kept, so it isn't sent again. Updates validate before saving. |
+| `marimo_read_visualizer` | Read the current or specified `revision` in this chat. Full reads leave out the plugin's helper code. Optionally request a 1-based `startLine` and `lineCount` from 1–200. |
 | `marimo_widget_help` | Retrieve widget and layout usage recipes, including portable `predict` (predict → observe → explain) and `reference` (matched baseline) experiments. |
 | `marimo_install_package` | Stage packages from the default set or learner-approved extra distribution names. New packages in a live environment require an explicit restart. |
 
@@ -131,6 +133,7 @@ When the plugin saves a notebook, it expands referenced helpers into normal `@ap
 | `lh_metrics(*items)` | Displays a responsive strip of labels, values, optional units and notes. |
 | `lh_table(data, **options)` | Shows a compact table without pagination for small datasets. |
 | `lh_pane(el, side="left", width=None)` | Places content in a left or right pane with an optional width limit. |
+| `lh_board(points, boxes, xlim, ylim, snap=None)` | A map with draggable points and boxes (mouse, touch or arrow keys). Read `board.points` and `board.boxes`; `board.draw(lines, heat=...)` redraws paths and background in place. |
 | `lh_compare(before, after, before_label="Original", after_label="After", value=50.0)` | Compares two image arrays with a draggable divider. |
 | `lh_scatter_xy(widget)` | Extracts a clean `(N, 2)` NumPy array from a `ScatterWidget`. |
 | `lh_graph_from(widget)` | Builds a `networkx` graph from an `EdgeDraw` widget while keeping isolated vertices. |
@@ -177,7 +180,7 @@ npm run build
 npm run pack:release
 ```
 
-`npm test` runs backend, frontend, storage, source normalization and runtime policy regressions. `npm run pack:release` builds `dist/` and writes `release/marimo-visualizer-0.2.2.zip`.
+`npm test` runs backend, frontend, storage, source normalization and runtime policy regressions. `npm run pack:release` builds `dist/` and writes `release/marimo-visualizer-0.3.0.zip`.
 
 ## License
 

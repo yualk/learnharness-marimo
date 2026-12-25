@@ -11,6 +11,11 @@ export function applyExactEdit(source: string, input: unknown) {
   if (typeof before !== "string" || !before || typeof after !== "string" ||
       Buffer.byteLength(before) > MAX_CODE_BYTES || Buffer.byteLength(after) > MAX_CODE_BYTES) throw new Error("Invalid edit strings");
   if (before === after) throw new Error("Edit makes no change");
+  // Saved cells are indented inside functions; the teacher wrote them flush left.
+  if (!source.includes(before) && before.includes("\n")) {
+    const indent = (text: string) => text.replace(/\n(?=[^\n])/g, "\n    ");
+    if (source.includes(indent(before))) return applyExactEdit(source, { before: indent(before), after: indent(after) });
+  }
   const at = source.indexOf(before);
   if (at < 0 || source.indexOf(before, at + 1) >= 0) throw new Error("Edit anchor must match exactly once; read the current source");
   return source.slice(0, at) + after + source.slice(at + before.length);
@@ -23,4 +28,9 @@ export function lineWindow(code: string, startValue: unknown, countValue: unknow
   if (start > lines.length) throw new Error(`startLine exceeds ${lines.length} lines`);
   return { startLine: start, endLine: Math.min(start + count - 1, lines.length), totalLines: lines.length,
     code: lines.slice(start - 1, start - 1 + count).join("\n") };
+}
+
+/** Leave the plugin's own helper cell out of what the teacher reads. It is added back whenever a lesson uses it. */
+export function withoutHelpers(code: string) {
+  return code.replace(/^@app\.cell\r?\ndef _\([^)]*\):\r?\n    def lh_[\s\S]*?\r?\n    return \(?((?:lh_\w+(?:, |,)?)+)\)?\r?\n/m, (_match, names: string) => `# Plugin helper cell, not shown: ${names}\n`);
 }

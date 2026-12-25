@@ -144,7 +144,7 @@ test("only settled from this ready child completes the watchdog; unmount cancels
   f.send("lh-marimo-settled");
   assert.equal(c.timers.has(45_000), false);
   assert.equal(f.inert, false);
-  c.nodes.find(n => n.title === "Reload")!.dispatchEvent(new Event("click"));
+  c.nodes.find(n => n.title === "Reset all controls")!.dispatchEvent(new Event("click"));
   assert.equal(c.timers.has(45_000), true);
   f.send("lh-marimo-settled");
   assert.equal(c.timers.has(45_000), true);
