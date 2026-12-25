@@ -85,7 +85,7 @@ class _LHCell:
             for call in (c for c in ast.walk(n.value) if isinstance(c, ast.Call)):
                 f = call.func
                 root = f.value if isinstance(f, ast.Attribute) and f.attr == "from_callback" else f
-                if isinstance(root, ast.Name) and (root.id in _LH_WIDGETS or root.id in ("lh_board", "lh_compare")):
+                if isinstance(root, ast.Name) and (root.id in _LH_WIDGETS or root.id in ("lh_board", "lh_compare", "lh_steps")):
                     found[n.targets[0].id] = root.id
                 elif isinstance(f, ast.Attribute) and isinstance(f.value, ast.Attribute) and _lh_attr(f.value, "mo", "ui") and f.attr != "anywidget":
                     found.setdefault(n.targets[0].id, f.attr)
@@ -117,7 +117,7 @@ def _lh_split_reads(cells):
         names, seen = cell.controls(), set()
         for n in cell.tree.body:
             reads = {x.value.id for x in ast.walk(n) if isinstance(x, ast.Attribute) and isinstance(x.ctx, ast.Load)
-                     and isinstance(x.value, ast.Name) and x.attr not in ("from_callback", "form", "batch", "set_image", "set_after", "draw")}
+                     and isinstance(x.value, ast.Name) and x.attr not in ("from_callback", "form", "batch", "set_image", "set_after", "draw", "add")}
             if reads & seen and not isinstance(n, (ast.FunctionDef, ast.ClassDef)):
                 at = cell.at(min([n.lineno] + [d.lineno for d in getattr(n, "decorator_list", [])]), 0) if n.col_offset == 0 else cell.span(n)[0]
                 out.append(_LHCell(cell.src[:at].rstrip("; \t\n")))

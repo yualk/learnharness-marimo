@@ -1,5 +1,6 @@
 import { ASSEMBLER_PY } from "./assembler.ts";
 import { BOARD_PY } from "./board.ts";
+import { STEPS_PY } from "./steps.ts";
 
 const helpers = {
   lh_dark: `    def lh_dark():
@@ -187,6 +188,7 @@ const helpers = {
             )
         return mo.ui.anywidget(_LHCompare(before_src=_uri(b_arr), after_src=_uri(after), before_label=str(before_label), after_label=str(after_label), aspect=f"{w} / {h}", position=float(value)))`,
   lh_board: BOARD_PY,
+  lh_steps: STEPS_PY,
   lh_scatter_xy: `    def lh_scatter_xy(w):
         import numpy as np
         if not w.data:

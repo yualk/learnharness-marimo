@@ -104,7 +104,7 @@ test("teacher prompt stays compact and routes concepts to specific widgets", () 
     /drag on a chart: ChartPuck/, /maze: GridDraw/, /graph: EdgeDraw/, /clusters, classifier: ScatterWidget/, /sketched curve: SplineDraw, BezierCurve/,
     /field, kernel: HeatmapSelect/, /images: lh_compare/, /sound: mo\.audio/, /subgroups: mo\.ui\.altair_chart/, /matrix: mo\.ui\.matrix/,
     /prior: TangleDistribution/, /true 3D only: ThreeWidget/, /many features: ParallelCoordinates/, /order: SortableList/,
-    /number: mo\.ui\.slider, mo\.ui\.number, mo\.ui\.range_slider/,
+    /number: mo\.ui\.slider/, /trace an algorithm, tree or matrix: s = lh_steps/,
   ];
   for (const preferOverDemo of [true, false]) {
     const prompt = buildTeacherInstructions({ ...DEFAULT_SETTINGS, preferOverDemo });
@@ -135,7 +135,6 @@ test("widget help resolves individual constructors and wrapper traits without un
   }
   for (const name of ["CircularSlider", "CircularRangeSlider", "SortableList"]) {
     const help = getWidgetHelp([`wigglystuff.${name}`]);
-    assert.match(help, /mo\.ui\.anywidget/);
     assert.match(help, /w\.value\["value"\]/);
   }
   const formula = getWidgetHelp(["TangleLatex"]);
@@ -425,7 +424,6 @@ test("activation, validation retry, update, read, sample, instructions and idemp
     await assert.rejects(call("@app.cell\ndef _():\n    lh_palette()\n    return\n#".padEnd(MAX_CODE_BYTES)), /bytes/);
     const help = await invoke(TOOL_NAMES.widgetHelp, { widgets: ["ScatterWidget", "mo.ui.altair_chart", "PLAYSLIDER"] });
     const recipes = JSON.stringify(help.content);
-    assert.match(recipes, /mo\.ui\.anywidget/);
     assert.match(recipes, /w\.data_as_X_y/);
     assert.match(recipes, /chart_selection=\\?"interval\\?"/);
     assert.match(recipes, /interval_ms=200/);
@@ -941,6 +939,21 @@ board.draw([dict(x=[start[0], goal[0]], y=[start[1], goal[1]], name="Path")])
 # %%
 lh_metrics({"Distance": f"{math.dist(board.points['Start'], board.points['Goal']):.2f} m"})`);
       assert.ok(board.ok, board.error);
+
+      const traced = await check(`seen, q = [], ["A"]
+s = lh_steps(graph={"A": ["B", "C"], "B": ["D"]}, levels=["one", "two", "three"], axes={"W": ("row", "column")})
+W = np.zeros((2, 2), int)
+s.add("Start", lists={"Queue": q}, grids={"W": W}, vars={"best": np.inf})
+q.append("B"); W[0, 1] = 5; seen.append("A")
+s.add("Expand A", on="A", path="AB", done=seen, tag={"A": "g=0"}, lists={"Queue": q}, grids={"W": W}, mark={"W": (0, 1), "Queue": -1})
+s.add("Nothing new")
+assert s.frames[0]["lists"]["Queue"] == ["A"] and s.frames[0]["grids"]["W"] == [[0, 0], [0, 0]], "steps keep their own copy"
+assert s.frames[0]["vars"]["best"] == "∞" and s.frames[1]["path"] == ["A", "B"]
+assert s.frames[2]["done"] == ["A"] and s.frames[2]["on"] == [] and s.frames[2]["mark"] == {}, "facts stay, focus does not"
+s`);
+      assert.ok(traced.ok, traced.error);
+      const unknown = await check('s = lh_steps(graph={"A": "B"})\ns.add("x", on="Q")\ns');
+      assert.equal(unknown.error, "ValueError: lh_steps: 'Q' is not in this drawing. Known: A, B\nAt: s.add(\"x\", on=\"Q\")", "a failure names the lesson line, not a traceback");
 
       const hiddenAnim = await check(`@app.cell
 def _():

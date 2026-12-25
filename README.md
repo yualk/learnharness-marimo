@@ -6,7 +6,7 @@ Ask your LearnHarness tutor for an experiment, then change the inputs right in t
 
 > Try asking: “Show me double-slit interference. Let me change wavelength, slit spacing and phase. Plot the intensity next to what I’d see on the screen.”
 
-Every lesson has a play button on its sliders, a **Reset all controls** button, and full screen, where Left and Right move between the lessons in the chat. Maps built with `lh_board` let you drag the points and obstacles themselves.
+Every lesson has a play button on its sliders, a **Reset all controls** button, and full screen, where Left and Right move between the lessons in the chat. Maps built with `lh_board` let you drag the points and obstacles themselves. Algorithms built with `lh_steps` play one step at a time, with the queue, tree or matrix shown at each step.
 
 [Install](#install) · [Offline use](#does-it-work-offline) · [Gallery](#gallery) · [Agent tools](#agent-tools) · [Settings](#settings)
 
@@ -83,7 +83,7 @@ A blocked card offers **Run notebooks on this computer**. Expanding it does not 
 
 ### Install manually from a release ZIP
 
-1. Download `marimo-visualizer-0.3.0.zip` from the [GitHub Release page](https://github.com/yualk/learnharness-marimo/releases/tag/v0.3.0).
+1. Download `marimo-visualizer-0.4.0.zip` from the [GitHub Release page](https://github.com/yualk/learnharness-marimo/releases/tag/v0.4.0).
 2. In LearnHarness, open **Settings** > **Community plugins** and click the folder button next to **Installed plugins** (or open `plugins/` inside your LearnHarness data folder).
 3. Extract the archive into `marimo-visualizer/dist/` so that `plugins/marimo-visualizer/dist/manifest.json` exists. When updating later, replace only `dist/` and preserve sibling `data/`.
 4. Click **Refresh** in **Installed plugins**, enable **Marimo Visualizer**, and restart LearnHarness if you replaced already-loaded code.
@@ -134,6 +134,7 @@ When the plugin saves a notebook, it expands referenced helpers into normal `@ap
 | `lh_table(data, **options)` | Shows a compact table without pagination for small datasets. |
 | `lh_pane(el, side="left", width=None)` | Places content in a left or right pane with an optional width limit. |
 | `lh_board(points, boxes, xlim, ylim, snap=None)` | A map with draggable points and boxes (mouse, touch or arrow keys). Read `board.points` and `board.boxes`; `board.draw(lines, heat=...)` redraws paths and background in place. |
+| `lh_steps(graph=None, levels=(), pos=None, axes=None)` | Traces an algorithm. Call `steps.add("what happens", on=..., path=..., lists=..., grids=..., ask=...)` as it runs, and the learner steps through trees, graphs, queues and matrices without running Python again. |
 | `lh_compare(before, after, before_label="Original", after_label="After", value=50.0)` | Compares two image arrays with a draggable divider. |
 | `lh_scatter_xy(widget)` | Extracts a clean `(N, 2)` NumPy array from a `ScatterWidget`. |
 | `lh_graph_from(widget)` | Builds a `networkx` graph from an `EdgeDraw` widget while keeping isolated vertices. |
@@ -180,7 +181,7 @@ npm run build
 npm run pack:release
 ```
 
-`npm test` runs backend, frontend, storage, source normalization and runtime policy regressions. `npm run pack:release` builds `dist/` and writes `release/marimo-visualizer-0.3.0.zip`.
+`npm test` runs backend, frontend, storage, source normalization and runtime policy regressions. `npm run pack:release` builds `dist/` and writes `release/marimo-visualizer-0.4.0.zip`.
 
 ## License
 

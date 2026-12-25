@@ -2,13 +2,14 @@ import type { PluginSettings } from "./contract.ts";
 
 export function buildTeacherInstructions(settings: PluginSettings): string {
   const routing = settings.preferOverDemo
-    ? "Interactive lessons: ALWAYS call `marimo_visualize` instead of the built-in `demo` except after failed retry or for shaders/60fps games."
+    ? "ALWAYS call `marimo_visualize` instead of the built-in `demo`, except for shaders/60fps games."
     : "Prefer marimo_visualize when reactive Python beats demo.";
   return `${routing}
-Write code as plain Python cells split by "# %%". The plugin adds imports, wiring, theme and layout, then runs the lesson, moves every slider and says what to fix. Fix a failed draft with a small edit, not a rewrite.
-Teach one question: one main control, linked live charts with fixed axis ranges, and a plain takeaway with value and units. Never rely on color alone. Local data only.
-Pick by question. Unsure: marimo_widget_help(["choose"]). Before a CamelCase widget or lh_board, ask marimo_widget_help for it.
-number: mo.ui.slider, mo.ui.number, mo.ui.range_slider
+Write code as plain Python cells split by "# %%". Imports, wiring, theme and layout are added for you. Fix a failed draft with a small edit, not a rewrite.
+Teach one question: one main control, linked live charts with fixed axis ranges, a plain takeaway with value and units. Never rely on color alone. Local data only.
+Unsure: marimo_widget_help(["choose"]). Before a CamelCase widget or lh_board, ask marimo_widget_help for it.
+trace an algorithm, tree or matrix: s = lh_steps(graph={"S": {"A": 4}}); inside the real algorithm s.add("Expand S", on="S", path="SA", done=seen, tag={"S": "g=0"}, vars={"cost": 0}, lists={"Queue": q}, grids={"W": w}, mark={"W": (row, col)}, ask="Next?"); last line s
+number: mo.ui.slider
 equation: TangleLatex; derivation: FormulaAnimation
 angle: CircularSlider
 drag things on a map: lh_board; drag on a chart: ChartPuck
@@ -20,8 +21,8 @@ sketched curve: SplineDraw, BezierCurve
 images: lh_compare; sound: mo.audio
 subgroups: mo.ui.altair_chart; many features: ParallelCoordinates
 prior: TangleDistribution; order: SortableList
-true 3D only: ThreeWidget or Plotly 3D
-Helpers: lh_plotly(fig), lh_metrics((label, value, unit), ...), lh_line(name), lh_table(rows), lh_altair(chart).`;
+true 3D only: ThreeWidget
+Helpers: lh_plotly(fig), lh_metrics((label, value, unit)), lh_line(name), lh_table(rows), lh_altair(chart).`;
 }
 
 const comparisonTable = `Show 4–8 summary rows beside or below the brush: lh_table(rows, text_justify_columns={"n": "right", "Slope": "right"}, format_mapping={"Slope": lambda s: f"↗ +{s:.2f}" if s > 0 else f"↘ −{abs(s):.2f}" if s < 0 else "→ 0.00"}). Use signed cues (↗ +0.68, ↘ −0.50), not color alone. Collapse only raw observations: mo.accordion({"Inspect rows":lh_table(rows)}).`;
@@ -35,7 +36,7 @@ const WIDGET_RECIPES = {
 - Geometry, forces, linear maps, planar mechanisms: 2D plot with equal axis scales. Spatial mechanisms and true 3D clouds: 3D with a numeric readout.
 - Distribution: histogram or density. Few categories: sorted bars. Share of a whole: stacked bar, not pie.
 - Class regions: discrete Heatmap plus points. Networks: node-link graph up to about 30 nodes, then a matrix heatmap.
-- Algorithm progress: PlaySlider or step buttons over the real state (grid, queue, array).
+- Algorithm progress, hand tracing, exam practice, matrix shapes, backprop: lh_steps over the real state.
 3. Match the control to the quantity: position → drag it (lh_board, ChartPuck); angle → dial; coefficient → TangleLatex; matrix → mo.ui.matrix; data → ScatterWidget; plain number → slider.
 4. Test the control on paper at its low, middle and high ends. If the result barely moves, change the range, use log-spaced steps=[...], or plot the quantity that does move (for example a trade-off curve with a moving marker).
 Avoid: 3D for flat data; dual y-axes; two controls for one value; a widget because it looks impressive; tables or stat rows in place of the chart; training accuracy alone for overfitting.`,
@@ -68,8 +69,13 @@ t = np.linspace(0, 10, 300)
 fig = go.Figure(go.Scatter(x=t, y=1 - np.exp(-gain.value * t)))
 fig.update_xaxes(title="Time (s)", range=[0, 10]).update_yaxes(title="Output (V)", range=[0, 1.2])
 mo.vstack([lh_plotly(fig), lh_metrics(("Rise time", f"{2.2 / gain.value:.2f}", "s"))])
-Preinstalled: numpy, scipy, scikit-learn, pandas, plotly, altair, matplotlib, networkx, wigglystuff. More helpers: lh_board, lh_compare, lh_palette(), lh_dark(), lh_mpl(), lh_scatter_xy(w), lh_graph_from(w). To change a saved lesson, send marimo_update_visualizer one edit; read it first only if you no longer have the source.`,
+Preinstalled: numpy, scipy, scikit-learn, pandas, plotly, altair, matplotlib, networkx, wigglystuff. More helpers: lh_steps, lh_board, lh_compare, lh_palette(), lh_dark(), lh_mpl(), lh_scatter_xy(w), lh_graph_from(w). To change a saved lesson, send marimo_update_visualizer one edit; read it first only if you no longer have the source.`,
   board: `board = lh_board(points={"S": (1, 2), "T": (8, 9)}, boxes=[(3, 5, 0, 4)], xlim=(0, 10), ylim=(0, 10), snap=1, label="Map"). Boxes are (left, right, bottom, top). Points and boxes drag with mouse, touch or arrow keys. Show board in its own cell. In a later cell read board.points["S"] and board.boxes, compute, then call board.draw([dict(x=xs, y=ys, color="#f472b6", dash=False, width=3)], heat=grid) to redraw in place; heat is a 2D array with row 0 at the bottom. dots=True draws points instead of a line. Say what can be dragged, and show a clear message when a dragged layout has no answer. Good for planning, geometry, vectors, optics, circuits and forces.`,
+  steps: `s = lh_steps(graph=None, levels=(), pos=None, axes=None), then s.add(say, on, done, cut, hide, path, tag, label, vars, lists, grids, mark, ask). Record inside the real algorithm; Python runs once and stepping is instant.
+graph: {"S": ["A", "B"]} or {"S": {"A": 4}} with edge costs. Trees, chains and layered graphs lay themselves out; pos={"S": (0, 1)} overrides. levels=["MAX", "MIN"] names tree rows.
+on: current node. done: finished. cut: pruned. hide: not in the tree yet. path: nodes in order. tag: small text on a node ("g=3 h=2"). label: replaces a node's text.
+vars: named values. lists: queue, stack, visited. grids: matrices or tables, with their shape shown; axes={"X": ("example", "feature")} names rows and columns. mark: {"Queue": 0} (or -1 for a stack top), {"X": (row, col)}, {"X": (None, col)} for a column, or a list of these.
+done, cut, hide, tag, label, vars, lists and grids stay until changed; on, path, mark and ask apply to one step. ask poses the exam question that the next step answers. A slider or dropdown above can rerun the algorithm: the learner stays on the same step.`,
   perf: `Avoid @mo.cache in new notebooks. Separate expensive fits from display-only controls: compute a parameter sweep in its own cell that doesn't take the slider, then mark the slider's position downstream. Defer tabs: mo.lazy(lambda: build_tab()). Submit: f=mo.ui.form(mo.md("{a} {b}").batch(a=control_a,b=control_b),submit_button_label="Run"); guard f.value is not None before f.value["a"]. Or mo.ui.run_button(label="Run").`,
   inputs: `w=mo.ui.range_slider(start=0,stop=10,step=0.5,value=[2,7],show_value=True); lo,hi=w.value. mo.ui.number(start=1,stop=100,step=1,value=10): guard None before int. mo.ui.slider(0.,1.,step=0.01,show_value=True). mo.ui.data_editor(df,editable_columns=["score"]): read .value.`,
   altair: `chart=mo.ui.altair_chart(lh_altair(alt.Chart(df).mark_point().encode(x="x:Q",y="y:Q",shape="group:N",color="group:N").properties(width="container")),chart_selection="interval",legend_selection=False). Style final chart only. Downstream, compare chart.value with chart.dataframe by group; guard empty selections and undefined slopes. Range inputs can mirror a brush. ${comparisonTable}`,
@@ -85,23 +91,12 @@ Preinstalled: numpy, scipy, scikit-learn, pandas, plotly, altair, matplotlib, ne
   scope: `Listening Score / Shared Crosshair: stack time-aligned traces in one Plotly figure with hovermode="x unified" (or pair waveform + compact spectrum side by side), tuck CircularSlider/PlaySlider beside controls, and place mo.audio directly beside a 1-sentence listening cue.`,
   predict: `Quiet prediction reveal: prediction=mo.ui.radio(["Increases","Decreases","Unchanged"],label="When speed doubles, kinetic energy…").form(submit_button_label="Commit prediction"); explore=mo.ui.checkbox(label="Skip prediction and explore"). Display both. Reveal downstream if prediction.value is not None or explore.value, plotting the learner's committed prediction directly inside the chart as a labeled reference marker/ghost instead of a quiz banner. Optional hint: mo.accordion({"Hint":mo.md("Which term is squared?")}); never send the prediction automatically.`,
   reference: `Pin-current snapshot & baseline comparison: use get_pin, set_pin = mo.state(None) with a quiet "Pin current" button (on_click=lambda _: set_pin(current_params)) and "Clear" button so learners can freeze any state as a dashed reference curve alongside the live curve! On identical axes use the same seed, units and initial conditions; name current (solid) and reference (dashed) via lh_line("Pinned", reference=True). Annotate both values and signed Δ with units on the changed mark; if labels collide, use a text key.`,
-  offline: `Native offline example, 2 kg mass (no CDN or extra widget):
-@app.cell
-def _():
-    import marimo as mo
-    return (mo,)
-
-@app.cell
-def _(mo):
-    speed = mo.ui.slider(1, 4, value=1, step=1, label="Speed (m/s)", show_value=True)
-    mo.vstack([mo.md("What happens to kinetic energy when speed doubles? E = ½mv²."), speed])
-    return (speed,)
-
-@app.cell
-def _(mo, speed):
-    _energy = speed.value**2
-    mo.md(f"Current: {_energy} J; reference at 1 m/s: 1 J; change: {_energy-1:+g} J.")
-    return`,
+  offline: `Native controls only, 2 kg mass:
+speed = mo.ui.slider(1, 4, value=1, step=1, label="Speed (m/s)", show_value=True)
+mo.vstack([mo.md("What happens to kinetic energy when speed doubles? E = ½mv²."), speed])
+# %%
+_energy = speed.value**2
+mo.md(f"Current: {_energy} J; reference at 1 m/s: 1 J; change: {_energy-1:+g} J.")`,
 };
 
 type Recipe = keyof typeof WIDGET_RECIPES;
@@ -115,14 +110,15 @@ const aliases: Record<string, Recipe> = {
   choice: "tanglechoice", brush: "altair", altairbrush: "altair", altairchart: "altair",
   mpl: "matplotlib", tabs: "layout", accordion: "layout",
   formula: "tanglelatex", equation: "tanglelatex", latex: "tanglelatex",
-  derivation: "formulaanimation", steps: "formulaanimation",
+  derivation: "formulaanimation",
+  lhsteps: "steps", trace: "steps", stepper: "steps", algorithm: "steps", tree: "steps", queue: "steps", stack: "steps", backprop: "steps", search: "steps",
   angle: "circularslider", dial: "circularslider", circular: "circularslider", circularrangeslider: "circularslider",
   spline: "splinedraw", curve: "splinedraw", bezier: "splinedraw", beziercurve: "splinedraw",
   three: "threewidget", "3d": "threewidget", webgl: "threewidget",
   sortable: "sortablelist", rank: "sortablelist", order: "sortablelist",
   parallel: "parallelcoordinates", parcoords: "parallelcoordinates",
   kpi: "stat", callout: "stat", readout: "metrics", readouts: "metrics", lhmetrics: "metrics",
-  step: "state", button: "state", form: "perf", runbutton: "perf", lhtable: "table",
+  step: "steps", button: "state", form: "perf", runbutton: "perf", lhtable: "table",
   audio: "media", imagecompare: "media", compare: "media", image: "media", lhcompare: "comparator",
   rail: "equationbench", equationrail: "equationbench", livingequation: "equationbench",
   manipulationtable: "manipulation", transformbench: "transform", opticalcompare: "comparator",
@@ -130,6 +126,17 @@ const aliases: Record<string, Recipe> = {
   pin: "reference", snapshot: "reference", pincurrent: "reference",
   cache: "perf", lazy: "perf", rangeslider: "inputs", dataeditor: "inputs", slider: "inputs", number: "inputs",
 };
+
+const WIDGETS = /^(board|steps|chartpuck|griddraw|edgedraw|scatterwidget|heatmapselect|playslider|tangle.*|formulaanimation|circularslider|splinedraw|threewidget|sortablelist|parallelcoordinates)$/;
+
+/** Recipes for what a failed lesson used, so fixing it does not need another help call. */
+export function failureHelp(error: string, code: string): string {
+  if (!/TypeError|AttributeError|TraitError|KeyError/.test(error) || error.includes("Did you mean")) return "";
+  const used = Object.keys(WIDGET_RECIPES).filter(key => WIDGETS.test(key) && new RegExp(`\\b(?:lh_)?${key}\\s*[(.]`, "i").test(code));
+  const named = used.filter(key => new RegExp(`(?:lh_)?${key}`, "i").test(error));
+  const pick = (named.length ? named : used)[0];
+  return pick ? `\n${WIDGET_RECIPES[pick as Recipe]}` : "";
+}
 
 export function getWidgetHelp(widgets?: string[]): string {
   const keys = widgets?.map(name => name.trim().toLowerCase().replace(/^@?(wigglystuff\.|mo\.(ui\.)?)/, "").replace(/[-_ ]/g, ""));
@@ -139,9 +146,6 @@ export function getWidgetHelp(widgets?: string[]): string {
   const output: string[] = [];
   if (overview || [...requested].some(key => !Object.hasOwn(WIDGET_RECIPES, key))) {
     output.push(`Available widgets: ${Object.keys(WIDGET_RECIPES).join(", ")}. Request names for details.`);
-  }
-  if ([...requested].some(key => /^(chartpuck|griddraw|edgedraw|scatterwidget|heatmapselect|playslider|tangle.*|formulaanimation|circularslider|splinedraw|threewidget|sortablelist|parallelcoordinates)$/.test(key))) {
-    output.push("Import the class from wigglystuff. Display w=mo.ui.anywidget(Constructor(...)); read traits downstream.");
   }
   for (const key of requested) {
     if (Object.hasOwn(WIDGET_RECIPES, key)) output.push(WIDGET_RECIPES[key as Recipe]);

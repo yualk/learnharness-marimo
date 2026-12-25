@@ -199,6 +199,17 @@ mo.vstack([lh_plotly(fig), mo.md(f"Distance: {gap:.2f}")])
 '''
 
 
+TRACE = '''order = mo.ui.slider(1, 3, value=1, label="Weight", show_value=True)
+order
+# %%
+s = lh_steps(graph={"S": {"A": 1, "B": order.value}, "A": {"G": 5}, "B": {"G": 1}})
+s.add("Start at S.", on="S", lists={"Queue": ["S"]}, ask="Which node is next?")
+s.add(f"B costs {order.value}, and this longer caption wraps onto more lines on a narrow card so that the height of the caption would change if it were not reserved for every step. " * 2, on="B", path="SB", lists={"Queue": ["A", "B", "G"]}, grids={"W": np.eye(4)})
+s.add("Reach G.", on="G", path="SBG", lists={"Queue": []})
+s
+'''
+
+
 def visible(frame, selector):
     node = frame.locator(selector).first
     node.wait_for(state="visible")
@@ -411,6 +422,29 @@ def plain_marks(frame):
     expect(page.locator('[data-expanded=true]')).to_have_count(0)
 
 
+def trace_marks(frame):
+    root, count = visible(frame, '.lh-steps'), frame.locator('.lh-steps .count')
+    says = frame.locator('.lh-steps .say > div:not([aria-hidden=true])')
+    expect(count).to_have_text('1 / 3')
+    frame.page.wait_for_timeout(500)
+    tall = root.evaluate('e => e.clientHeight')
+    frame.get_by_role('button', name='Next step', exact=True).click()
+    expect(says).to_contain_text('B costs 1')
+    expect(frame.locator('.lh-steps .node.on')).to_have_text('B')
+    frame.page.keyboard.press('ArrowRight')
+    expect(count).to_have_text('3 / 3')
+    expect(frame.locator('.lh-steps .edge.path')).to_have_count(2)
+    if root.evaluate('e => e.clientHeight') != tall:
+        raise AssertionError('the lesson changed height while stepping')
+    frame.page.keyboard.press('ArrowLeft')
+    # Changing a control replays the algorithm at the same step.
+    slider = frame.locator('marimo-slider [role=slider]')
+    slider.focus()
+    slider.press('ArrowRight')
+    expect(says).to_contain_text('B costs 2')
+    expect(count).to_have_text('2 / 3')
+
+
 # Record production CSP rejections too: a blocked CDN attempt must not count as a clean offline render.
 MONITOR = '''
 window.offlineViolations = [];
@@ -486,7 +520,7 @@ def main():
     os.environ.update(UV_OFFLINE='1', UV_PYTHON_DOWNLOADS='never', PIP_NO_INDEX='1')
     groups = [('math', MATH, math_marks), ('drawing', DRAW, drawing_marks), ('controls', CONTROLS, control_marks),
               ('charts', CHARTS, chart_marks), ('media', MEDIA, media_marks), ('native', NATIVE, native_marks),
-              ('narrow', NARROW, narrow_marks), ('balance', BALANCE, balance_marks), ('plain', PLAIN, plain_marks)]
+              ('narrow', NARROW, narrow_marks), ('balance', BALANCE, balance_marks), ('plain', PLAIN, plain_marks), ('trace', TRACE, trace_marks)]
     failed = False
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw, shell_server() as port:
         with backend(HERE.parents[1], data, Path(tmp) / 'backend.stderr') as (boot, request), \

@@ -105,7 +105,7 @@ class _LogTail:
     def fileno(self): return self.writer.fileno()
     def finish(self):
         self.done.wait(.15)
-        return self.tail.decode('utf-8','replace')[-1500:]
+        return self.tail.decode('utf-8','replace')
 
 ADMISSION=threading.BoundedSemaphore(2)
 async def limited_json(request):

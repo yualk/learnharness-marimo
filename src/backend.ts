@@ -4,7 +4,7 @@ import { DEFAULT_PACKAGES, MAX_CODE_BYTES, MAX_PACKAGES_PER_CALL, MAX_SUMMARY_LE
   RPC_OPS, TOOL_NAMES, TOPICS, isValidVisualizerId, normalizePackageList,
   type MarimoToolDetails, type PluginSettings, type PluginStateSnapshot } from "./contract.ts";
 import { applyExactEdit, lineWindow, positive, withoutHelpers } from "./edits.ts";
-import { buildTeacherInstructions, getWidgetHelp } from "./instructions.ts";
+import { buildTeacherInstructions, failureHelp, getWidgetHelp } from "./instructions.ts";
 import { MarimoRuntime } from "./marimo-server.ts";
 import { Store } from "./store.ts";
 
@@ -130,7 +130,7 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
     signal.throwIfAborted();
     if (!validation.ok) {
       drafts.set(sessionId, { title, summary, packages: args.packages, code: raw, base: previous && { id: previous.id, revision: previous.revision } });
-      return { validation };
+      return { validation, hint: failureHelp(validation.error ?? "", raw) };
     }
     drafts.delete(sessionId);
     const draft = { title, summary, code, packages };
@@ -141,10 +141,10 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
 
   unregister.push(ctx.registerTools({ agents, create({ chatId }) {
     const write = (update: boolean) => async (_callId: string, input: unknown, signal?: AbortSignal) => {
-      const { record, validation } = await save(input, chatId, update, signal ? AbortSignal.any([active, signal]) : active);
+      const { record, validation, hint = "" } = await save(input, chatId, update, signal ? AbortSignal.any([active, signal]) : active);
       if (!record) {
         const { stage, error } = validation;
-        return result(`Validation failed (${stage}): ${error}\nFix it with ${TOOL_NAMES.update}: visualizerId "draft" and one edit {before, after}. The draft is kept, so don't resend the lesson.`, { stage, error });
+        return result(`Validation failed (${stage}): ${error}\nFix it with ${TOOL_NAMES.update}: visualizerId "draft" and one edit {before, after}. The draft is kept, so don't resend the lesson.${hint}`, { stage, error });
       }
       const details: MarimoToolDetails = { visualizerId: record.id, revision: record.revision, title: record.title,
         summary: record.summary, file: record.file, routeSlug: record.routeSlug, packages: record.packages,
@@ -174,7 +174,7 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
           return result(`${JSON.stringify(details)}\n${selection}`, details);
         } },
       { name: TOOL_NAMES.widgetHelp, label: "Marimo widget help",
-        description: "Look up verified widget constructors, traits and pitfalls for wigglystuff, marimo, plotting and layout. Omit names for an index.",
+        description: "Verified usage for named widgets, helpers, plotting and layout. Omit names for an index.",
         parameters: objSchema({ widgets: { type: "array", items: { type: "string" } } }), async execute(_callId, input, signal) {
           active.throwIfAborted(); signal?.throwIfAborted();
           const { widgets } = object(input);

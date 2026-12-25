@@ -1809,6 +1809,18 @@ async def source_request(request):
     finally:
         ADMISSION.release()
 
+def brief_failure(text, code):
+    """The error and the lesson line that caused it. The full traceback costs tokens and says no more."""
+    found = list(re.finditer(r'(?m)^\s*((?:\w+\.)*\w*(?:Error|Exception|Interrupt|Iteration|Exit|Warning)\b(?::.*)?)$', text))
+    if not found:
+        return text[-1500:]
+    message = re.sub(r'\s*\n\s*', '\n', text[found[-1].start():].strip())[:600]
+    helpers = [(n.lineno, n.end_lineno) for n in ast.walk(ast.parse(code)) if isinstance(n, ast.FunctionDef) and n.name.startswith('lh_')]
+    lines = [int(n) for n in re.findall(r'visualizer\.py", line (\d+)', text)]
+    lines = [n for n in lines if n <= len(code.splitlines()) and not any(a <= n <= b for a, b in helpers)]
+    at = code.splitlines()[lines[-1] - 1].strip() if lines else ''
+    return message + (f'\nAt: {at[:240]}' if at and at != 'app.run()' else '')
+
 NOTHING_SHOWN = 'Authoring rule [nothing-shown]: No cell ends with something to show. Put the chart or text on the last line of its cell.'
 
 def audit_layout_quality(tree):
@@ -2060,7 +2072,7 @@ async def validate(request,data):
         error = await run_connected(request, code, timeout, report)
         warnings.extend(f'Interaction note {note}' for note in report.get('notes', ()))
         if error:
-            return reply(ok=False, stage=stage, error=error)
+            return reply(ok=False, stage=stage, error=brief_failure(error, code))
         if NOTHING_SHOWN in warnings:
             warnings.remove(NOTHING_SHOWN)
             return reply(ok=False, stage='layout', error=NOTHING_SHOWN)

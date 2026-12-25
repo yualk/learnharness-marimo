@@ -80,7 +80,7 @@ test("heatmap lookup offers a native equivalent independent of canvas tick contr
 test("offline fallback is a standalone notebook, not a CDN recovery instruction", () => {
   const recipe = getWidgetHelp(["native-equation"]);
   assert.equal(recipe, getWidgetHelp(["offline"]));
-  const cells = recipe.slice(recipe.indexOf("@app.cell"));
+  const cells = recipe.slice(recipe.indexOf("speed ="));
   const { code } = normalizeNotebookSource(cells);
   assert.equal(normalizeNotebookSource(code).code, code);
   assert.doesNotMatch(code, /https?:|wigglystuff|lh_|TangleLatex/);

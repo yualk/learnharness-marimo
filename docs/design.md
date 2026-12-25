@@ -68,6 +68,12 @@ Rules apply when a lesson is created or changed. Saved lessons keep opening as t
 
 A failed lesson is kept for that chat, so the model repairs it with one small edit to `draft` instead of sending the whole lesson again. A successful result says what was checked.
 
+An error report is the error itself and the lesson line that caused it, not a traceback. If a widget was called wrongly, the report includes that widget's recipe, so the fix does not need another lookup.
+
+## Traces are recorded once
+
+Hand-tracing search, backpropagation or a matrix product needs steps, not sliders. `lh_steps` (`src/source/steps.ts`) copies the real state each time the algorithm calls `add`, lays out the graph, and sends every step to the browser together. Stepping therefore never waits for Python. The tallest step sets the height, and changing a control reruns the algorithm at the same step.
+
 ## Fast validation without stale state
 
 Every call to `marimo_visualize` or `marimo_update_visualizer` validates the notebook before LearnHarness shows the card. Validation checks Python syntax, marimo graph rules, and real cell execution. The plugin does not automatically retry validation after a transport failure: the notebook may already have executed and produced side effects. Review the error and source before retrying.
