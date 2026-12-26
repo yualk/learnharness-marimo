@@ -2,7 +2,9 @@
 
 Ask your LearnHarness tutor to show you something, and get a live experiment in the chat: a formula with numbers you can drag, a 3D view you can turn, and a chart that follows along. [marimo](https://marimo.io) runs the Python on your computer. **Moving a control doesn't need another model call.**
 
-![Gradient descent lesson: a zigzag path on a 3D loss surface beside a chart of the loss at every step, under a formula with a draggable learning rate](docs/screenshots/gradient-descent.png)
+![Digits being drawn on a pad while a neural network guesses them: a 0 becomes a 9 with one stroke, and the drawing moves through a 3D map of real handwritten digits](docs/screenshots/draw-a-digit.webp)
+
+Draw a digit, and a neural network reads it stroke by stroke. It was trained on this computer in under a second, with scikit-learn and 9,429 images. The 3D map shows where your drawing lands among 1,797 real handwritten digits. This showcase lesson was written by hand, and the clip is a scripted recording played at an even speed.
 
 > Try asking: "Why does gradient descent zigzag? Let me change the learning rate."
 
@@ -64,6 +66,12 @@ Add one wave at a time. The corners get sharper, but the overshoot beside the ju
 Press the buttons to add test results. With a rare illness, one positive test still leaves you probably healthy.
 
 ![100 dots, nine of them sick, beside a line showing belief rising from 0.1% to 8.7% after one positive test](docs/screenshots/medical-test.png)
+
+### Why does gradient descent zigzag?
+
+Drag the learning rate, then play the steps. The path crosses the valley floor while the chart shows the loss at each step.
+
+![Gradient descent lesson: a zigzag path on a 3D loss surface beside a chart of the loss at every step, under a formula with a draggable learning rate](docs/screenshots/gradient-descent.png)
 
 ### Where do two waves cancel?
 
