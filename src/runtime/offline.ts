@@ -107,11 +107,12 @@ _offline_allow_process = _install_offline()
 
 // marimo and wigglystuff hardcode these CDN URLs; serve the plugin's own copies instead.
 export const OFFLINE_ASSETS_PY = String.raw`
-MATH_ROOT = '/lh-assets/math'
+# The host can set a versioned public mount before installing this snippet.
+MATH_ROOT = globals().get('MATH_ROOT', '/lh-assets/math')
 _MATHJAX_CDN = b'https://cdn.jsdelivr.net/npm/mathjax-full@3.2.2/es5/tex-mml-svg.min.js'
 _KATEX_CDN = 'https://cdn.jsdelivr.net/npm/katex@${"${KATEX_VERSION}"}/dist/'
 
-def _localize_widgets():
+def _localize_widgets(math_root):
     import wigglystuff
     def patch(name, old, new):
         cls = getattr(wigglystuff, name, None)
@@ -122,25 +123,29 @@ def _localize_widgets():
         else:
             sys.stderr.write(f'[lh-marimo] offline asset patch did not match {name}\n')
     for name in ('TangleLatex', 'FormulaAnimation', 'FormulaDAG'):
-        patch(name, _KATEX_CDN, '${"${location.origin}"}' + MATH_ROOT + '/katex/')
+        patch(name, _KATEX_CDN, '${"${location.origin}"}' + math_root + '/katex/')
     # The widget's bundled CSS also imports a decorative web font.
     patch('ParallelCoordinates',
         '@import"https://fonts.googleapis.com/css?family=Lato:400,700,400italic&display=swap"', '')
 
-try:
-    _localize_widgets()
-except Exception as _asset_err:
-    sys.stderr.write(f'[lh-marimo] offline widget assets unavailable: {_asset_err}\n')
+def localize_assets(body, math_root=MATH_ROOT):
+    # BRIDGE_HTML configures the SVG-only renderer before marimo loads this URL.
+    return body.replace(_MATHJAX_CDN, (math_root + '/mathjax/tex-mml-svg.js').encode())
 
-def _localized_scripts(static_dir, output):
+def _localized_scripts(static_dir, output, math_root=MATH_ROOT):
+    try:
+        _localize_widgets(math_root)
+    except Exception as err:
+        sys.stderr.write(f'[lh-marimo] offline widget assets unavailable: {err}\n')
     # Real files keep StaticFiles' ETag and range handling. Never edit the installed package.
     scripts = {}
     output.mkdir(exist_ok=True)
     for path in (static_dir / 'assets').glob('index-*.js'):
         body = path.read_bytes()
-        if _MATHJAX_CDN in body:
+        localized = localize_assets(body, math_root)
+        if localized != body:
             local = output / path.name
-            local.write_bytes(body.replace(_MATHJAX_CDN, (MATH_ROOT + '/mathjax/tex-mml-svg.js').encode()))
+            local.write_bytes(localized)
             scripts['assets/' + path.name] = str(local)
     if not scripts:
         sys.stderr.write('[lh-marimo] offline MathJax patch did not match marimo\n')

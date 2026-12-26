@@ -24,6 +24,7 @@ function canonicalPackage(name: string) {
 }
 
 const HOST = String.raw`import ast, asyncio, atexit, hashlib, hmac, json, os, re, signal, subprocess, sys, tempfile, threading, time
+import secrets
 from contextlib import ExitStack
 from importlib.metadata import distributions
 from pathlib import Path
@@ -32,7 +33,6 @@ import marimo, uvicorn
 from marimo._ast.parse import parse_notebook
 from marimo._lint.linter import Linter
 from starlette.applications import Starlette
-from starlette.middleware.gzip import GZipMiddleware
 from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
@@ -374,8 +374,10 @@ try:
 except Exception:
     pass
 
+_asset_tag = f"{marimo.__version__}-{secrets.token_hex(6)}"
+asset_root = f'/lh-assets/marimo-{_asset_tag}'
+MATH_ROOT = f'/lh-assets/math-{_asset_tag}'
 ${OFFLINE_ASSETS_PY}
-asset_root = f'/lh-assets/marimo-{marimo.__version__}'
 static_dir = Path(marimo.__file__).parent / '_static'
 
 BRIDGE_HTML = r'''<style>
@@ -787,6 +789,11 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
 .tangle-value,.tangle-input,.tangle-choice { color: var(--lh-tangle) !important; border-bottom-color: var(--lh-tangle-border) !important; }
 </style><script>
 (() => {
+ try { localStorage.removeItem('MathJax-Menu-Settings'); } catch {}
+ window.MathJax = Object.assign(window.MathJax || {}, {options: {
+   enableMenu:false, enableAssistiveMml:false, enableExplorer:false, enableComplexity:false, enableEnrichment:false,
+   menuOptions: {settings: {renderer:'SVG', assistiveMml:false, explorer:false, collapsible:false, autocollapse:false}}
+ }});
  const root = document.documentElement;
  const params = new URLSearchParams(location.search);
  if (params.get('embed') === 'true') root.classList.add('lh-embed');
@@ -804,6 +811,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
  const boundPlots = new WeakSet();
  const expectedSizes = new WeakMap();
  const pendingPlots = new Map();
+ let isParked = false, plotFrame = 0;
  const rowSelector = ':is([style*="flex-flow: wrap"], [style*="flex-direction: row"], [style*="flex-direction:row"]):has(> :nth-child(2))';
  const sizeChanged = (plot, {width, height}) => plot.layout.autosize !== false ||
    Math.abs((plot.layout.height || 0) - height) >= 2 || Math.abs((plot.layout.width || 0) - width) >= 2 ||
@@ -871,12 +879,26 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    return fitted.height;
  };
  // The row can settle a few pixels after its charts first draw.
- const rowSizes = new ResizeObserver(() => { if (composed.rows.some(([box, width]) => box.isConnected && box.clientWidth && box.clientWidth !== width)) compose(); });
+ const rowSizes = new ResizeObserver(() => {
+   if (!isParked && composed.rows.some(([box, width]) => !box.isConnected || box.clientWidth && box.clientWidth !== width)) compose();
+ });
+ let composedFrame = 0;
  // Equal-width cells leave uneven gaps around square charts. Size each square chart to its row, give
  // any other chart the rest, and center what still cannot be filled.
  const compose = () => {
+   if (composedFrame || isParked) return;
+   composedFrame = requestAnimationFrame(() => { composedFrame = 0; });
    const hosts = [...document.querySelectorAll('marimo-plotly')].filter(host => plotInfo(host).managed);
-   if (!hosts.length) return;
+   if (!hosts.length) {
+     if (composed.rows.length) {
+       rowSizes.disconnect();
+       composed.rows = [];
+       composed.key = '';
+       composed.sizes = new WeakMap();
+       document.documentElement.style.removeProperty('--lh-stage');
+     }
+     return;
+   }
    const panes = [...document.querySelectorAll('[data-lh-pane="left"]')].map(pane => pane.offsetWidth);
    const key = JSON.stringify([window.innerWidth, layoutState, panes, hosts.map(host => {
      const {square, ratio, base, x, y} = plotInfo(host);
@@ -1081,10 +1103,13 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    if (layout?.annotations?.length) Promise.resolve(result).then(() => keepNotesInside(gd)).catch(() => {});
    if (key && fresh) key = figureKey(gd, data, layout); // Axis types are known only after the first draw.
    if (gd && typeof gd === 'object') {
-     drawn.set(gd, {key, at: performance.now(), result: Promise.resolve(result)});
+     clearTimeout(last?.expiry);
+     const draw = {key, at: performance.now(), result: Promise.resolve(result)};
+     if (key) draw.expiry = setTimeout(() => { draw.key = undefined; }, 300);
+     drawn.set(gd, draw);
      // A failed draw must not suppress the next one. Try once more, then report it.
      Promise.resolve(result).catch(error => {
-       drawn.delete(gd);
+       if (drawn.get(gd) === draw) drawn.delete(gd);
        if (retried.has(gd)) return report(error?.message ?? error);
        retried.add(gd);
        setTimeout(() => { if (gd.isConnected) window.Plotly.react(gd, data, layout, config); }, 150);
@@ -1225,7 +1250,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      try {
        const host = gd?.getRootNode?.()?.host;
        [layout, config] = liveScene(data, layout, config);
-       if (host?.localName === 'marimo-plotly' && layout && typeof layout === 'object') {
+       if (!isParked && host?.localName === 'marimo-plotly' && layout && typeof layout === 'object') {
          if (layout.meta?.lhAutoHeight === false) {
            if (host.classList.contains('lh-managed')) {
              host.classList.remove('lh-managed', 'lh-single-plot');
@@ -1250,6 +1275,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
                ...(fit && {title:{...layout.title, text:fit.text, pad:{...layout.title.pad, t:fit.pad}}, margin:{...layout.margin, t:fit.top}})}, config);
              Promise.resolve(result).finally(() => {
                relayoutingPlots.delete(gd);
+               if (isParked) return;
                const nowW = Math.round(host.getBoundingClientRect().width);
                if (host.isConnected && nowW > 0 && Math.abs(nowW - measuredW) >= 2) queuePlot(host, nowW);
              });
@@ -1264,6 +1290,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    P.react = wrapped;
  };
  const checkPlot = (target, plot) => {
+   if (isParked) return;
    wrapPlotlyReact();
    if (!plot?._fullLayout || relayoutingPlots.has(plot) || pendingPlots.has(target)) return;
    const expected = expectedSizes.get(plot);
@@ -1285,6 +1312,8 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    return plot;
  };
  const fitPlots = () => {
+   plotFrame = 0;
+   if (isParked) return;
    wrapPlotlyReact();
    for (const [target, measuredWidth] of pendingPlots) {
      if (!target.isConnected) continue;
@@ -1352,12 +1381,70 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    pendingPlots.clear();
  };
  const queuePlot = (target, width) => {
-   if (!pendingPlots.size) requestAnimationFrame(fitPlots);
+   if (isParked) return;
+   if (!pendingPlots.size) plotFrame = requestAnimationFrame(fitPlots);
    pendingPlots.set(target, width);
+ };
+ const formulaWidgets = new Set();
+ const formulaFits = new WeakMap();
+ const refitFormulas = () => {
+   for (const widget of formulaWidgets) {
+     if (!widget.isConnected) formulaWidgets.delete(widget);
+     else if (!isParked) formulaFits.get(widget)();
+   }
+ };
+ document.fonts?.addEventListener('loadingdone', refitFormulas);
+ const watchFormula = widget => {
+   const shadow = widget.shadowRoot;
+   const tex = widget.localName === 'marimo-tex';
+   if (formulaFits.has(widget)) {
+     formulaWidgets.add(widget);
+     return;
+   }
+   if (!tex && !shadow.querySelector('.latex-tangle, .formula-animation')) return;
+   let watched, lastWidth;
+   const fit = () => {
+     if (isParked || !watched?.clientWidth) return;
+     const math = watched.querySelector(tex ? '.katex-html' : '.latex-tangle__formula .katex-html, .formula-animation .katex-html');
+     if (!math) return;
+     watched.style.removeProperty('--lh-tex-scale');
+     if (tex) {
+       watched.removeAttribute('data-lh-scroll');
+       const scale = watched.clientWidth / math.scrollWidth;
+       if (scale >= 1) return;
+       watched.style.setProperty('--lh-tex-scale', String(Math.max(0.55, scale * 0.98)));
+       if (scale * 0.98 < 0.55) watched.setAttribute('data-lh-scroll', '');
+     } else {
+       const pad = getComputedStyle(watched), room = watched.clientWidth - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight);
+       const bases = [...math.querySelectorAll('.base')].map(base => base.getBoundingClientRect());
+       const width = bases.length ? Math.max(...bases.map(r => r.right)) - Math.min(...bases.map(r => r.left)) : math.scrollWidth;
+       if (width > room * 0.94) watched.style.setProperty('--lh-tex-scale', String(Math.max(0.5, room * 0.94 / width)));
+     }
+   };
+   const sizes = new ResizeObserver(([{contentRect}]) => {
+     if (isParked || Math.abs(contentRect.width - (lastWidth ?? -1)) < 1) return;
+     lastWidth = contentRect.width;
+     fit();
+   });
+   const watch = () => {
+     if (isParked) return;
+     const display = shadow.querySelector(tex ? '.katex-display' : '.latex-tangle__stage, .formula-animation');
+     if (display === watched) return;
+     if (watched) sizes.unobserve(watched);
+     watched = display;
+     lastWidth = undefined;
+     if (watched) sizes.observe(watched);
+   };
+   formulaWidgets.add(widget);
+   formulaFits.set(widget, () => { watch(); fit(); });
+   watch();
+   new MutationObserver(watch).observe(shadow, {childList:true, subtree:true});
  };
  const styleWidget = widget => {
    const shadow = widget.shadowRoot;
-   if (!shadow || styled.has(shadow)) return;
+   if (isParked || !shadow) return;
+   if (widget.localName === 'marimo-tex' || widget.localName === 'marimo-anywidget') watchFormula(widget);
+   if (styled.has(shadow)) return;
    styled.add(shadow);
    if (!widgetSheet) {
      widgetSheet = new CSSStyleSheet();
@@ -1369,6 +1456,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    if (widget.localName === 'marimo-slider') addPlayButton(widget);
    if (widget.localName === 'marimo-plotly') {
      plots ??= new ResizeObserver(entries => {
+       if (isParked) return;
        for (const {target, contentRect} of entries) {
          if (Math.abs(contentRect.width - (lastPlotWidth.get(target) ?? -1)) < 2) continue;
          lastPlotWidth.set(target, contentRect.width);
@@ -1378,6 +1466,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      plots.observe(widget);
      bindPlot(widget);
      new MutationObserver(records => {
+       if (isParked) return;
        const plot = bindPlot(widget);
        if (!plot || relayoutingPlots.has(plot) || pendingPlots.has(widget)) return;
        checkPlot(widget, plot);
@@ -1394,64 +1483,12 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
        }
      }).observe(shadow, {childList:true, subtree:true, attributes:true, attributeFilter:['style','height','width']});
    }
-   if (widget.localName === 'marimo-tex') {
-     const fit = display => {
-       const formula = display.querySelector('.katex-html');
-       if (!formula || !display.clientWidth) return;
-       display.style.removeProperty('--lh-tex-scale');
-       display.removeAttribute('data-lh-scroll');
-       const scale = display.clientWidth / formula.scrollWidth;
-       if (scale >= 1) return;
-       // Shrink to a readable size, then scroll what still doesn't fit.
-       display.style.setProperty('--lh-tex-scale', String(Math.max(0.55, scale * 0.98)));
-       if (scale * 0.98 < 0.55) display.setAttribute('data-lh-scroll', '');
-     };
-     let watched, lastWidth;
-     const sizes = new ResizeObserver(([{target, contentRect}]) => {
-       if (Math.abs(contentRect.width - (lastWidth ?? -1)) < 1) return;
-       lastWidth = contentRect.width;
-       fit(target);
-     });
-     const watch = () => {
-       const display = shadow.querySelector('.katex-display');
-       if (!display || display === watched) return;
-       if (watched) sizes.unobserve(watched);
-       watched = display; lastWidth = undefined;
-       sizes.observe(display);
-     };
-     watch();
-     new MutationObserver(watch).observe(shadow, {childList:true, subtree:true});
-     // The math font often arrives after the first measurement and is wider than its fallback.
-     document.fonts?.ready.then(() => watched && fit(watched));
-     document.fonts?.addEventListener('loadingdone', () => watched?.isConnected && fit(watched));
-   }
-   if (widget.localName === 'marimo-anywidget') {
-     // Draggable formulas shrink to their column like the page's other math. Dragging changes the text, so leave a margin.
-     let watched;
-     const fit = () => {
-       const formula = watched?.querySelector('.latex-tangle__formula'), math = formula?.querySelector('.katex-html');
-       if (!math || !watched.clientWidth) return;
-       watched.style.removeProperty('--lh-tex-scale');
-       const pad = getComputedStyle(watched), room = watched.clientWidth - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight);
-       const bases = [...math.querySelectorAll('.base')].map(base => base.getBoundingClientRect());
-       const width = bases.length ? Math.max(...bases.map(r => r.right)) - Math.min(...bases.map(r => r.left)) : math.scrollWidth;
-       if (width > room * 0.94) watched.style.setProperty('--lh-tex-scale', String(Math.max(0.5, room * 0.94 / width)));
-     };
-     const sizes = new ResizeObserver(fit);
-     const watch = () => {
-       const stage = shadow.querySelector('.latex-tangle__stage');
-       if (!stage?.querySelector('.katex-html') || stage === watched) return;
-       if (watched) sizes.unobserve(watched);
-       watched = stage; sizes.observe(stage);
-       document.fonts?.ready.then(fit);
-     };
-     watch();
-     new MutationObserver(watch).observe(shadow, {childList:true, subtree:true});
-     document.fonts?.addEventListener('loadingdone', () => watched?.isConnected && fit());
-   }
    if (widget.localName === 'marimo-anywidget' || widget.localName === 'marimo-image-comparison') {
      visualSiblings ??= new ResizeObserver(entries => {
+       if (isParked) return;
        for (const {target, contentRect} of entries) {
+         // Async widgets may hydrate well after their host is connected.
+         if (target.localName === 'marimo-anywidget' && !formulaFits.has(target)) watchFormula(target);
          const h = Math.round(contentRect.height);
          if (h < 220 || Math.abs(h - (lastSiblingHeight.get(target) ?? -1)) < 4) continue;
          lastSiblingHeight.set(target, h);
@@ -1472,11 +1509,13 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
        widget.style.setProperty('--lh-img-compare-height', widget.style.minHeight);
      };
      new ResizeObserver(([{contentRect:{width, height}}]) => {
+       if (isParked) return;
        if (lastWidth !== undefined && Math.abs(width - lastWidth) >= 2) {
          lastWidth = width;
          widget.style.minHeight = '';
          widget.style.removeProperty('--lh-img-compare-height');
          requestAnimationFrame(() => {
+           if (isParked) return;
            const current = widget.getBoundingClientRect();
            if (current.height >= 64 && Math.abs(current.width - lastWidth) < 2) reserve(current.height);
          });
@@ -1562,16 +1601,32 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    const visible = el => !el.closest('style, script, ' + placeholder) && el.getBoundingClientRect().height >= 16 &&
      el.checkVisibility({visibilityProperty:true, opacityProperty:true});
    let disconnected = false;
+   const indicatorSelector = '[data-testid="disconnected-indicator"], .disconnected-gradient, [aria-label="App disconnected"], [aria-label="Reconnect to app"]';
+   const statusSelector = '[role="alert"], [role="dialog"], [role="status"], .marimo-error, h1, h2';
+   const missingKernel = el => el && !el.closest('.marimo-cell') && /kernel not found/i.test(el.textContent) && el.checkVisibility();
    const checkConnection = records => {
      if (!embedded || disconnected) return;
-     const indicator = document.querySelector?.('[data-testid="disconnected-indicator"], .disconnected-gradient, [aria-label="App disconnected"], [aria-label="Reconnect to app"]');
-     const missing = !indicator && ([...(document.querySelectorAll?.('[role="alert"], [role="dialog"], [role="status"], .marimo-error, h1, h2') ?? [])]
-       .some(el => !el.closest('.marimo-cell') && el.checkVisibility() && /kernel not found/i.test(el.textContent)) ||
-       records?.some(record => {
-         const el = record.target?.nodeType === 3 ? record.target.parentElement : record.target;
-         return el && el.childElementCount < 3 && !el.closest('.marimo-cell') &&
-           /^kernel not found[.!]?$/i.test(el.textContent.trim()) && el.checkVisibility();
-       }));
+     let indicator, missing;
+     const scan = node => {
+       indicator = node.matches?.(indicatorSelector) || node.querySelector?.(indicatorSelector);
+       missing = !indicator && (missingKernel(node.closest?.(statusSelector)) ||
+         [...node.querySelectorAll?.(statusSelector) ?? []].some(missingKernel));
+       return indicator || missing;
+     };
+     if (!records?.length) scan(document);
+     else for (const record of records) {
+       const el = record.target?.nodeType === 3 ? record.target.parentElement : record.target;
+       if (el?.matches?.(indicatorSelector)) { indicator = true; break; }
+       if (el && (missingKernel(el.closest?.(statusSelector)) ||
+           (el.childElementCount < 3 && /^kernel not found[.!]?$/i.test(el.textContent.trim()) && missingKernel(el)))) {
+         missing = true;
+         break;
+       }
+       for (const node of record.addedNodes) {
+         if (node.nodeType === 1 && (scan(node) || (node.childElementCount < 3 && (missing = missingKernel(node))))) break;
+       }
+       if (indicator || missing) break;
+     }
      if (!indicator && !missing) return;
      disconnected = true;
      stopChecking();
@@ -1631,9 +1686,11 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    // A paint hint is not completion: introductory text and placeholders may paint before
    // the kernel or a lazy chart module finishes. Check the pinned run-mode DOM for all
    // visible initial outputs; the parent owns the hard deadline and retry UI.
-   let settleCandidate, settleTimer, lateTimer, late = false;
+   let settleTimer, confirmation, cutoff, lateTimer, late = false;
    const stopChecking = () => {
      clearInterval(settleTimer);
+     clearTimeout(cutoff);
+     clearTimeout(confirmation);
      clearTimeout(lateTimer);
      chartChanges?.disconnect();
    };
@@ -1660,36 +1717,39 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      return visibleChart ? app.getBoundingClientRect().height >= 16 : checkPainted();
    };
    const checkInitialCompletion = () => {
-     if (settled || disconnected || !embedded) return;
-     if (checkSettled()) {
-       settleCandidate ??= performance.now();
-       if (performance.now() - settleCandidate >= 250) {
-         settled = true;
-         parent.postMessage({type:'lh-marimo-settled'}, '*');
-         stopChecking();
-         return;
-       }
-       if (late) scheduleLateCheck(250);
-     } else settleCandidate = undefined;
+     if (settled || disconnected || !embedded || isParked) return;
+     if (!checkSettled()) {
+       clearTimeout(confirmation);
+       confirmation = undefined;
+       return;
+     }
+     confirmation ??= setTimeout(() => {
+       confirmation = undefined;
+       if (settled || disconnected || isParked || !checkSettled()) return;
+       settled = true;
+       stopChecking();
+       parent.postMessage({type:'lh-marimo-settled'}, '*');
+     }, 250);
    };
-   // After the polling budget, coalesce DOM/resize notifications and schedule
-   // one stability check even if the final output never mutates again.
-   const scheduleLateCheck = (ms = 100) => {
-     if (!late || settled || disconnected || lateTimer !== undefined) return;
+   const checkOutput = () => {
+     if (isParked || settled || disconnected) return;
+     if (!painted && app) {
+       if (frame) cancelAnimationFrame(frame);
+       measure();
+     } else checkInitialCompletion();
+   };
+   // After the fallback deadline, a late mutation may be the only signal
+   // available in a background iframe where animation frames are suspended.
+   const scheduleLateCheck = () => {
+     if (!late || settled || disconnected || isParked || painted || lateTimer !== undefined) return;
      lateTimer = setTimeout(() => {
-       if (!painted && app) measure();
        lateTimer = undefined;
-       checkInitialCompletion();
-     }, ms);
-   };
-   // Shadow DOM mutations and background iframe rAF throttling can otherwise leave the
-   // initial status stale forever. Poll only during the bounded start phase.
-   if (embedded) {
-     settleTimer = setInterval(() => {
-       if (!painted && app) { if (frame) cancelAnimationFrame(frame); measure(); }
-       checkInitialCompletion();
+       checkOutput();
      }, 100);
-     setTimeout(() => {
+   };
+   if (embedded) {
+     settleTimer = setInterval(checkOutput, 500);
+     cutoff = setTimeout(() => {
        clearInterval(settleTimer);
        late = true;
        scheduleLateCheck();
@@ -1725,12 +1785,13 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    let restoringInline = false;
    const measure = (force = false) => {
      frame = 0;
-     if (!app) return;
+     if (!app || isParked) return;
      if (!painted && checkPainted()) {
        painted = true;
-       scheduleLateCheck();
+       clearTimeout(lateTimer);
        parent.postMessage({type:'lh-marimo-painted'}, '*');
        if (!inline) resize.disconnect();
+       checkInitialCompletion();
      }
      if (!inline || layoutState.expanded || restoringInline) return;
      const height = Math.ceil(Math.max(app.scrollHeight, app.getBoundingClientRect().height));
@@ -1763,13 +1824,25 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      parent.postMessage({type:'lh-marimo-resize', height}, '*');
    };
    const schedule = () => {
-     scheduleLateCheck();
+     if (isParked) return;
+     if (painted) checkInitialCompletion();
+     else scheduleLateCheck();
      if (embedded && !frame && (!painted || inline)) frame = requestAnimationFrame(() => measure());
    };
    const resize = new ResizeObserver(schedule);
    new MutationObserver(records => {
      for (const record of records) {
-       for (const node of record.addedNodes) inspect(node);
+       if (!isParked) for (const node of record.addedNodes) inspect(node);
+       if (record.removedNodes?.length) {
+         for (const widget of formulaWidgets) if (!widget.isConnected) formulaWidgets.delete(widget);
+         if (composed.rows.length && !isParked && [...record.removedNodes].some(node =>
+           node.matches?.('marimo-plotly') || node.querySelector?.('marimo-plotly'))) compose();
+       }
+       if (isParked) {
+         const error = record.target?.closest?.('.marimo-cell.has-error') ||
+           [...record.addedNodes].find(node => node.matches?.('.marimo-cell.has-error') || node.querySelector?.('.marimo-cell.has-error'));
+         if (error) report(error.innerText || 'A notebook cell failed.');
+       }
      }
      // React mounts #App after DOMContentLoaded inside a zero-height shell.
      if (!app?.isConnected) {
@@ -1777,9 +1850,10 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
        if (app && embedded && (inline || !painted)) resize.observe(app);
        schedule();
      } else if (!painted) schedule();
+     else if (!settled) checkInitialCompletion();
      checkConnection(records);
-     scheduleLateCheck();
-   }).observe(document.body, {childList:true, subtree:true, characterData:true, attributeFilter:['aria-busy','hidden','class']});
+   }).observe(document.body, {childList:true, subtree:true, characterData:true,
+     attributeFilter:['aria-busy','hidden','class','aria-label','data-testid','role']});
    checkConnection();
    inspect(document.body);
    if (!embedded) return;
@@ -1803,7 +1877,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    }, true);
    let relayouting = false, timers = [];
    const remeasure = () => {
-     if (relayouting || (!inline && painted)) return;
+     if (isParked || relayouting || (!inline && painted)) return;
      for (const timer of timers) clearTimeout(timer);
      timers = [0, 100, 280].map(ms => setTimeout(() => {
        if (frame) cancelAnimationFrame(frame);
@@ -1813,7 +1887,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    let width = window.innerWidth;
    addEventListener('resize', () => {
      // Host auto-height writes resize this window too. Only width changes need forced layout.
-     if (width !== undefined && width === window.innerWidth) return;
+     if (isParked || (width !== undefined && width === window.innerWidth)) return;
      width = window.innerWidth;
      for (const target of document.querySelectorAll('marimo-plotly')) queuePlot(target, target.getBoundingClientRect().width);
      remeasure();
@@ -1822,14 +1896,33 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      if (!fromParent(e) || relayouting) return;
      const data = e.data;
      if (data?.type === 'lh-marimo-parked') {
+       isParked = true;
        stopPlaying?.();
+       cancelShrink();
+       pointers.clear();
+       for (const timer of timers) clearTimeout(timer);
+       clearTimeout(confirmation);
+       clearTimeout(lateTimer);
+       confirmation = lateTimer = undefined;
+       if (frame) cancelAnimationFrame(frame);
+       if (plotFrame) cancelAnimationFrame(plotFrame);
+       frame = plotFrame = 0;
+       pendingPlots.clear();
        for (const host of [document, ...[...document.querySelectorAll('*')].flatMap(node => node.shadowRoot ?? [])]) {
          for (const media of host.querySelectorAll('audio, video')) media.pause();
          for (const button of host.querySelectorAll('.play-slider-btn:has(rect)')) button.click();
        }
        return;
      }
-     if (data?.type !== 'lh-marimo-layout' && data?.type !== 'lh-marimo-relayout') return;
+     const resumed = data?.type === 'lh-marimo-resumed';
+     if (resumed) {
+       if (!isParked) return;
+       isParked = false;
+       width = window.innerWidth;
+       for (const widget of document.querySelectorAll(widgets)) install(widget);
+       refitFormulas();
+       checkInitialCompletion();
+     } else if (data?.type !== 'lh-marimo-layout' && data?.type !== 'lh-marimo-relayout') return;
      const collapsing = data.type === 'lh-marimo-layout' && layoutState.expanded && !data.expanded;
      if (data.type === 'lh-marimo-layout') {
        layoutState = {expanded:!!data.expanded, availableHeight:Number(data.availableHeight) || 0};
@@ -1839,6 +1932,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
        if (layoutState.expanded) root.style.setProperty('--lh-board-height', Math.max(320, layoutState.availableHeight - 230) + 'px');
        else root.style.removeProperty('--lh-board-height');
      }
+     if (isParked) return;
      for (const target of document.querySelectorAll('marimo-plotly')) {
        queuePlot(target, target.getBoundingClientRect().width);
      }
@@ -1847,7 +1941,9 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
        try { window.dispatchEvent(new Event('resize')); }
        finally { relayouting = false; }
      }
-     if (collapsing) {
+     if (resumed) {
+       frame = requestAnimationFrame(() => measure(true));
+     } else if (collapsing) {
        restoringInline = true;
        // The queued plot pass restores the inline reservation before we read the app height.
        requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -1884,22 +1980,58 @@ def health(request):
     global packages
     if request.query_params.get('refresh') == '1':
         packages = installed_packages()
-    return JSONResponse(dict(ok=True, marimoVersion=marimo.__version__, packages=packages, pid=os.getpid()),
+    state = dict(ok=True, marimoVersion=marimo.__version__, packages=packages, pid=os.getpid())
+    if hmac.compare_digest(request.headers.get('x-lh-secret', '').encode(), SECRET.encode()):
+        worker = VALIDATOR.standby
+        proc = VALIDATOR.active.get(worker)
+        state.update(validatorCount=len(VALIDATOR.active),
+            standbyPid=proc.pid if proc and worker.log.tail.endswith((b'READY\n', b'READY\r\n')) else None)
+    return JSONResponse(state,
         headers={'X-LH-Instance': hashlib.sha256(SECRET.encode()).hexdigest()})
 
 # Install the same guard before the notebook, while keeping its __main__ semantics.
-VALIDATOR_RUNNER = ${JSON.stringify(OFFLINE_PY + VALIDATOR_RUNNER_PY)}
+VALIDATOR_RUNNER = ${JSON.stringify(OFFLINE_PY)} + r'''
+import sys
+def _accept_once():
+    import json, os, threading, time
+    deadline = float(sys.argv[1])
+    stop = threading.Timer(max(0, deadline - time.monotonic()), os._exit, (0,))
+    stop.daemon = True
+    stop.start()
+    import marimo, numpy, plotly.graph_objects, plotly.io, wigglystuff, marimo._output.mpl
+    print('READY', flush=True)
+    # No pending synchronous read during Windows DLL initialization. The final
+    # newline commits the job; an incomplete write can never run user code.
+    if os.name == 'nt':
+        import _winapi, msvcrt
+        handle = msvcrt.get_osfhandle(0)
+        while not _winapi.PeekNamedPipe(handle, 0)[0]:
+            time.sleep(.01)
+    line = sys.stdin.buffer.readline()
+    if not line.endswith(b'\n') or time.monotonic() >= deadline:
+        os._exit(0)
+    stop.cancel()
+    job = json.loads(line)
+    with open(os.devnull, 'rb') as null:
+        os.dup2(null.fileno(), 0)
+    os.chdir(job['cwd'])
+    sys.argv = [sys.argv[0], job['path'], job['notes'], job['receipt'], job['token']]
 
-def spawn_validator(path, log):
+if len(sys.argv) == 2:
+    _accept_once()
+''' + ${JSON.stringify(VALIDATOR_RUNNER_PY)}
+
+def spawn_validator(directory, log, args, standby):
     env = {k:v for k,v in os.environ.items() if not SENSITIVE.search(k)}
     env.update(MPLBACKEND='Agg', PYTHONIOENCODING='utf-8', OMP_NUM_THREADS='1',
         OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1', NUMEXPR_NUM_THREADS='1',
         VECLIB_MAXIMUM_THREADS='1', BLIS_NUM_THREADS='1')
-    runner = path.with_name('_lh_offline_runner.py')
+    runner = directory / '_lh_offline_runner.py'
     runner.write_text(VALIDATOR_RUNNER, encoding='utf-8')
     with _offline_allow_process():
-        return subprocess.Popen([sys.executable, '-I', '-X', 'utf8', str(runner), str(path), str(path.with_name('_lh_notes.json'))], cwd=path.parent, env=env,
-            stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=os.name != 'nt')
+        return subprocess.Popen([sys.executable, '-I', '-X', 'utf8', str(runner), *args], cwd=directory, env=env,
+            stdin=subprocess.PIPE if standby else subprocess.DEVNULL, bufsize=0,
+            stdout=log, stderr=log, start_new_session=os.name != 'nt')
 
 ${VALIDATOR_CLEANUP_PY}
 
@@ -1907,31 +2039,93 @@ class _Validators:
     def __init__(self):
         self.lock = threading.Lock()
         self.closed = False
-        self.active = set()
+        self.active = {}
+        self.standby = None
 
-    def start(self, stack, path):
+    def _spawn(self, path=None, args=None):
+        # Hold the registry lock through Popen: shutdown can never snapshot a
+        # partially launched worker. Its stack owns the directory until exit.
+        worker = ExitStack()
+        self.active[worker] = None
+        try:
+            worker.log = _LogTail()
+            with worker.log.writer:
+                if path is None:
+                    directory = Path(worker.enter_context(tempfile.TemporaryDirectory()))
+                    worker.deadline = time.monotonic() + 45
+                    args = [str(worker.deadline)]
+                else:
+                    directory = path.parent
+                proc = worker.enter_context(spawn_validator(directory, worker.log, args, path is None))
+                worker.callback(kill_validator, proc)
+                self.active[worker] = proc
+                return worker
+        except BaseException:
+            self._close(worker)
+            raise
+
+    def _close(self, worker):
+        if self.standby is worker:
+            self.standby = None
+        worker.close()
+        del self.active[worker]
+
+    def _prepare(self):
+        with self.lock:
+            if self.closed or self.standby or len(self.active) >= 2:
+                return
+            worker = self.standby = self._spawn()
+            proc = self.active[worker]
+        proc.wait()
+        with self.lock:
+            if self.standby is worker:
+                self._close(worker)
+
+    def start(self, stack, path, notes, receipt, token):
         with self.lock:
             if self.closed:
                 raise RuntimeError('Validator is shutting down')
-            log = _LogTail()
-            with log.writer:
-                proc = stack.enter_context(spawn_validator(path, log))
-                self.active.add(proc)
-                # Keep the process registered until tree cleanup has finished.
-                stack.callback(self.release, proc)
-                stack.callback(kill_validator, proc)
-        return proc, log
+            worker = self.standby
+            if worker:
+                proc = self.active[worker]
+                alive = proc.poll() is None and time.monotonic() < worker.deadline - .1
+                if alive and worker.log.tail.endswith((b'READY\n', b'READY\r\n')):
+                    self.standby = None
+                    payload = json.dumps(dict(path=str(path), notes=str(notes), receipt=str(receipt),
+                        token=token, cwd=str(path.parent))).encode() + b'\n'
+                    # Unbuffered, single write. Only a broken pipe or a short
+                    # write proves that the terminating newline was not sent.
+                    try:
+                        sent = proc.stdin.write(payload)
+                    except BrokenPipeError:
+                        sent = 0
+                    except OSError:
+                        self._close(worker)
+                        raise
+                    if sent != len(payload):
+                        self._close(worker)
+                        worker = None
+                else:
+                    if not alive or len(self.active) >= 2:
+                        self._close(worker)
+                    worker = None
+            if worker is None:
+                worker = self._spawn(path, [str(path), str(notes), str(receipt), token])
+            stack.callback(self.release, worker)
+            return self.active[worker], worker.log
 
-    def release(self, proc):
+    def release(self, worker):
         with self.lock:
-            self.active.discard(proc)
+            if worker in self.active:
+                self._close(worker)
+            if not self.closed and not self.standby and len(self.active) < 2:
+                threading.Thread(target=self._prepare, daemon=True).start()
 
     def shutdown(self):
         with self.lock:
             self.closed = True
-            processes = self.active.copy()
-        for proc in processes:
-            kill_validator(proc)
+            for worker in list(self.active):
+                self._close(worker)
         if _UNCERTAIN_VALIDATOR_CLEANUP.is_set():
             raise RuntimeError('Could not verify cleanup of managed validators')
 
@@ -1951,18 +2145,22 @@ def dry_run(code, timeout, lease):
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         path = Path(tmp) / 'visualizer.py'
         path.write_bytes(code.encode('utf-8'))
-        proc, log = VALIDATOR.start(stack, path)
+        notes, receipt = path.with_name('_lh_notes.json'), path.with_name('_lh_receipt')
+        token = secrets.token_hex(24)
+        proc, log = VALIDATOR.start(stack, path, notes, receipt, token)
         lease.bind(proc)
         try:
             proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            if not path.with_name('_lh_notes.json').exists():
+            if not notes.exists() or not receipt.exists() or receipt.read_bytes() != token.encode():
                 return f'Notebook validation timed out after {timeout:g} seconds'
             return None
-        if proc.returncode and not path.with_name('_lh_notes.json').exists():
-            return log.finish() or f'Python exited {proc.returncode}'
+        if not receipt.exists() or receipt.read_bytes() != token.encode():
+            if proc.returncode:
+                return log.finish() or f'Python exited {proc.returncode}'
+            return 'Notebook validation exited without a valid completion receipt'
         try:
-            lease.report.update(json.loads(path.with_name('_lh_notes.json').read_text(encoding='utf-8')))
+            lease.report.update(json.loads(notes.read_text(encoding='utf-8')))
         except (OSError, ValueError):
             pass
 
@@ -2273,21 +2471,25 @@ async def validate(request,data):
     except Exception as exc:
         return reply(ok=False, stage=stage, error=str(exc)[-1500:])
 
-localized_scripts = _localized_scripts(static_dir, Path(__file__).parent / '_lh_marimo_assets')
+localized_scripts = _localized_scripts(static_dir, Path(__file__).parent / '_lh_marimo_assets', math_root=MATH_ROOT)
 
 class SharedStatic(StaticFiles):
+    def __init__(self, directory, *, immutable, **kwargs):
+        super().__init__(directory=directory, **kwargs)
+        self.immutable = immutable
+
     def lookup_path(self, path):
         local = localized_scripts.get(path.replace(os.sep, '/')) if self.directory == static_dir else None
         return (local, os.stat(local)) if local else super().lookup_path(path)
 
     async def get_response(self, path, scope):
         response = await super().get_response(path, scope)
-        response.headers['Cache-Control'] = 'no-store'
+        public = self.immutable and response.status_code in (200, 206, 304)
+        response.headers['Cache-Control'] = 'public, max-age=31536000, immutable' if public else 'no-store'
         return response
 
-# Compress public distribution files only, never capability-bearing HTML or notebook data.
-static_assets = GZipMiddleware(SharedStatic(directory=static_dir), minimum_size=2048, compresslevel=1)
-math_assets = GZipMiddleware(SharedStatic(directory=sys.argv[4], check_dir=False), minimum_size=2048, compresslevel=1)
+static_assets = SharedStatic(static_dir, immutable=True)
+math_assets = SharedStatic(sys.argv[4], immutable=True, check_dir=False)
 notebooks_dir = str(Path(__file__).parent / 'notebooks')
 notebooks = marimo.create_asgi_app(quiet=True, include_code=sys.argv[2]=='true', session_ttl=int(sys.argv[3]),
     show_tracebacks=True, html_head=BRIDGE_HTML, asset_url=asset_root).with_dynamic_directory(path='/nb', directory=notebooks_dir).build()
@@ -2295,16 +2497,19 @@ private = Starlette(routes=[
     Route('/lh-api/health', health),
     Route('/lh-api/validate', source_request, methods=['POST']),
     Route('/lh-api/normalize', source_request, methods=['POST']),
-    Mount(asset_root, app=static_assets),
+    Mount(asset_root, app=SharedStatic(static_dir, immutable=False)),
+    Mount(MATH_ROOT, app=SharedStatic(sys.argv[4], immutable=False, check_dir=False)),
     Mount('/', app=notebooks),
 ])
 # No bare-origin fallback: browser capability guards every notebook HTTP/WS endpoint.
-app = Starlette(routes=[Mount(CAP_PATH,app=private), Mount(asset_root,app=static_assets), Mount(MATH_ROOT,app=math_assets)])
-app.add_middleware(LocalPerimeter, origin='http://127.0.0.1:'+sys.argv[1])
+app = Starlette(routes=[
+    Mount(CAP_PATH, app=private), Mount(asset_root, app=static_assets), Mount(MATH_ROOT, app=math_assets),
+])
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1'])
+asgi_app = LocalPerimeter(app, origin='http://127.0.0.1:'+sys.argv[1])
 ${OWNER_SHUTDOWN_PY}
 if __name__ == '__main__':
-    config = uvicorn.Config(app, host='127.0.0.1', port=int(sys.argv[1]), log_level='warning', access_log=False, timeout_graceful_shutdown=2)
+    config = uvicorn.Config(asgi_app, host='127.0.0.1', port=int(sys.argv[1]), log_level='warning', access_log=False, timeout_graceful_shutdown=2)
     serve_owned(uvicorn.Server(config), VALIDATOR, sys.stdin.buffer)
 `;
 

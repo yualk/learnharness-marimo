@@ -3,9 +3,11 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { once } from "node:events";
 import * as fs from "node:fs";
+import { get } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import test, { type TestContext } from "node:test";
 import { runInNewContext } from "node:vm";
 import type { PluginBackendContext, PluginTools } from "learnharness-plugin-api";
@@ -552,6 +554,31 @@ test("real uv environment, single-flight ASGI, protected validation, sample rout
     assert.ok(status.installedPackages.includes("numpy"));
     assert.ok(status.installedPackages.includes("networkx"));
     const base = status.baseUrl!;
+    const workers = async () => {
+      const response = await fetch(`${base}/lh-api/health`, { headers: { "X-LH-Secret": runtime["secret"] } });
+      return await response.json() as { validatorCount: number; standbyPid: number | null };
+    };
+    const readyWorker = async () => {
+      const until = Date.now() + 15_000;
+      do {
+        const { validatorCount, standbyPid } = await workers();
+        assert.ok(validatorCount <= 1);
+        if (standbyPid) return standbyPid;
+        await delay(50);
+      } while (Date.now() < until);
+      assert.fail("standby did not finish preloading");
+    };
+    assert.equal((await workers()).validatorCount, 0, "no validator at boot");
+    await t.test("rejected Host headers still receive perimeter protections", async () => {
+      // fetch may replace Host with the URL's authority.
+      const request = get(`${base}/lh-api/health`, { headers: { Host: "invalid.example" } });
+      const [response] = await once(request, "response");
+      response.resume();
+      assert.equal(response.statusCode, 400);
+      assert.equal(response.headers["cache-control"], "no-store");
+      assert.equal(response.headers["referrer-policy"], "no-referrer");
+      assert.match(response.headers["content-security-policy"], /default-src 'none'/);
+    });
     await t.test("private runtime route, source, request cancellation and bounded concurrency", () => checkRuntimeAdmission(runtime, base));
     await t.test("failed offline install keeps the same healthy server throughout", async () => {
       phases.length = 0;
@@ -614,8 +641,9 @@ serve_owned(Server(), Validator(), sys.stdin.buffer)
         if (child.exitCode === null) child.kill();
       }
     });
-    await t.test("validation isolates each notebook and reports failures", async () => {
-      const code = (header + `
+    await t.test("cold and preloaded single-use validations isolate each notebook", async () => {
+      assert.equal((await workers()).validatorCount, 0, "normalization must not preload a validator");
+      const code = (standbyPid?: number) => (header + `
 @app.cell
 def _():
     import builtins, os, sys, numpy, wigglystuff
@@ -623,6 +651,17 @@ def _():
     assert not hasattr(builtins, '_lh_validation_marker')
     builtins._lh_validation_marker = True
     assert os.path.samefile(os.getcwd(), os.path.dirname(sys.argv[0]))
+    assert sys.stdin.read() == ''
+    ${standbyPid === undefined ? "" : `assert ${standbyPid} in (os.getpid(), os.getppid())`}
+    assert not os.path.exists('prior-job')
+    open('prior-job', 'w').close()
+    import socket
+    try:
+        socket.getaddrinfo('example.invalid', 443)
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError('offline guard was not installed')
     assert sys.flags.utf8_mode and sys.stdout.encoding == sys.stderr.encoding == 'utf-8'
     assert pio.to_json(go.Figure(data=[go.Scatter(x=[1], y=[2], mode='lines')], layout={'template': 'plotly_white'}))
     assert sys.flags.isolated and os.environ['OMP_NUM_THREADS'] == '1'
@@ -632,16 +671,26 @@ def _():
     go.Figure()
     return
 `).replaceAll("\n", "\r\n");
-      for (let i = 0; i < 2; i++) {
-        const result = await runtime.validateCode(code);
-        assert.ok(result.ok, result.error);
-      }
+      const cold = await runtime.validateCode(code());
+      assert.ok(cold.ok, cold.error);
+      // A Windows venv may put a launcher between the host and Python.
+      const pid = await readyWorker();
+      const warm = await runtime.validateCode(code(pid));
+      assert.ok(warm.ok, warm.error);
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+      t.diagnostic(`warm ${warm.durationMs}ms vs cold ${cold.durationMs}ms`);
+      assert.ok(warm.durationMs <= cold.durationMs + 1000, "preloaded validation exceeded the scheduler allowance");
+      await readyWorker();
+      const premature = await runtime.validateCode(header + cell("x", "", "__import__('os')._exit(0)"));
+      assert.equal(premature.stage, "runtime");
+      assert.match(premature.error!, /completion receipt/);
       const failure = await runtime.validateCode(header + cell("x", "", "1 / 0"));
       assert.equal(failure.stage, "runtime");
       assert.match(failure.error!, /ZeroDivisionError/);
     });
     await t.test("validation strips credentials, preserves Python settings and kills timed-out descendants", async () => {
       const pidFile = join(dir, "descendant.pid");
+      const standby = await readyWorker();
       const code = header + `
 @app.cell
 def _():
@@ -665,6 +714,7 @@ def _():
         body: JSON.stringify({ code, timeoutSeconds: 5 }) });
       const body = await res.json() as { error: string };
       assert.match(body.error, /timed out/);
+      assert.throws(() => process.kill(standby, 0), { code: "ESRCH" });
       const pid = Number(fs.readFileSync(pidFile, "utf8"));
       assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
     });
@@ -695,18 +745,6 @@ def _(level, mo):
       assert.match(await notes("min(level.value, 1)"), /\[inert-control\].*'level'.*changes only once/);
       assert.match(await notes("1 / level.value"), /\[slider-error\].*'level' = 0 fails with ZeroDivisionError/);
       assert.doesNotMatch(await notes("level.value ** 2"), /Interaction note/);
-    });
-    await t.test("math assets are served locally and CDN references are rewritten", async () => {
-      const origin = new URL(base).origin;
-      const page = await (await fetch(`${origin}/lh-assets/marimo-0.25.2/index.html`)).text();
-      const entry = page.match(/assets\/index-[^"']+\.js/)?.[0];
-      assert.ok(entry, "marimo entry script");
-      const script = await fetch(`${origin}/lh-assets/marimo-0.25.2/${entry}`);
-      const source = await script.text();
-      assert.match(script.headers.get("content-type") ?? "", /javascript/);
-      assert.doesNotMatch(source, /cdn\.jsdelivr\.net\/npm\/mathjax/);
-      assert.ok(source.includes("/lh-assets/math/mathjax/tex-mml-svg.js"));
-      assert.match(script.headers.get("content-security-policy") ?? "", /default-src 'none'/);
     });
     for (const [stage, code] of [
       ["syntax", "def ("], ["marimo", "import marimo\n"],
@@ -1027,39 +1065,57 @@ def _(go, lh_pane, lh_plotly, mat):
     const record = store.createVisualizer(draft);
     const response = await fetch(buildNotebookUrl(base, record.routeSlug, false), { redirect: "manual" });
     assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
     const html = await response.text();
+    const assets = html.match(/\/lh-assets\/marimo-0\.25\.2-[a-f0-9]{12}\/assets\//)?.[0];
+    assert.ok(assets);
+    await t.test("only boot-tagged scripts serve localized MathJax references", async () => {
+      const origin = new URL(base).origin;
+      const obsolete = await fetch(`${origin}/lh-assets/marimo-${status.marimoVersion}/index.html`);
+      assert.equal(obsolete.status, 404);
+      assert.equal(obsolete.headers.get("cache-control"), "no-store");
+      await obsolete.body?.cancel();
+      const entry = html.match(/<script\b[^>]*src="([^"]+\/assets\/index-[^"]+\.js)"/)?.[1];
+      assert.ok(entry && entry.startsWith(assets));
+      const script = await fetch(origin + entry);
+      assert.equal(script.status, 200);
+      const source = await script.text();
+      assert.match(script.headers.get("content-type") ?? "", /javascript/);
+      assert.doesNotMatch(source, /cdn\.jsdelivr\.net\/npm\/mathjax/);
+      assert.ok(source.includes(assets.replace("marimo-", "math-").replace("/assets/", "/mathjax/tex-mml-svg.js")));
+      assert.match(script.headers.get("content-security-policy") ?? "", /default-src 'none'/);
+    });
     await t.test("notebook serves entry JS and CSS without preloading lazy pages or plots", async () => {
       assert.doesNotMatch(html, /<link\b[^>]*rel="modulepreload"[^>]*\/(?:run-page|Plot)-/);
-      const assets = `/lh-assets/marimo-${status.marimoVersion}/assets/`;
       for (const pattern of [/<script\b[^>]*src="([^"]+\.js)"/g, /<link\b[^>]*href="([^"]+\.css)"/g]) {
-        const entry = [...html.matchAll(pattern)].find(match => match[1]!.startsWith(assets + "index-"));
+        const entry: string | undefined = [...html.matchAll(pattern)].find(match => match[1]!.startsWith(assets + "index-"))?.[1];
         assert.ok(entry, `missing notebook asset matching ${pattern}`);
-        const bundle = await fetch(base + entry[1]);
+        const bundle: Response = await fetch(base + entry);
         assert.equal(bundle.status, 200);
         await bundle.body?.cancel();
       }
     });
-    await t.test("versioned notebook bundles compress without storage and preserve range requests", async () => {
+    await t.test("only public assets are immutable; both mounts serve identity bytes and ranges", async () => {
       const asset = html.match(/(?:src|href)="(\/lh-assets\/marimo-[^/"]+\/assets\/[^/"]+-[\w-]{6,}\.(?:js|css))"/)?.[1];
-      assert.ok(asset?.startsWith(`/lh-assets/marimo-${status.marimoVersion}/assets/`));
-      const bundle = await fetch(base + asset);
-      assert.equal(bundle.status, 200);
-      assert.equal(bundle.headers.get("cache-control"), "no-store");
-      const plain = await fetch(base + asset, { headers: { "Accept-Encoding": "identity" } });
-      assert.equal(plain.headers.get("content-encoding"), null);
+      assert.ok(asset && asset.startsWith(assets));
+      const origin = new URL(base).origin;
+      const plain = await fetch(origin + asset, { headers: { "Accept-Encoding": "identity" } });
       const bytes = await plain.arrayBuffer();
-      if (bytes.byteLength >= 2048) assert.equal(bundle.headers.get("content-encoding"), "gzip");
-      assert.deepEqual(await bundle.arrayBuffer(), bytes);
-      const etag = bundle.headers.get("etag");
+      const etag = plain.headers.get("etag");
       assert.ok(etag);
-      for (const [headers, expected] of [[{ Range: "bytes=0-4095", "Accept-Encoding": "gzip" }, 206], [{ "If-None-Match": etag }, 304]] as const) {
-        const cached = await fetch(base + asset, { headers });
-        assert.equal(cached.status, expected);
-        assert.equal(cached.headers.get("cache-control"), "no-store");
-        if (expected === 206) {
+      const requests: [Record<string, string>, number][] = [[{}, 200], [{ Range: "bytes=0-4095" }, 206], [{ "If-None-Match": etag }, 304]];
+      for (const prefix of [origin, base]) {
+        const policy = prefix === origin ? "public, max-age=31536000, immutable" : "no-store";
+        for (const [headers, expected] of requests) {
+          const cached: Response = await fetch(prefix + asset, { headers: { ...headers, "Accept-Encoding": "gzip" } });
+          assert.equal(cached.status, expected);
+          assert.equal(cached.headers.get("cache-control"), policy);
           assert.equal(cached.headers.get("content-encoding"), null);
-          assert.equal(cached.headers.get("content-range"), `bytes 0-${Math.min(bytes.byteLength, 4096) - 1}/${bytes.byteLength}`);
-          assert.deepEqual(await cached.arrayBuffer(), bytes.slice(0, 4096));
+          assert.equal(cached.headers.get("etag"), etag);
+          if (expected === 206) {
+            assert.equal(cached.headers.get("content-range"), `bytes 0-${Math.min(bytes.byteLength, 4096) - 1}/${bytes.byteLength}`);
+            assert.deepEqual(await cached.arrayBuffer(), bytes.slice(0, 4096));
+          } else if (expected === 200) assert.deepEqual(await cached.arrayBuffer(), bytes);
         }
       }
     });
@@ -1078,8 +1134,11 @@ def _(go, lh_pane, lh_plotly, mat):
       const app = { isConnected: true, querySelectorAll: (selector: string) => selector.startsWith(".marimo-cell") ? [{ querySelectorAll: () => [] }] : [], querySelector: () => null };
       let now = 0;
       let poll: (() => void) | undefined;
+      const storage = new Map([["MathJax-Menu-Settings", '{"renderer":"CHTML","explorer":true}']]);
+      const win = { MathJax: { options: {} } };
       runInNewContext(bridge, {
-        window: {}, location: { search: "" }, URLSearchParams, HTMLElement: class {}, NodeFilter: { SHOW_TEXT: 4 },
+        window: win, localStorage: { removeItem: storage.delete.bind(storage) },
+        location: { search: "" }, URLSearchParams, HTMLElement: class {}, NodeFilter: { SHOW_TEXT: 4 },
         parent: { postMessage: ({ type }: { type: string }) => messages.push(type) },
         document: { addEventListener() {}, documentElement: root, body: root, readyState: "complete", getElementById: () => app,
           createTreeWalker: () => { const nodes = [text]; return { nextNode: () => nodes.pop() }; }, querySelectorAll: () => [],
@@ -1090,6 +1149,11 @@ def _(go, lh_pane, lh_plotly, mat):
         setTimeout: (callback: () => void) => timers.push(callback), clearTimeout() {},
         setInterval: (callback: () => void) => { poll = callback; return 1; }, clearInterval: () => { poll = undefined; },
         cancelAnimationFrame() {}, performance: { now: () => now },
+      });
+      assert.equal(storage.has("MathJax-Menu-Settings"), false);
+      assert.deepEqual(structuredClone(win.MathJax.options), {
+        enableMenu: false, enableAssistiveMml: false, enableExplorer: false, enableComplexity: false, enableEnrichment: false,
+        menuOptions: { settings: { renderer: "SVG", assistiveMml: false, explorer: false, collapsible: false, autocollapse: false } },
       });
       measure();
       now = 100; poll?.();
@@ -1167,9 +1231,11 @@ def _(go, lh_pane, lh_plotly, mat):
     assert.equal(runtime.status.baseUrl, status.baseUrl, "saving server settings must not stop live notebooks");
     await runtime.updateSettings(trustedSettings);
     assert.equal(runtime.status.restartRequired, false, "reverting to live settings clears the notice");
+    const liveStandby = await readyWorker();
     const cleanExit = once(runtime["server"]!, "exit");
     const next = await runtime.restart(serverSettings);
     assert.deepEqual(await cleanExit, [73,null], "normal shutdown needs the owned cleanup receipt");
+    assert.throws(() => process.kill(liveStandby, 0), { code: "ESRCH" });
     assert.equal(next.restartRequired, false);
     if (ownedPort) assert.equal(next.port, 38421, "restart should prefer the released port");
     assert.equal(next.phase, "ready");

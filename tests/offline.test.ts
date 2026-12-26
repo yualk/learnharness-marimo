@@ -1,7 +1,8 @@
 import * as assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
-import { OFFLINE_PY } from "../src/runtime/offline.ts";
+import { OFFLINE_ASSETS_PY, OFFLINE_PY } from "../src/runtime/offline.ts";
 
 function probe(code: string) {
   const python = process.env.LH_CHART_PYTHON || (process.platform === "win32" ? "python" : "python3");
@@ -11,6 +12,74 @@ function probe(code: string) {
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr || result.stdout);
 }
+
+test("offline MathJax uses the default or versioned public mount and the late-load filename", () => {
+  probe(OFFLINE_ASSETS_PY + String.raw`
+script = b'load("https://cdn.jsdelivr.net/npm/mathjax-full@3.2.2/es5/tex-mml-svg.min.js")'
+assert localize_assets(script) == b'load("/lh-assets/math/mathjax/tex-mml-svg.js")'
+assert localize_assets(script, math_root='/lh-assets/math-v42') == b'load("/lh-assets/math-v42/mathjax/tex-mml-svg.js")'
+`);
+});
+
+const math = new URL("../dist/math/", import.meta.url);
+test("built math assets support SVG, lazy TeX extensions and WOFF2 only", {
+  skip: !existsSync(new URL("../dist/", import.meta.url)) && "Run npm run build to check distribution assets",
+}, async () => {
+  const read = (file: string) => readFileSync(new URL(file, math), "utf8");
+  assert.ok(read("katex/LICENSE").trim());
+  assert.ok(read("mathjax/LICENSE").trim());
+  const svg = read("mathjax/tex-mml-svg.js");
+  // Recover absolute SVG commands and compare every endpoint and control point.
+  const original = readFileSync(new URL("../node_modules/mathjax/es5/tex-mml-svg.js", import.meta.url), "utf8");
+  const paths = /"(-?\d+[ -]-?\d+[qtlhvQTLHVZM][- 0-9qtlhvQTLHVZM]*)"/g;
+  const expected = Array.from(original.matchAll(paths), match => match[1]);
+  assert.ok(expected.length > 0);
+  let index = 0;
+  for (const [, data] of svg.matchAll(paths)) {
+    let x = 0, y = 0, absolute = "";
+    for (const [segment] of ("M" + data).matchAll(/[A-Za-z][^A-Za-z]*/g)) {
+      const op = segment.charAt(0);
+      const command = op.toUpperCase();
+      const values = (segment.match(/-?\d+/g) ?? []).map((value, i) =>
+        Number(value) + (op === command ? 0 : op === "v" || i % 2 ? y : x));
+      if (command === "H") x = values[0]!;
+      else if (command === "V") y = values[0]!;
+      else if (command !== "Z") {
+        x = values.at(-2)!;
+        y = values.at(-1)!;
+      }
+      absolute += command + values.join(" ");
+    }
+    assert.equal(absolute, "M" + expected[index++]);
+  }
+  assert.equal(index, expected.length);
+
+  const jax = new URL("mathjax/", math);
+  assert.deepEqual(readdirSync(jax).sort(), ["LICENSE", "input", "tex-mml-svg.js"]);
+  assert.deepEqual(readdirSync(new URL("input/", jax)), ["tex"]);
+  const extensions = readdirSync(new URL("input/tex/extensions/", jax));
+  assert.ok(extensions.includes("mhchem.js"));
+  const preload = svg.match(/\.preLoad\("input\/tex-base",([^)]+)\)/)?.[1];
+  assert.ok(preload);
+  for (const name of ["ams", "autoload", "configmacros", "newcommand", "noundefined", "require"]) {
+    assert.ok(preload.includes(`"[tex]/${name}"`));
+    assert.ok(!extensions.includes(`${name}.js`));
+  }
+
+  const fonts = readdirSync(new URL("katex/fonts/", math));
+  assert.equal(fonts.length, 20);
+  assert.ok(fonts.every(font => font.endsWith(".woff2")));
+  const css = read("katex/katex.min.css");
+  assert.doesNotMatch(css, /url\([^)]*\.(?:ttf|woff)\b/i);
+  for (const font of fonts) assert.ok(css.includes(`url(fonts/${font})`));
+
+  // Exercise the generated ESM boundary; dist is absent before the first build.
+  const katex = await import(new URL("katex/katex.mjs", math).href);
+  assert.equal(typeof katex.render, "function");
+  assert.equal(katex.render, katex.default.render);
+  assert.equal(katex.renderToString, katex.default.renderToString);
+  assert.match(katex.renderToString(String.raw`\frac{1}{2}`), /class="mfrac"/);
+});
 
 test("offline policy rejects DNS, TCP, datagrams and HTTP before dispatch", () => {
   probe(String.raw`

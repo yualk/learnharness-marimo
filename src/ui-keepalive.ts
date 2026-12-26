@@ -16,30 +16,42 @@ export function moveFrame(parent: HTMLElement, frame: HTMLIFrameElement) {
 }
 
 const live = new Map<HTMLElement, () => void>();
-const guarded = new Set<Node>();
+const guarded = new Map<Node, number>();
 
 function guard(node: Node) {
-  if (guarded.has(node) || Object.hasOwn(node, "removeChild")) return;
+  const count = guarded.get(node);
+  if (count) { guarded.set(node, count + 1); return true; }
+  if (Object.hasOwn(node, "removeChild")) return false;
   const original = node.removeChild;
-  guarded.add(node);
+  guarded.set(node, 1);
   // An own property on these ancestors only. The shared prototype is untouched.
   node.removeChild = function <T extends Node>(this: Node, child: T): T {
     try { for (const [root, park] of [...live]) if (child.contains(root)) park(); }
     catch { /* Removal must still happen; the card then reloads as usual. */ }
     return original.call(this, child) as T;
   };
+  return true;
 }
 
 /** Call `park` just before any ancestor removes `root` from the page. */
 export function beforeRemoval(root: HTMLElement, signal: AbortSignal, park: () => void) {
   if (signal.aborted) return;
   live.set(root, park);
-  for (let node: Node | null = root.parentNode; node; node = node.parentNode ?? ("host" in node ? (node as ShadowRoot).host : null)) guard(node);
+  // The original ancestor chain may already be detached when the host aborts.
+  const ancestors: Node[] = [];
+  for (let node: Node | null = root.parentNode; node; node = node.parentNode ?? ("host" in node ? (node as ShadowRoot).host : null)) {
+    if (guard(node)) ancestors.push(node);
+  }
   signal.addEventListener("abort", () => {
     live.delete(root);
-    if (live.size) return;
-    for (const node of guarded) delete (node as { removeChild?: unknown }).removeChild;
-    guarded.clear();
+    for (const node of ancestors) {
+      const count = guarded.get(node)!;
+      if (count > 1) guarded.set(node, count - 1);
+      else {
+        guarded.delete(node);
+        Reflect.deleteProperty(node, "removeChild");
+      }
+    }
   }, { once: true });
 }
 
@@ -55,9 +67,13 @@ function release(entry: Parked) {
   return true;
 }
 
+function removeEmptyLot() {
+  if (!parked.length) { lot?.remove(); lot = undefined; }
+}
+
 function drop(entry: Parked) {
   if (release(entry)) entry.frame.remove();
-  if (!parked.length) { lot?.remove(); lot = undefined; }
+  removeEmptyLot();
 }
 
 export function dropParked() { for (const entry of [...parked]) drop(entry); }
@@ -75,7 +91,7 @@ export function parkFrame(key: string, frame: HTMLIFrameElement, origin: string,
   }
   // Keep the exact size so nothing inside lays out or redraws while it is away.
   const { width, height: tall } = frame.getBoundingClientRect();
-  if (!width || !moveFrame(lot, frame)) return false;
+  if (!width || !moveFrame(lot, frame)) { removeEmptyLot(); return false; }
   frame.style.width = `${width}px`;
   frame.style.height = `${tall}px`;
   frame.style.maxWidth = "none";
@@ -99,25 +115,35 @@ export function takeParked(key: string, stage: HTMLElement) {
   const entry = parked.find(item => item.key === key);
   if (!entry || !stage.isConnected) return;
   release(entry);
-  if (!moveFrame(stage, entry.frame)) { entry.frame.remove(); return; }
+  const moved = moveFrame(stage, entry.frame);
+  removeEmptyLot();
+  if (!moved) { entry.frame.remove(); return; }
   for (const name of ["width", "height", "max-width"]) entry.frame.style.removeProperty(name);
   return entry;
 }
 
 // Opening every card in a long chat at once makes them all slow. The most recently seen card goes first.
-const waiting: { signal: AbortSignal; open: () => void }[] = [];
+const waiting: { signal: AbortSignal; open: () => void; cancel: () => void }[] = [];
 let opening = 0;
 export function requestOpening(signal: AbortSignal, open: () => void) {
+  if (signal.aborted) return false;
   if (opening < MAX_OPENING) { opening++; return true; }
-  waiting.push({ signal, open });
+  const entry = { signal, open, cancel() {
+    const index = waiting.indexOf(entry);
+    if (index >= 0) waiting.splice(index, 1);
+  } };
+  waiting.push(entry);
+  signal.addEventListener("abort", entry.cancel, { once: true });
   return false;
 }
 export function finishOpening() {
-  opening = Math.max(0, opening - 1);
   while (waiting.length) {
     const next = waiting.pop()!;
+    next.signal.removeEventListener("abort", next.cancel);
+    // Transfer the occupied slot; the next card does not request it again.
     if (!next.signal.aborted) { next.open(); return; }
   }
+  opening = Math.max(0, opening - 1);
 }
 
 // Reserving a card's last height keeps the chat still while its notebook loads.
@@ -151,9 +177,12 @@ export function recallHeight(win: Window, slug: string, width: number) {
 export function rememberHeight(win: Window, slug: string, width: number, height: number) {
   if (width < 1) return;
   const all = readHeights(win);
+  const roundedWidth = Math.round(width), roundedHeight = Math.round(height);
+  if (all[slug]?.some(([w, h]) => w === roundedWidth && h === roundedHeight)) return;
   const sizes = (all[slug] ?? []).filter(([w]) => Math.abs(w - width) > 24);
   delete all[slug];
-  all[slug] = [...sizes, [Math.round(width), Math.round(height)] as [number, number]].slice(-4);
+  sizes.push([roundedWidth, roundedHeight]);
+  all[slug] = sizes.slice(-4);
   for (const old of Object.keys(all).slice(0, -MAX_HEIGHTS)) delete all[old];
   try { win.localStorage.setItem(STORAGE_KEY, JSON.stringify(all)); } catch { /* See readHeights. */ }
 }

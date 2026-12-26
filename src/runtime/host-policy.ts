@@ -68,6 +68,20 @@ class LocalPerimeter:
         kind = scope['type']
         if kind not in ('http','websocket'):
             return await self.app(scope,receive,send)
+        # Decide against the original path, before a mounted app can rewrite its scope.
+        asset = scope.get('path', '').startswith('/lh-assets/')
+        async def safe_send(msg):
+            if msg.get('type') == 'http.response.start':
+                headers = [h for h in msg.get('headers', ()) if h[0].lower() not in
+                    (b'referrer-policy', b'x-dns-prefetch-control')]
+                if not (asset and msg['status'] in (200, 206, 304) and any(
+                    {b'public', b'immutable'} <= {part.strip() for part in value.lower().split(b',')}
+                    for key, value in headers if key.lower() == b'cache-control'
+                )):
+                    headers = [h for h in headers if h[0].lower() != b'cache-control']
+                    headers.append((b'cache-control', b'no-store'))
+                msg = dict(msg, headers=headers + self.headers)
+            await send(msg)
         origins = [v for k,v in scope['headers'] if k == b'origin']
         if (origins and origins != [self.origin]) or (kind == 'websocket' and not origins):
             # Never echo request-controlled bytes (including path, query or Origin).
@@ -80,12 +94,7 @@ class LocalPerimeter:
                 pass
             if kind == 'websocket':
                 return await send({'type':'websocket.close','code':1008})
-            return await Response(status_code=403)(scope,receive,send)
-        async def safe_send(msg):
-            if msg['type'] == 'http.response.start':
-                msg = dict(msg, headers=[h for h in msg.get('headers',()) if h[0] not in
-                    (b'referrer-policy', b'x-dns-prefetch-control')] + self.headers)
-            await send(msg)
+            return await Response(status_code=403)(scope,receive,safe_send)
         return await self.app(scope,receive,safe_send)
 
 class _LogTail:

@@ -14,6 +14,8 @@ const title = { type: "string", minLength: 1, maxLength: MAX_TITLE_LENGTH };
 const summary = { type: "string", minLength: 1, maxLength: MAX_SUMMARY_LENGTH };
 const code = { type: "string", description: 'Plain Python cells split by "# %%", or a complete marimo notebook.' };
 const packages = { type: "array", items: { type: "string" }, maxItems: MAX_PACKAGES_PER_CALL, minItems: 1 };
+const MAX_DRAFTS = 16;
+const MAX_DRAFT_BYTES = 512 * 1024;
 const visualizerId = { type: "string" };
 const revision = { type: "integer", minimum: 1 };
 const pkgKey = (name: string) => name.toLowerCase().replace(/[-_.]+/g, "-");
@@ -88,7 +90,15 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
     if (settings.trustLocalPython || !suspendVerified || !runtime.safeToRelease) throw new Error("Turn off local Python and wait for shutdown before notebook maintenance. After an unclean stop, restart the computer.");
   }
   // The last source that failed validation in each chat, so the teacher can send a small fix.
-  const drafts = new Map<string, { title: unknown; summary: unknown; packages: unknown; code: string; base?: { id: string; revision: number } }>();
+  const drafts = new Map<string, { title: string; summary: string; packages?: string[]; code: string; base?: { id: string; revision: number }; bytes: number }>();
+  let draftBytes = 0;
+  function forgetDraft(chatId: string) {
+    const draft = drafts.get(chatId);
+    if (draft) {
+      draftBytes -= draft.bytes;
+      drafts.delete(chatId);
+    }
+  }
   function owned(key: unknown, chatId: string) {
     const value = id(key);
     const record = store.listVisualizers().find(item => item.id === value && item.sessionId === chatId);
@@ -102,6 +112,9 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
     const failed = update && args.visualizerId === "draft" ? drafts.get(sessionId) : undefined;
     if (update && args.visualizerId === "draft") {
       if (!failed) throw new Error("There is no failed draft in this chat. Create or read a visualizer first.");
+      // Map insertion order tracks least recently used chats, including failed edits.
+      drafts.delete(sessionId);
+      drafts.set(sessionId, failed);
       if (args.edit !== undefined && args.code !== undefined) throw new Error("Use either edit or code, not both");
       args = { title: args.title ?? failed.title, summary: args.summary ?? failed.summary, packages: args.packages ?? failed.packages,
         code: args.edit === undefined ? args.code : applyExactEdit(failed.code, args.edit), visualizerId: failed.base?.id, expectedRevision: failed.base?.revision };
@@ -113,7 +126,9 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
     const sizeError = `Expected 1–${MAX_CODE_BYTES} bytes of Python code`;
     if (args.edit !== undefined && (!previous || args.code !== undefined)) throw new Error("Use either edit or code, not both");
     const raw = previous && args.edit !== undefined ? applyExactEdit(store.readRevisionSource(previous.id, previous.revision).code, args.edit) : args.code;
-    if (typeof raw !== "string" || !raw.trim() || Buffer.byteLength(raw) > MAX_CODE_BYTES) throw new Error(sizeError);
+    if (typeof raw !== "string" || !raw.trim()) throw new Error(sizeError);
+    const rawBytes = Buffer.byteLength(raw);
+    if (rawBytes > MAX_CODE_BYTES) throw new Error(sizeError);
     if (args.packages !== undefined && !Array.isArray(args.packages)) throw new Error("Expected a package list");
     const packages = allowedPackages(normalizePackageList(args.packages ?? previous?.packages));
     signal = trustedSignal(signal);
@@ -128,11 +143,18 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
     }
     const validation = await runtime.validateCode(code, signal);
     signal.throwIfAborted();
+    forgetDraft(sessionId);
     if (!validation.ok) {
-      drafts.set(sessionId, { title, summary, packages: args.packages, code: raw, base: previous && { id: previous.id, revision: previous.revision } });
+      const base = previous && { id: previous.id, revision: previous.revision };
+      const bytes = rawBytes + Buffer.byteLength(sessionId) + Buffer.byteLength(title) + Buffer.byteLength(summary)
+        + Buffer.byteLength(base?.id ?? "") + packages.reduce((sum, name) => sum + Buffer.byteLength(name), 0);
+      drafts.set(sessionId, { title, summary, packages: args.packages === undefined ? undefined : packages, code: raw, base, bytes });
+      draftBytes += bytes;
+      while (drafts.size > MAX_DRAFTS || draftBytes > MAX_DRAFT_BYTES) {
+        forgetDraft(drafts.keys().next().value!);
+      }
       return { validation, hint: failureHelp(validation.error ?? "", raw) };
     }
-    drafts.delete(sessionId);
     const draft = { title, summary, code, packages };
     const record = previous ? store.updateVisualizer(previous.id, draft, previous.revision) : store.createVisualizer({ ...draft, sessionId });
     ctx.events.emit(previous ? TOPICS.visualizerUpdated : TOPICS.visualizerCreated, record);

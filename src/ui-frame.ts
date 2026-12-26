@@ -346,10 +346,12 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     io = new win.IntersectionObserver(entries => {
       if (!io || !entries.length) return;
       win.clearTimeout(settling);
-      const near = entries[entries.length - 1]!.isIntersecting;
-      if (!near) { visible = false; render(); return; }
-      // Don't start notebooks that a fast scroll only passes over.
-      settling = win.setTimeout(() => { visible = true; render(); }, 120);
+      const entry = entries[entries.length - 1]!;
+      if (!entry.isIntersecting) { visible = false; render(); return; }
+      const rect = entry.boundingClientRect;
+      const admit = () => { visible = true; render(); };
+      if (rect && rect.height > 0 && rect.bottom > 0 && rect.top < win.innerHeight) admit();
+      else settling = win.setTimeout(admit, 120);
     }, { root: scrollRoot && scrollRoot !== doc.documentElement ? scrollRoot : null, rootMargin: "700px 0px" });
     io.observe(root);
   }
@@ -465,11 +467,13 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
         queued = false;
         // The card may have left the screen, changed or closed while it waited.
         admitted = true;
-        render();
-        if (admitted) { admitted = false; finishOpening(); }
+        try { render(); }
+        finally { if (admitted) { admitted = false; finishOpening(); } }
       })) { queued = true; return; }
     }
-    admitted = false;
+    // Only a new navigation takes ownership of the admission. A resumed
+    // notebook leaves it for the waiting callback to pass on.
+    if (!kept) admitted = false;
     visible = true;
     io?.disconnect();
     io = undefined;
@@ -629,6 +633,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
           break;
         case "lh-marimo-disconnected":
           connection = "disconnected";
+          freeSlot();
           child.inert = true;
           fail(typeof data.reason === "string" && data.reason.trim() ? data.reason : "Connection to the Python kernel lost.",
             "Reload to start a new Python session.", "Notebook session disconnected");
@@ -659,9 +664,10 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
       stage.dataset.preview = "false";
       child.inert = false;
       onState("ready");
-      watchStage();
+      child.contentWindow?.postMessage({ type: "lh-marimo-resumed" }, origin);
       syncTheme();
       sendLayout();
+      watchStage();
       applyHeight();
       return;
     }

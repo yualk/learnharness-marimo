@@ -124,7 +124,14 @@ function inlineNotebook() {
   const properties = new Map<string, string>();
   const root = { classList: { toggle() {}, contains: () => true }, dataset: {},
     style: { setProperty: properties.set.bind(properties), removeProperty: properties.delete.bind(properties) } };
-  const app = { scrollHeight: 400, busy: "", querySelectorAll: () => [], getBoundingClientRect: () => ({ height: 0 }) };
+  const app = { isConnected: true, scrollHeight: 400, busy: "", ready: false,
+    querySelector: (selector: string) => !!app.busy && selector.includes(app.busy),
+    querySelectorAll: (selector: string) => app.ready && selector.startsWith(".marimo-cell,") ? [{
+      querySelectorAll: (query: string) => query.startsWith("canvas") ? [{
+        closest: () => null, querySelector: () => null, getBoundingClientRect: () => ({ height: 40 }), checkVisibility: () => true,
+      }] : [],
+    }] : [],
+    getBoundingClientRect: () => ({ height: app.ready ? 400 : 0 }) };
   let now = 0, id = 0;
   const timers = new Map<number, { at: number; fire: () => void }>();
   function tick(ms: number) {
@@ -207,7 +214,16 @@ function inlineNotebook() {
     setTimeout: timer, clearTimeout: timers.delete.bind(timers), setInterval: interval, clearInterval: timers.delete.bind(timers), performance: { now: () => now },
   });
   tick(0);
-  return { app, heights, tick, win, properties, parent, messages,
+  return { app, heights, tick, win, properties, parent, messages, timers,
+    changed() { mutations.get(root)!([{ addedNodes: [] }]); },
+    notify(type: string) {
+      win.dispatchEvent(Object.assign(new Event("message"), { source: parent, data: { type } }));
+    },
+    disconnect() {
+      mutations.get(root)!([{ addedNodes: [Object.assign({
+        matches: (selector: string) => selector.includes("disconnected-indicator"),
+      }, { nodeType: 1 })] }]);
+    },
     escape(selector: string, prevented = false) {
       const event = Object.assign(new Event("keydown", { cancelable: true }), {
         key: "Escape", composedPath: () => [{ matches: (css: string) => css.split(", ").includes(selector) }],
@@ -230,6 +246,40 @@ function inlineNotebook() {
     },
     measure(height: number) { app.scrollHeight = height; observe(); tick(0); } };
 }
+
+test("settlement confirms 250ms after the last busy state and cancels its cutoff", () => {
+  const { app, changed, messages, tick, timers } = inlineNotebook();
+  app.ready = true;
+  changed();
+  tick(249);
+  assert.ok(messages.includes("lh-marimo-painted"));
+  app.busy = "aria-busy";
+  changed();
+  tick(10);
+  app.busy = "";
+  changed();
+  tick(249);
+  assert.ok(!messages.includes("lh-marimo-settled"));
+  tick(1);
+  assert.equal(messages.at(-1), "lh-marimo-settled");
+  assert.equal(timers.size, 0);
+});
+
+test("parked notebooks defer sizing until resume but still report a lost kernel", () => {
+  const { measure, notify, tick, heights, messages, disconnect } = inlineNotebook();
+  measure(300);
+  notify("lh-marimo-parked");
+  measure(720);
+  tick(600);
+  assert.deepEqual(heights, [400]);
+  notify("lh-marimo-resumed");
+  tick(0);
+  assert.deepEqual(heights, [400, 720]);
+  notify("lh-marimo-parked");
+  disconnect();
+  disconnect();
+  assert.equal(messages.filter(type => type === "lh-marimo-disconnected").length, 1);
+});
 
 test("shadow plots follow their container without resetting ranges or overriding explicit sizing", () => {
   const { win, mountWidget, tick } = inlineNotebook();

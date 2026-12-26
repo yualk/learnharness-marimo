@@ -3,6 +3,63 @@ import test from "node:test";
 import { setImmediate as flush } from "node:timers/promises";
 import { DEFAULT_SETTINGS, RPC_OPS, TOPICS } from "../src/contract.ts";
 import { mountedCard, first } from "./loading-ui-fixture.ts";
+import { dropParked, parkFrame } from "../src/ui-keepalive.ts";
+
+test("a pre-settlement disconnect immediately hands off one slot, even if later aborted", async t => {
+  const a = await mountedCard(), b = await mountedCard(), c = await mountedCard();
+  t.after(() => { a.activation.abort(); b.activation.abort(); c.activation.abort(); });
+  assert.equal(c.frames.length, 0);
+  a.frames[0]!.send("lh-marimo-ready");
+  a.frames[0]!.send("lh-marimo-disconnected");
+  assert.equal(c.frames.length, 1);
+  const d = await mountedCard();
+  t.after(() => d.activation.abort());
+  a.activation.abort();
+  assert.equal(d.frames.length, 0);
+  b.frames[0]!.send("lh-marimo-error");
+  assert.equal(d.frames.length, 1);
+});
+
+test("a queued card resumes a parked frame and passes its slot on without navigating", async t => {
+  const a = await mountedCard(), b = await mountedCard(), older = await mountedCard(), next = await mountedCard();
+  t.after(() => {
+    for (const card of [next, older, b, a]) card.activation.abort();
+    dropParked();
+  });
+  const origin = next.runtime.baseUrl;
+  const frame = next.doc.createElement("iframe");
+  frame.src = a.frames[0]!.src;
+  assert.ok(parkFrame(`${origin}|${first.routeSlug}|light`, frame, origin, 400, 60));
+  assert.equal(older.frames.length, 0);
+  a.frames[0]!.send("lh-marimo-rendered");
+  assert.equal(next.frames.length, 0);
+  assert.equal(next.nodes.find(n => n.className === "lh-marimo-stage")!.children.at(-1), frame);
+  assert.deepEqual(next.messages.map(m => [m.type, m.origin]), [
+    ["lh-marimo-parked", origin], ["lh-marimo-resumed", origin], ["lh-marimo-theme", origin], ["lh-marimo-layout", origin],
+  ]);
+  assert.equal(older.frames.length, 1);
+});
+
+test("visible geometry opens immediately; preload margin and missing or empty geometry wait 120 ms", async t => {
+  const c = await mountedCard(true);
+  t.after(() => c.activation.abort());
+  c.emit({ topic: TOPICS.runtimeStatus, data: c.runtime });
+  for (const boundingClientRect of [undefined, { top: 20, bottom: 20, height: 0 }, { top: -100, bottom: 0, height: 100 }]) {
+    c.observe({ isIntersecting: true, boundingClientRect });
+    assert.equal(c.frames.length, 0);
+    assert.ok(c.timers.has(120));
+  }
+  c.observe({ isIntersecting: true, boundingClientRect: { top: 799, bottom: 899, height: 100 } });
+  assert.equal(c.frames.length, 1);
+  assert.equal(c.timers.has(120), false);
+  const near = await mountedCard(true);
+  t.after(() => near.activation.abort());
+  near.emit({ topic: TOPICS.runtimeStatus, data: near.runtime });
+  near.observe({ isIntersecting: true, boundingClientRect: { top: 800, bottom: 900, height: 100 } });
+  assert.equal(near.frames.length, 0);
+  near.timers.get(120)!();
+  assert.equal(near.frames.length, 1);
+});
 
 test("failed popover promotion falls back in place and revision changes unwind expanded mode", async t => {
   const c = await mountedCard();

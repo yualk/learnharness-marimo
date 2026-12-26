@@ -34,12 +34,13 @@ export async function mountedCard(lazy = false, visualizers: VisualizerRecord[] 
   let resize: (() => void) | undefined;
   let changed!: () => void;
   const timers = new Map<number, () => void>();
-  let intersect!: (entries: { isIntersecting: boolean }[]) => void;
+  let intersect!: (entries: { isIntersecting: boolean; boundingClientRect?: Pick<DOMRect, "height" | "top" | "bottom"> }[]) => void;
   let disconnected = false;
   let animation: (() => void) | undefined;
   const traces = new Map<string, { start: number; end: number; detail: { id: number } }>();
   let copied = "";
   const win = Object.assign(new EventTarget(), {
+    innerHeight: 800,
     performance: { now: () => 42, clearMeasures: (name: string) => traces.delete(name),
       measure: (name: string, detail: { start: number; end: number; detail: { id: number } }) => traces.set(name, detail) },
     navigator: { clipboard: { async writeText(text: string) { copied = text; } } },
@@ -73,7 +74,17 @@ export async function mountedCard(lazy = false, visualizers: VisualizerRecord[] 
   class NodeElement extends EventTarget {
     ownerDocument = doc;
     dataset: Record<string, string> = {};
-    style: { colorScheme?: string; color?: string } = {};
+    style: { colorScheme?: string; color?: string; removeProperty(name: string): void } = {
+      removeProperty(name) { Reflect.deleteProperty(this, name === "max-width" ? "maxWidth" : name); },
+    };
+    get isConnected() { return !this.removed; }
+    moveBefore(node: NodeElement) {
+      for (const parent of nodes) {
+        const index = parent.children.indexOf(node);
+        if (index >= 0) parent.children.splice(index, 1);
+      }
+      this.children.push(node);
+    }
     classList = new Set<string>();
     className = "";
     hidden = false;
@@ -135,6 +146,7 @@ export async function mountedCard(lazy = false, visualizers: VisualizerRecord[] 
   } as Parameters<typeof renderer.mount>[1]);
   return { ...api, traces, copied: () => copied, host, changed, frames, timers, messages, nodes, runtime, doc: doc as unknown as Document,
     resize: () => resize?.(),
+    observe: (entry: Parameters<typeof intersect>[0][number]) => { if (!disconnected) intersect([entry]); },
     visible: (isIntersecting: boolean) => { if (!disconnected) { intersect([{ isIntersecting }]); timers.get(120)?.(); } },
     paint: () => animation?.(),
   };

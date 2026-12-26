@@ -44,8 +44,25 @@ test("a notebook leaves before its chat is removed and returns to a new card", (
   const next = p.add(p.body);
   assert.equal(takeParked("a", next as any)?.height, 400);
   assert.equal(frame.parentNode, next);
+  assert.deepEqual(p.body.children, [next], "taking the last notebook removes the parking lot");
   assert.equal(p.timers.size, 0);
   assert.equal(takeParked("a", next as any), undefined);
+});
+
+test("detached chats release their guards while shared ancestors stay guarded", () => {
+  const p = page(), left = p.add(p.body), right = p.add(p.body);
+  const a = new AbortController(), b = new AbortController();
+  let parked = false;
+  beforeRemoval(p.add(left) as unknown as HTMLElement, a.signal, () => {});
+  beforeRemoval(p.add(right) as unknown as HTMLElement, b.signal, () => { parked = true; });
+  left.remove();
+  a.abort();
+  assert.equal(Object.hasOwn(left, "removeChild"), false);
+  right.remove();
+  assert.equal(parked, true);
+  b.abort();
+  assert.equal(Object.hasOwn(right, "removeChild"), false);
+  assert.equal(Object.hasOwn(p.body, "removeChild"), false);
 });
 
 test("kept notebooks expire, stay within the limit and are dropped after a disconnect", () => {
@@ -69,6 +86,7 @@ test("without moveBefore the card falls back to a normal reload", () => {
   try { (El.prototype as any).moveBefore = undefined; assert.equal(park("x", frame), false); }
   finally { El.prototype.moveBefore = original; }
   assert.equal(isParked("x"), false);
+  assert.deepEqual(p.body.children, [frame]);
 });
 
 test("at most two notebooks open at once, then the most recent request goes first", () => {
@@ -80,6 +98,44 @@ test("at most two notebooks open at once, then the most recent request goes firs
   assert.equal(requestOpening(gone, () => order.push("gone")), false);
   finishOpening();
   assert.deepEqual(order, ["newer"]);
+  finishOpening();
+  assert.deepEqual(order, ["newer", "older"]);
+  finishOpening();
+  finishOpening();
+});
+
+test("handoffs keep both slots occupied, skip cancelled requests and admit newest first", () => {
+  const live = new AbortController().signal, cancelled = new AbortController();
+  const order: string[] = [];
+  const request = (name: string) => requestOpening(live, () => order.push(name));
+  assert.equal(request("A"), true);
+  assert.equal(request("B"), true);
+  assert.equal(request("D"), false);
+  assert.equal(request("C"), false);
+  assert.equal(requestOpening(cancelled.signal, () => order.push("cancelled")), false);
+  cancelled.abort();
+  finishOpening();
+  assert.deepEqual(order, ["C"]);
+  assert.equal(request("E"), false);
+  finishOpening();
+  assert.deepEqual(order, ["C", "E"]);
+  assert.equal(request("F"), false);
+  finishOpening();
+  finishOpening();
+  assert.deepEqual(order, ["C", "E", "F", "D"]);
+  finishOpening();
+  finishOpening();
+});
+
+test("the same rounded height and width do not write storage again", () => {
+  const p = page();
+  let writes = 0;
+  p.win.localStorage.setItem = () => { writes++; };
+  rememberHeight(p.win, "lesson", 700, 900);
+  rememberHeight(p.win, "lesson", 700.4, 899.6);
+  assert.equal(writes, 1);
+  rememberHeight(p.win, "lesson", 700, 901);
+  assert.equal(writes, 2);
 });
 
 test("card heights are remembered per width and survive blocked or damaged storage", () => {
