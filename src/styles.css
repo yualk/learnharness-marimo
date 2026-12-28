@@ -104,6 +104,25 @@
   outline: 2px solid var(--foreground); outline-offset: -2px;
 }
 :is(.lh-marimo-icon, .lh-marimo-button):disabled { opacity: .55; cursor: wait; }
+.lh-marimo-export-wrap { position: relative; display: flex; }
+.lh-marimo-export-menu {
+  position: absolute; inset: 100% 0 auto auto; z-index: 2;
+  width: min(19rem, 100vw - .75rem); margin: 0; padding: .25rem; box-sizing: border-box;
+  border: 1px solid var(--border); border-radius: .625rem; background: var(--card); color: var(--card-foreground);
+  box-shadow: 0 4px 16px rgb(0 0 0 / .12); overflow: auto;
+}
+.lh-marimo-export-menu:popover-open { position: fixed; inset: auto; }
+.lh-marimo-export-item {
+  display: grid; width: 100%; padding: .5rem .625rem; text-align: start;
+  border: 0; border-radius: .375rem; background: none; color: inherit;
+  font: 500 .8125rem/1.5 var(--font-sans); cursor: pointer;
+}
+.lh-marimo-export-item .lh-marimo-muted { font-size: .75rem; font-weight: 400; color: var(--muted-foreground); }
+.lh-marimo-export-item:enabled:is(:hover, :focus) { background: var(--accent); color: var(--accent-foreground); }
+.lh-marimo-export-item:disabled { opacity: .6; cursor: not-allowed; }
+.lh-marimo-error[data-busy="true"], .lh-marimo-fork-badge { color: var(--muted-foreground); }
+.lh-marimo-fork-badge { padding: .125rem .375rem; background: var(--muted); border-radius: .25rem; font-size: .75rem; }
+.lh-marimo-controls > .lh-marimo-button { margin-inline-end: .375rem; padding: .125rem .375rem; font-size: .75rem; }
 .lh-marimo-drawer { display: flex; flex-direction: column; min-height: 0; max-height: 40%; }
 .lh-marimo-source-bar {
   display: flex;
@@ -117,18 +136,28 @@
 }
 .lh-marimo-source-bar strong { margin-inline-end: auto; }
 .lh-marimo-source-bar .lh-marimo-button { padding: .25rem .5rem; font-size: .75rem; }
-.lh-marimo-source {
+.lh-marimo-source-bar [aria-keyshortcuts]:not(:hover) { background: var(--foreground); color: var(--card); }
+.lh-marimo-drawer[data-editing="true"] { max-height: 55%; overflow: auto; }
+.lh-marimo-source-editor {
+  box-sizing: border-box; width: 100%; height: clamp(12.5rem, 40vh, 30rem); min-height: 6rem;
+  resize: none; border: none; border-radius: 0; tab-size: 4; outline-offset: -2px;
+}
+.lh-marimo-source-error:not(:empty) {
+  padding: .5rem .875rem; color: var(--destructive); font: .75rem/1.5 var(--font-mono);
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7rem; overflow: auto; user-select: text;
+}
+.lh-marimo-source, .lh-marimo-source-editor {
   margin: 0;
   padding: 1rem;
   background: var(--muted);
   color: var(--foreground);
   font: .8125rem/1.65 var(--font-mono);
-  max-height: min(35vh, 22rem);
   white-space: pre;
   overflow: auto;
   border-bottom: 1px solid var(--border);
   user-select: text;
 }
+.lh-marimo-source { max-height: min(35vh, 22rem); }
 .lh-marimo-stage, .lh-marimo-info { flex: 1; min-width: 0; }
 .lh-marimo-frame { flex: none; }
 .lh-marimo-frame[data-inactive="true"] { height: auto !important; }

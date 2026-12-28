@@ -83,6 +83,29 @@ test("a drawing canvas is wrapped and placed beside the chart that depends on it
   assert.match(out[3]!, /lh_pane\(lh_plotly\(go\.Figure\(go\.Bar\(y=\[n\]\)\)\), "right"\)/);
 });
 
+test("a tall studio keeps chart, readings and cue in one right pane without remounting its control", () => {
+  for (const [control, value] of [
+    ["w = lh_board()", "len(w.points)"],
+    ["w = lh_compare(a, b)\nrank = mo.ui.slider(1, 5)", "rank.value"],
+    ['w = lh_steps()\nhistory = [1, 2]\nw.add("Visit")', "history[-1]"],
+  ]) {
+    const display = control!.includes("rank") ? "mo.vstack([w, rank])" : "w";
+    const out = cells(`${control}\n${display}\n# %%\nn = ${value}\nlh_plotly(go.Figure(go.Bar(y=[n])))\n# %%\nlh_metrics(("Count", n, ""))\n# %%\nmo.md(f"Now {n}")`);
+    assert.ok(out.some(c => c.includes(`lh_pane(${display}, "left"`)));
+    assert.ok(out.at(-1)!.includes('lh_pane(mo.vstack([lh_plotly(go.Figure(go.Bar(y=[n]))), lh_metrics(("Count", n, "")), mo.md(f"Now {n}")]), "right")'));
+  }
+});
+
+test("explicit studio panes keep the author’s layout and widths", () => {
+  const out = cells(`w = lh_board()
+lh_pane(mo.vstack([lh_title("Where?"), w]), "left", width="42%")
+# %%
+n = len(w.points)
+lh_pane(mo.vstack([lh_plotly(go.Figure()), lh_metrics(("Count", n, ""))]), "right")`).join("\n");
+  assert.equal(out.match(/lh_pane\(/g)?.length, 2);
+  assert.match(out, /"left", width="42%"/);
+});
+
 test("the authoring example assembles; reads hide helper code; edits accept flush-left text", () => {
   const help = getWidgetHelp(["authoring"]);
   const example = help.slice(help.indexOf("gain ="), help.indexOf("\nPreinstalled:"));
@@ -113,4 +136,17 @@ test("a button that starts with a plus sign keeps it", () => {
   const out = cells('add = mo.ui.button(label="+ Positive test")\nadd\n# %%\nx = mo.ui.button(label="Undo")\nx').join("\n");
   assert.match(out, /label="\\\\\+ Positive test"/);
   assert.match(out, /label="Undo"/);
+});
+
+test("charts across lh_lenses and hstack share top margins and heights automatically", () => {
+  const out = cells([
+    "a = go.Figure(go.Scatter(y=[1, 2])); a.update_layout(margin=dict(t=45, b=40))",
+    "b = go.Figure(go.Scatter(y=[2, 3])); b.update_layout(margin=dict(t=72, b=40))",
+    'lenses = lh_lenses({"2D": lh_plotly(a, height=370), "3D": lh_plotly(a, height=370)})',
+    "mo.hstack([lenses, lh_plotly(b, height=415)], widths='equal')",
+  ].join("\n")).join("\n");
+  assert.doesNotMatch(out, /t=45/);
+  assert.match(out, /t=72/);
+  assert.doesNotMatch(out, /height=370/);
+  assert.match(out, /height=415/);
 });

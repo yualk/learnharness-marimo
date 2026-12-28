@@ -3,14 +3,16 @@
   "version": "0.6.3",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@10.33.0",
   "license": "MIT",
   "description": "Fast inline interactive Python visualizers for LearnHarness teaching and practice sessions powered by marimo.",
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test tests/*.test.ts",
-    "install:local": "npm run build && node scripts/install-plugin-local.mjs",
-    "pack:release": "npm run build && node scripts/pack-release.mjs"
+    "install:local": "pnpm run build && node scripts/install-plugin-local.mjs",
+    "pack:release": "pnpm run build && node scripts/pack-release.mjs",
+    "verify:iframe": "pnpm exec tsx scripts/verify-iframe-invariants.mjs"
   },
   "devDependencies": {
     "@earendil-works/pi-agent-core": "1.10.0",

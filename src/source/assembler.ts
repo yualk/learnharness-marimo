@@ -85,7 +85,7 @@ class _LHCell:
             for call in (c for c in ast.walk(n.value) if isinstance(c, ast.Call)):
                 f = call.func
                 root = f.value if isinstance(f, ast.Attribute) and f.attr == "from_callback" else f
-                if isinstance(root, ast.Name) and (root.id in _LH_WIDGETS or root.id in ("lh_board", "lh_compare", "lh_steps", "lh_formula")):
+                if isinstance(root, ast.Name) and (root.id in _LH_WIDGETS or root.id in ("lh_board", "lh_compare", "lh_steps", "lh_formula", "lh_lenses", "lh_code_lab")):
                     found[n.targets[0].id] = root.id
                 elif isinstance(f, ast.Attribute) and isinstance(f.value, ast.Attribute) and _lh_attr(f.value, "mo", "ui") and f.attr != "anywidget":
                     # A long row of numbers needs the full width; it cannot sit in a side rail.
@@ -238,43 +238,109 @@ def _lh_tidy_text(cells):
         if src != cell.src:
             cells[i] = _LHCell(src)
 def _lh_level_margins(cells):
-    """Charts side by side need the same top margin to line up."""
+    """Charts side by side or across lenses need the same top margin and height to line up without shifting."""
     ast = _lh_ast
     for i, cell in enumerate(cells):
+        has_lenses = any(isinstance(c, ast.Call) and getattr(c.func, "id", "") == "lh_lenses" for c in ast.walk(cell.tree))
         rows = [c for c in ast.walk(cell.tree) if isinstance(c, ast.Call) and _lh_attr(c.func, "mo", "hstack")]
-        if not any(sum(getattr(n, "id", "") == "lh_plotly" for n in ast.walk(row)) > 1 for row in rows):
+        paired = has_lenses or any(sum(getattr(n, "id", "") == "lh_plotly" for n in ast.walk(row)) > 1 for row in rows)
+        if not paired:
             continue
+        edits = []
         tops = [k.value for c in ast.walk(cell.tree) if isinstance(c, ast.Call) and getattr(c.func, "attr", "") == "update_layout"
                 for m in c.keywords if m.arg == "margin" and isinstance(m.value, ast.Call)
                 for k in m.value.keywords if k.arg == "t" and isinstance(k.value, ast.Constant) and isinstance(k.value.value, (int, float))]
         if len({t.value for t in tops}) > 1:
-            cells[i] = _LHCell(_lh_splice(cell.src, [(*cell.span(t), str(max(t.value for t in tops))) for t in tops]))
+            hi = str(max(t.value for t in tops))
+            edits.extend((*cell.span(t), hi) for t in tops)
+        heights = []
+        for c in ast.walk(cell.tree):
+            if isinstance(c, ast.Call) and getattr(c.func, "id", "") == "lh_plotly":
+                h_node = next((k.value for k in c.keywords if k.arg == "height" and isinstance(k.value, ast.Constant) and isinstance(k.value.value, (int, float))), None)
+                if h_node is None and len(c.args) >= 2 and isinstance(c.args[1], ast.Constant) and isinstance(c.args[1].value, (int, float)):
+                    h_node = c.args[1]
+                if h_node is not None:
+                    heights.append(h_node)
+        if len({h.value for h in heights}) > 1:
+            hi_h = str(max(h.value for h in heights))
+            edits.extend((*cell.span(h), hi_h) for h in heights)
+        if edits:
+            cells[i] = _LHCell(_lh_splice(cell.src, edits))
 
 def _lh_pair_panes(cells):
-    """Put a drawing canvas beside the chart that reads it, without rebuilding the canvas."""
+    """Put a drawing canvas or code lab beside its dependent panel/chart, without rebuilding the control."""
     ast = _lh_ast
-    if any({"lh_pane", "tabs"} & {n.id if isinstance(n, ast.Name) else n.attr for n in ast.walk(c.tree) if isinstance(n, (ast.Name, ast.Attribute))} for c in cells):
+    if any("lh_pane" in {n.id if isinstance(n, ast.Name) else n.attr for n in ast.walk(c.tree) if isinstance(n, (ast.Name, ast.Attribute))} for c in cells):
         return
-    left = [(i, {k for k, v in c.controls().items() if v in _LH_CANVASES or v == "matrix"}) for i, c in enumerate(cells)]
+    has_tabs = any({"tabs", "lh_lenses"} & {n.id if isinstance(n, ast.Name) else n.attr for n in ast.walk(c.tree) if isinstance(n, (ast.Name, ast.Attribute))} for c in cells)
+    tall = {"lh_board", "lh_compare", "lh_steps"}
+    left = [(i, {k for k, v in c.controls().items() if v in _LH_CANVASES or v in tall or v in ("matrix", "lh_code_lab")}) for i, c in enumerate(cells)]
     left = [(i, names) for i, names in left if names and isinstance(cells[i].tree.body[-1], ast.Expr) and names & cells[i].bare and "lh_plotly" not in cells[i].refs]
     if len(left) != 1:
         return
     i, names = left[0]
-    reach = set(names)
+    is_codelab = "lh_code_lab" in cells[i].refs
+    if has_tabs and not is_codelab:
+        return
+    # A trace may produce the plotted history alongside the stepper, and a wipe
+    # may share its slider with the spectrum without the spectrum reading it.
+    is_tall = bool(tall & cells[i].refs)
+    reach = set(cells[i].defs) if is_tall else set(names)
     right = []
     for j in range(i + 1, len(cells)):
         if reach & cells[j].refs:
             reach |= set(cells[j].defs)
-            if "lh_plotly" in cells[j].refs and isinstance(cells[j].tree.body[-1], ast.Expr):
+            if isinstance(cells[j].tree.body[-1], ast.Expr) and ((not has_tabs and "lh_plotly" in cells[j].refs) or (is_codelab and ".panel" in cells[j].src)):
                 right.append(j)
+    if is_codelab and len(right) > 1:
+        # Pair the editor directly beside its checks cell; full-width charts stay below.
+        panels = [j for j in right if ".panel" in cells[j].src and "lh_plotly" not in cells[j].refs]
+        if len(panels) == 1:
+            right = panels
     if len(right) != 1:
         return
     # Two charts already share the width; a third column would squeeze them and leave a hole under the controls.
     if "lh_board" not in cells[i].refs and any(isinstance(c, ast.Call) and _lh_attr(c.func, "mo", "hstack") and sum(getattr(n, "id", "") == "lh_plotly" for n in ast.walk(c)) > 1 for c in ast.walk(cells[right[0]].tree)):
         return
+    if is_tall:
+        _lh_tuck_readings(cells, right[0])
+    width_kw = _LH_BOARD_WIDTH if "lh_board" in cells[i].refs else (', width="clamp(24rem, 56vw, 48rem)"' if is_codelab else "")
     for j, side in ((i, "left"), (right[0], "right")):
         a, b = cells[j].span(cells[j].tree.body[-1].value)
-        cells[j] = _LHCell(_lh_splice(cells[j].src, [(a, a, "lh_pane("), (b, b, ', "' + side + '"' + (_LH_BOARD_WIDTH if side == "left" and "lh_board" in cells[j].refs else "") + ")")]))
+        cells[j] = _LHCell(_lh_splice(cells[j].src, [(a, a, "lh_pane("), (b, b, ', "' + side + '"' + (width_kw if side == "left" else "") + ")")]))
+
+def _lh_tuck_readings(cells, j):
+    """Keep a chart's trailing readings and cue together, without moving assignments between cells."""
+    ast = _lh_ast
+    chart = cells[j]
+    body = chart.tree.body
+    def reading(n):
+        return isinstance(n, ast.Expr) and isinstance(n.value, ast.Call) and (
+            getattr(n.value.func, "id", "") == "lh_metrics" or _lh_attr(n.value.func, "mo", "md"))
+    first = len(body) - 1
+    while first and reading(body[first]):
+        first -= 1
+    start = body[first]
+    if not isinstance(start, ast.Expr):
+        return
+    if not isinstance(start.value, ast.Name) and not any(isinstance(n, ast.Name) and n.id == "lh_plotly" for n in ast.walk(start)):
+        return
+    # Only take a metrics strip and a single caption, never the next section.
+    outputs = [(chart, n) for n in body[first:]]
+    end = j + 1
+    while end < len(cells) and len(outputs) < 3:
+        following = cells[end].tree.body
+        if not all(reading(n) for n in following):
+            break
+        if len(outputs) + len(following) > 3 or (len(outputs) == 2 and not _lh_attr(following[0].value.func, "mo", "md")):
+            break
+        outputs.extend((cells[end], n) for n in following)
+        end += 1
+    if len(outputs) < 2 or not any(isinstance(n, ast.Name) and n.id == "lh_metrics" for _, expr in outputs for n in ast.walk(expr)):
+        return
+    parts = [c.src[slice(*c.span(expr.value))] for c, expr in outputs]
+    src = _lh_splice(chart.src, [(chart.span(start)[0], chart.span(body[-1])[1], "mo.vstack([" + ", ".join(parts) + "])")])
+    cells[j:end] = [_LHCell(src)]
 
 def _lh_cell_text(args, body, defs):
     ast, keep = _lh_ast, set()

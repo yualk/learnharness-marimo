@@ -1,0 +1,660 @@
+import { MAX_CODE_BYTES } from "../contract.ts";
+import { NORMALIZER_PY } from "../source/normalizer.ts";
+import { BRIDGE_HTML_PY } from "./host-bridge.ts";
+import { HOST_AUDIT_PY } from "./host-audit.ts";
+import { HOST_POLICY_PY, KERNEL_STARTUP_PY } from "./host-policy.ts";
+import { OFFLINE_ASSETS_PY, OFFLINE_PY } from "./offline.ts";
+import { OWNER_SHUTDOWN_PY, VALIDATOR_CLEANUP_PY } from "./owner-shutdown.ts";
+import { VALIDATOR_RUNNER_PY } from "./validator-runner.ts";
+
+export const sensitive = /API_KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH|^AWS_|^OPENAI_|^ANTHROPIC_|^GEMINI_|^GH_|^GITHUB_|^AZURE_/i;
+
+export const HOST = String.raw`import ast, asyncio, atexit, hashlib, hmac, json, os, re, signal, subprocess, sys, tempfile, threading, time
+import secrets
+from contextlib import ExitStack
+from importlib.metadata import distributions
+from pathlib import Path
+${OFFLINE_PY}
+import marimo, uvicorn
+from marimo._ast.parse import parse_notebook
+from marimo._lint.linter import Linter
+from starlette.applications import Starlette
+from starlette.responses import JSONResponse
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+SECRET = os.environ.pop('LH_MARIMO_SECRET')
+CAP_PATH = '/r/' + os.environ.pop('LH_MARIMO_CAPABILITY')
+_LH_DIR = str(Path(__file__).parent)
+if _LH_DIR not in sys.path:
+    sys.path.insert(0, _LH_DIR)
+MAX_SOURCE_BYTES = ${MAX_CODE_BYTES}
+${HOST_POLICY_PY}
+${NORMALIZER_PY}
+SENSITIVE = re.compile(r'${sensitive.source}', re.I)
+
+# Reactive reruns can retire a virtual file before the browser finishes fetching it.
+try:
+    from marimo._runtime.virtual_file.storage import InMemoryStorage as _LHVirtualStorage
+    _orig_vf_store = _LHVirtualStorage.store
+    _orig_vf_remove = _LHVirtualStorage.remove
+    MAX_PENDING_MEDIA = 32
+    MAX_PENDING_MEDIA_BYTES = 16 * 1024 * 1024
+    _vf_media_extensions = ('.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.wav', '.mp3', '.ogg')
+    _vf_pending = {}
+    _vf_media = {}
+    _vf_changed = threading.Condition(threading.Lock())
+
+    def _vf_queue(key):
+        return _vf_media if key.endswith(_vf_media_extensions) else _vf_pending
+
+    def _evict_oldest(queue):
+        token = next(iter(queue))
+        _, storage, buf = queue.pop(token)
+        if storage._storage.get(token[1]) is buf:
+            _orig_vf_remove(storage, token[1])
+        return len(buf)
+
+    def _evict_files():
+        with _vf_changed:
+            while True:
+                if not _vf_pending and not _vf_media:
+                    _vf_changed.wait()
+                    continue
+                # Each TTL has its own deadline-ordered queue; compare both heads.
+                queue = min((q for q in (_vf_pending, _vf_media) if q),
+                            key=lambda q: next(iter(q.values()))[0])
+                remaining = next(iter(queue.values()))[0] - time.monotonic()
+                if remaining > 0:
+                    _vf_changed.wait(remaining)
+                else:
+                    _evict_oldest(queue)
+
+    def _lh_vf_store(self, key, buffer):
+        with _vf_changed:
+            _vf_queue(key).pop((id(self), key), None)
+            return _orig_vf_store(self, key, buffer)
+
+    def _lh_deferred_vf_remove(self, key):
+        with _vf_changed:
+            queue = _vf_queue(key)
+            if key not in self._storage or (queue is _vf_pending and not key.endswith(('.js', '.css'))):
+                return _orig_vf_remove(self, key)
+            token = (id(self), key)
+            queue.pop(token, None)
+            ttl = 5 if queue is _vf_media else 15
+            queue[token] = (time.monotonic() + ttl, self, self._storage[key])
+            if queue is _vf_media:
+                total = sum(len(entry[2]) for entry in queue.values())
+                while len(queue) > MAX_PENDING_MEDIA or total > MAX_PENDING_MEDIA_BYTES:
+                    total -= _evict_oldest(queue)
+            if len(queue) == 1:
+                _vf_changed.notify()
+
+    def _lh_vf_shutdown(self, keys=None):
+        with _vf_changed:
+            for key in list(self._storage if keys is None else keys):
+                _vf_queue(key).pop((id(self), key), None)
+                _orig_vf_remove(self, key)
+            _vf_changed.notify()
+
+    threading.Thread(target=_evict_files, daemon=True).start()
+    _LHVirtualStorage.store = _lh_vf_store
+    _LHVirtualStorage.remove = _lh_deferred_vf_remove
+    _LHVirtualStorage.shutdown = _lh_vf_shutdown
+except Exception as _vf_err:
+    sys.stderr.write(f'[lh-marimo] virtual-file grace patch skipped: {_vf_err}\n')
+
+try:
+    from wigglystuff import TangleLatex as _LHTangleLatex
+    _tangle_esm = str(getattr(_LHTangleLatex, '_esm', ''))
+    _tangle_old = """  function scheduleSave() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      model.save_changes();
+    }, 50);
+  }"""
+    _tangle_new = """  function scheduleSave() {
+    if (saveTimer) return;
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      model.save_changes();
+    }, 35);
+  }"""
+    # Show "a - 6b" when b is negative, not "a + -6b". A squared number keeps its own sign.
+    _tangle_sign = """          parameterTex(name),
+        )"""
+    _tangle_signed = _tangle_sign + r"""
+        .replace(/([\w)}\]]\s*)([+-])(\s*(?:\\[,;:!]\s*)*(?:\\textcolor\{[^{}]*\}\{\s*)?\\htmlData\{tangle-param=[\w-]+\}\{)-([^{}]*\})(?!\s*\}?\s*\^)/g,
+          (_, before, sign, open, rest) => before + (sign === "+" ? "-" : "+") + open + rest)"""
+    for _old, _new in ((_tangle_old, _tangle_new), (_tangle_sign, _tangle_signed)):
+        if _tangle_esm.count(_old) == 1:
+            _tangle_esm = _tangle_esm.replace(_old, _new)
+        else:
+            sys.stderr.write('[lh-marimo] TangleLatex patch did not match\n')
+    _LHTangleLatex._esm = _tangle_esm
+except Exception:
+    pass
+
+try:
+    from wigglystuff import HeatmapSelect as _LHHeatmap
+    _hm_raw = getattr(_LHHeatmap, '_esm', '')
+    _hm_esm = _hm_raw.read_text(encoding='utf-8') if isinstance(_hm_raw, Path) else str(_hm_raw)
+    # Draw smaller cells when the card is narrow. Labels stay full size and pointer math stays unscaled.
+    _hm_edits = (
+        ('  function gridWidth() {', """  let fit = 1;
+  const cellSize = name => model.get(name) * fit;
+  function refit() {
+    fit = 1;
+    draw();
+    const room = el.clientWidth;
+    if (!room || totalWidth() <= room) return;
+    fit = Math.max(0.2, (room - MARGIN.left - MARGIN.right) / gridWidth());
+    draw();
+  }
+
+  function gridWidth() {"""),
+        ('  // === EVENT BINDING ===', """  window.addEventListener("resize", refit);
+  const mounted = new ResizeObserver(() => { if (el.clientWidth) { mounted.disconnect(); refit(); } });
+  mounted.observe(el);
+
+  // === EVENT BINDING ==="""),
+        ('    window.removeEventListener("mouseup", handleUp);', """    window.removeEventListener("mouseup", handleUp);
+    window.removeEventListener("resize", refit);
+    mounted.disconnect();"""),
+    )
+    if all(_hm_esm.count(old) == 1 for old, _ in _hm_edits):
+        _hm_esm = re.sub(r'model\.get\("(cell_(?:width|height))"\)', r'cellSize("\1")', _hm_esm)
+        for _hm_old, _hm_new in _hm_edits:
+            _hm_esm = _hm_esm.replace(_hm_old, _hm_new, 1)
+        _LHHeatmap._esm = _hm_esm
+    else:
+        sys.stderr.write('[lh-marimo] HeatmapSelect scaling patch did not match\n')
+except Exception:
+    pass
+
+try:
+    from wigglystuff import ThreeWidget as _LHThree
+    _tw_raw = getattr(_LHThree, '_esm', '')
+    _tw_esm = _tw_raw.read_text(encoding='utf-8') if isinstance(_tw_raw, Path) else str(_tw_raw)
+    # Shrink the scene to a narrow card instead of cropping it.
+    _tw_old = 'function vt(){let T=i.get("width"),'
+    if _tw_esm.count(_tw_old) == 1:
+        _LHThree._esm = _tw_esm.replace(_tw_old, 'let lhWidth=0;new ResizeObserver(()=>{let w=t.clientWidth;if(!lhWidth)t.dispatchEvent(new CustomEvent("lh-scene",{bubbles:true,composed:true}));if(w&&w!==lhWidth){lhWidth=w;vt()}}).observe(t);t.addEventListener("lh-view-reset",()=>bt());function vt(){let T=Math.min(i.get("width"),t.clientWidth||1/0),', 1)
+    else:
+        sys.stderr.write('[lh-marimo] ThreeWidget scaling patch did not match\n')
+except Exception:
+    pass
+
+try:
+    from wigglystuff import ChartPuck as _LHChartPuck
+    _puck_make = _LHChartPuck.from_callback.__func__
+
+    def _lh_puck(cls, draw_fn, *args, **kwargs):
+        """Draw on the card in its own theme instead of on a white sheet."""
+        import marimo as mo
+        dark = (mo.query_params().get('theme') or mo.app_meta().theme) == 'dark'
+        ink, axis, line, pink = ('#F1F5F9', '#B4BAC4', '#94A3B8', '#F472B6') if dark else ('#18181B', '#52525B', '#626A73', '#BE185D')
+        kwargs.setdefault('puck_color', pink)
+
+        def draw(ax, puck):
+            ax.figure.set_facecolor('none')
+            ax.set_facecolor('none')
+            ax.tick_params(colors=axis)
+            for spine in ax.spines.values():
+                spine.set_color(line)
+            draw_fn(ax, puck)
+            for text in (ax.title, ax.xaxis.label, ax.yaxis.label, *ax.texts):
+                if text.get_color() in ('black', 'k'):
+                    text.set_color(ink)
+        return _puck_make(cls, draw, *args, **kwargs)
+
+    _LHChartPuck.from_callback = classmethod(_lh_puck)
+    # Draw sharply on dense screens, and shrink to a narrow card instead of being cropped.
+    import wigglystuff.chart_puck as _puck_module
+    _pk_raw = _LHChartPuck._esm
+    _pk_esm = _pk_raw.read_text(encoding='utf-8') if isinstance(_pk_raw, Path) else str(_pk_raw)
+    _pk_edits = (
+        ('canvas.width = model.get("width");', 'const W = model.get("width"), H = model.get("height");canvas.width = W * 2;'),
+        ('canvas.height = model.get("height");', 'canvas.height = H * 2;canvas.style.width = W + "px";canvas.style.height = "auto";canvas.style.maxWidth = container.style.maxWidth = "100%";'),
+        ('const ctx = canvas.getContext("2d");', 'const ctx = canvas.getContext("2d");ctx.scale(2, 2);'),
+        ('ctx.drawImage(chartImage, 0, 0);', 'ctx.drawImage(chartImage, 0, 0, W, H);'),
+        ('x: event.clientX - rect.left,', 'x: (event.clientX - rect.left) * W / rect.width,'),
+        ('y: event.clientY - rect.top,', 'y: (event.clientY - rect.top) * W / rect.width,'),
+    )
+    _pk_touch = re.compile(r'coords = \{\s*x: event\.touches\[0\]\.clientX[^}]*\};')
+    if all(_pk_esm.count(old) == 1 for old, _ in _pk_edits) and len(_pk_touch.findall(_pk_esm)) == 2:
+        for _pk_old, _pk_new in _pk_edits:
+            _pk_esm = _pk_esm.replace(_pk_old, _pk_new)
+        _LHChartPuck._esm = _pk_touch.sub('coords = getCanvasCoords(event.touches[0]);', _pk_esm)
+
+        def _sharp_png(fig):
+            import base64, io
+            buf = io.BytesIO()
+            fig.savefig(buf, format='png', dpi=fig.dpi * 2, pil_kwargs={'compress_level': 1})
+            return 'data:image/png;base64,' + base64.b64encode(buf.getvalue()).decode()
+        _puck_module.fig_to_base64 = _sharp_png
+    else:
+        sys.stderr.write('[lh-marimo] ChartPuck scaling patch did not match\n')
+except Exception as _puck_err:
+    sys.stderr.write(f'[lh-marimo] ChartPuck theme patch skipped: {_puck_err}\n')
+try:
+    from wigglystuff import SplineDraw as _LHSplineDraw
+    _sd_raw = getattr(_LHSplineDraw, '_esm', '')
+    _sd_esm = _sd_raw.read_text(encoding='utf-8') if isinstance(_sd_raw, Path) else str(_sd_raw)
+    _sd_patched = _sd_esm.replace(
+        ',z.style("fill",E)', ',z&&z.style("fill",E)', 1
+    ).replace(
+        ',z.attr("r",Number(b.value)*_()),x&&x.length>0&&H(),O()}let z=w.append("circle")',
+        ';if(!z)return;z.attr("r",Number(b.value)*_()),x&&x.length>0&&H(),O()}var z=w.append("circle")', 1
+    )
+    if _sd_patched != _sd_esm:
+        _LHSplineDraw._esm = _sd_patched
+except Exception:
+    pass
+
+try:
+    from wigglystuff import CircularSlider as _LHCircularSlider, CircularRangeSlider as _LHCircularRangeSlider
+    for _cs_cls in (_LHCircularSlider, _LHCircularRangeSlider):
+        _cs_raw = getattr(_cs_cls, '_esm', '')
+        _cs_esm = _cs_raw.read_text(encoding='utf-8') if isinstance(_cs_raw, Path) else str(_cs_raw)
+        _cs_old = """  function setSingleFromFraction(fraction) {
+    const start = model.get("start");
+    const stop = model.get("stop");
+    const step = model.get("step");
+    const raw = fractionToValue(fraction);
+    model.set("value", snap(raw, start, stop, step));
+    model.save_changes();
+  }
+
+  function setRangeFromFraction(which, fraction) {
+    const start = model.get("start");
+    const stop = model.get("stop");
+    const step = model.get("step");
+    const raw = fractionToValue(fraction);
+    const snapped = snap(raw, start, stop, step);
+    const current = model.get("value");
+    let lo = current[0];
+    let hi = current[1];
+    if (which === "low") lo = snapped;
+    else hi = snapped;
+    model.set("value", [lo, hi]);
+    model.save_changes();
+  }"""
+        _cs_new = """  let saveTimer = null;
+  let pendingSave = false;
+  let lastSave = 0;
+  function scheduleSave(immediate = false) {
+    if (immediate) {
+      if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+      pendingSave = false;
+      lastSave = performance.now();
+      model.save_changes();
+      return;
+    }
+    const now = performance.now();
+    const wait = 55 - (now - lastSave);
+    if (wait <= 0) {
+      if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+      pendingSave = false;
+      lastSave = now;
+      model.save_changes();
+    } else {
+      pendingSave = true;
+      if (!saveTimer) {
+        saveTimer = setTimeout(() => {
+          saveTimer = null;
+          if (!pendingSave) return;
+          pendingSave = false;
+          lastSave = performance.now();
+          model.save_changes();
+        }, wait);
+      }
+    }
+  }
+
+  function setSingleFromFraction(fraction, immediate = false) {
+    const start = model.get("start");
+    const stop = model.get("stop");
+    const step = model.get("step");
+    const next = snap(fractionToValue(fraction), start, stop, step);
+    if (next === model.get("value")) return;
+    model.set("value", next);
+    scheduleSave(immediate);
+  }
+
+  function setRangeFromFraction(which, fraction, immediate = false) {
+    const start = model.get("start");
+    const stop = model.get("stop");
+    const step = model.get("step");
+    const snapped = snap(fractionToValue(fraction), start, stop, step);
+    const current = model.get("value");
+    let lo = current[0];
+    let hi = current[1];
+    if (which === "low") lo = snapped;
+    else hi = snapped;
+    if (lo === current[0] && hi === current[1]) return;
+    model.set("value", [lo, hi]);
+    scheduleSave(immediate);
+  }"""
+        if _cs_old in _cs_esm:
+            _cs_patched = (
+                _cs_esm.replace(_cs_old, _cs_new, 1)
+                .replace("setSingleFromFraction(fraction);", "setSingleFromFraction(fraction, true);", 1)
+                .replace(
+                    "      model.set(\"value\", [newLow, newHigh]);\n      model.save_changes();",
+                    "      model.set(\"value\", [newLow, newHigh]);\n      scheduleSave(false);",
+                    1,
+                )
+                .replace(
+                    "  function endDrag() {\n    dragging = null;\n    translateState = null;\n  }",
+                    "  function endDrag() {\n    if (pendingSave) scheduleSave(true);\n    dragging = null;\n    translateState = null;\n  }",
+                    1,
+                )
+                .replace(
+                    "  return () => {\n    window.removeEventListener(\"mousemove\", moveDrag);",
+                    "  return () => {\n    if (saveTimer) clearTimeout(saveTimer);\n    window.removeEventListener(\"mousemove\", moveDrag);",
+                    1,
+                )
+            )
+            _cs_cls._esm = _cs_patched
+except Exception:
+    pass
+
+_asset_tag = f"{marimo.__version__}-{secrets.token_hex(6)}"
+asset_root = f'/lh-assets/marimo-{_asset_tag}'
+MATH_ROOT = f'/lh-assets/math-{_asset_tag}'
+${OFFLINE_ASSETS_PY}
+static_dir = Path(marimo.__file__).parent / '_static'
+
+${BRIDGE_HTML_PY}
+
+def installed_packages():
+    return sorted({name.lower() for d in distributions() if (name := d.name)})
+
+packages = installed_packages()
+
+def health(request):
+    global packages
+    if request.query_params.get('refresh') == '1':
+        packages = installed_packages()
+    state = dict(ok=True, marimoVersion=marimo.__version__, packages=packages, pid=os.getpid())
+    if hmac.compare_digest(request.headers.get('x-lh-secret', '').encode(), SECRET.encode()):
+        worker = VALIDATOR.standby
+        proc = VALIDATOR.active.get(worker)
+        state.update(validatorCount=len(VALIDATOR.active),
+            standbyPid=proc.pid if proc and worker.log.tail.endswith((b'READY\n', b'READY\r\n')) else None)
+    return JSONResponse(state,
+        headers={'X-LH-Instance': hashlib.sha256(SECRET.encode()).hexdigest()})
+
+# Install the same guard before the notebook, while keeping its __main__ semantics.
+VALIDATOR_RUNNER = ${JSON.stringify(OFFLINE_PY)} + r'''
+import os as _lh_os, sys
+_lh_hdir = _lh_os.environ.pop('LH_HELPERS_DIR', '')
+if _lh_hdir and _lh_hdir not in sys.path:
+    sys.path.insert(0, _lh_hdir)
+def _accept_once():
+    import json, os, threading, time
+    deadline = float(sys.argv[1])
+    stop = threading.Timer(max(0, deadline - time.monotonic()), os._exit, (0,))
+    stop.daemon = True
+    stop.start()
+    import marimo as _mo
+    for _mod in ('numpy', 'plotly.graph_objects', 'plotly.io'):
+        try:
+            __import__(_mod)
+        except Exception:
+            pass
+    # Warm up marimo's lazy AppScriptRunner, UI serializers, and Plotly JSON encoder
+    # before READY so the real validation skips ~330 ms of first-run framework imports.
+    try:
+        _warm = _mo.App()
+        @_warm.cell
+        def _():
+            import marimo as mo
+            parts = [mo.md('x'), mo.ui.slider(0, 1)]
+            try:
+                import plotly.graph_objects as go
+                parts.append(mo.ui.plotly(go.Figure()))
+            except Exception:
+                pass
+            mo.as_html(mo.vstack(parts))
+            return
+        _warm.run()
+    except Exception:
+        pass
+    print('READY', flush=True)
+    # No pending synchronous read during Windows DLL initialization. The final
+    # newline commits the job; an incomplete write can never run user code.
+    if os.name == 'nt':
+        import _winapi, msvcrt
+        handle = msvcrt.get_osfhandle(0)
+        while not _winapi.PeekNamedPipe(handle, 0)[0]:
+            time.sleep(.002)
+    line = sys.stdin.buffer.readline()
+    if not line.endswith(b'\n') or time.monotonic() >= deadline:
+        os._exit(0)
+    stop.cancel()
+    job = json.loads(line)
+    with open(os.devnull, 'rb') as null:
+        os.dup2(null.fileno(), 0)
+    os.chdir(job['cwd'])
+    sys.argv = [sys.argv[0], job['path'], job['notes'], job['receipt'], job['token']]
+
+if len(sys.argv) == 2:
+    _accept_once()
+''' + ${JSON.stringify(VALIDATOR_RUNNER_PY)}
+
+def spawn_validator(directory, log, args, standby):
+    env = {k:v for k,v in os.environ.items() if not SENSITIVE.search(k)}
+    env.update(MPLBACKEND='Agg', PYTHONIOENCODING='utf-8', OMP_NUM_THREADS='1',
+        OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1', NUMEXPR_NUM_THREADS='1',
+        VECLIB_MAXIMUM_THREADS='1', BLIS_NUM_THREADS='1', LH_HELPERS_DIR=_LH_DIR)
+    runner = directory / '_lh_offline_runner.py'
+    runner.write_text(VALIDATOR_RUNNER, encoding='utf-8')
+    with _offline_allow_process():
+        return subprocess.Popen([sys.executable, '-I', '-X', 'utf8', str(runner), *args], cwd=directory, env=env,
+            stdin=subprocess.PIPE if standby else subprocess.DEVNULL, bufsize=0,
+            stdout=log, stderr=log, start_new_session=os.name != 'nt')
+
+${VALIDATOR_CLEANUP_PY}
+
+class _Validators:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.closed = False
+        self.active = {}
+        self.standby = None
+
+    def _spawn(self, path=None, args=None):
+        # Hold the registry lock through Popen: shutdown can never snapshot a
+        # partially launched worker. Its stack owns the directory until exit.
+        worker = ExitStack()
+        self.active[worker] = None
+        try:
+            worker.log = _LogTail()
+            with worker.log.writer:
+                if path is None:
+                    directory = Path(worker.enter_context(tempfile.TemporaryDirectory()))
+                    worker.started = time.monotonic()
+                    worker.deadline = worker.started + 45
+                    args = [str(worker.deadline)]
+                else:
+                    directory = path.parent
+                proc = worker.enter_context(spawn_validator(directory, worker.log, args, path is None))
+                worker.callback(kill_validator, proc)
+                self.active[worker] = proc
+                return worker
+        except BaseException:
+            self._close(worker)
+            raise
+
+    def _close(self, worker):
+        if self.standby is worker:
+            self.standby = None
+        worker.close()
+        del self.active[worker]
+
+    def _prepare(self):
+        with self.lock:
+            if self.closed or self.standby or len(self.active) >= 2:
+                return
+            worker = self.standby = self._spawn()
+            proc = self.active[worker]
+        proc.wait()
+        with self.lock:
+            if self.standby is worker:
+                self._close(worker)
+
+    def start(self, stack, path, notes, receipt, token):
+        with self.lock:
+            if self.closed:
+                raise RuntimeError('Validator is shutting down')
+            worker = self.standby
+            if worker:
+                proc = self.active[worker]
+                alive = proc.poll() is None and time.monotonic() < worker.deadline - .1
+                if alive and worker.log.tail.endswith((b'READY\n', b'READY\r\n')):
+                    self.standby = None
+                    payload = json.dumps(dict(path=str(path), notes=str(notes), receipt=str(receipt),
+                        token=token, cwd=str(path.parent))).encode() + b'\n'
+                    # Unbuffered, single write. Only a broken pipe or a short
+                    # write proves that the terminating newline was not sent.
+                    try:
+                        sent = proc.stdin.write(payload)
+                    except BrokenPipeError:
+                        sent = 0
+                    except OSError:
+                        self._close(worker)
+                        raise
+                    if sent != len(payload):
+                        self._close(worker)
+                        worker = None
+                else:
+                    if not alive or len(self.active) >= 2:
+                        self._close(worker)
+                    worker = None
+            if worker is None:
+                worker = self._spawn(path, [str(path), str(notes), str(receipt), token])
+            stack.callback(self.release, worker)
+            # Pre-spawn the next standby IN PARALLEL while this validation executes so
+            # back-to-back validations hit a warm standby instead of sawtoothing cold.
+            if not self.closed and not self.standby and len(self.active) < 2:
+                threading.Thread(target=self._prepare, daemon=True).start()
+            return self.active[worker], worker.log
+
+    def release(self, worker):
+        with self.lock:
+            if worker in self.active:
+                self._close(worker)
+            if not self.closed and not self.standby and len(self.active) < 2:
+                threading.Thread(target=self._prepare, daemon=True).start()
+
+    def shutdown(self):
+        with self.lock:
+            self.closed = True
+            for worker in list(self.active):
+                self._close(worker)
+        if _UNCERTAIN_VALIDATOR_CLEANUP.is_set():
+            raise RuntimeError('Could not verify cleanup of managed validators')
+
+if __name__ == '__main__':
+    VALIDATOR = _Validators()
+    atexit.register(VALIDATOR.shutdown)
+
+${KERNEL_STARTUP_PY}
+if sys.platform == 'win32':
+    try:
+        from marimo._runtime.runtime import Kernel
+        _serialize_startup(Kernel)
+    except (ImportError, AttributeError, TypeError):
+        sys.stderr.write('[lh-marimo] kernel startup guard unavailable\n')
+
+def dry_run(code, timeout, lease):
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+        path = Path(tmp) / 'visualizer.py'
+        path.write_bytes(code.encode('utf-8'))
+        notes, receipt = path.with_name('_lh_notes.json'), path.with_name('_lh_receipt')
+        token = secrets.token_hex(24)
+        proc, log = VALIDATOR.start(stack, path, notes, receipt, token)
+        lease.bind(proc)
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            if not notes.exists() or not receipt.exists() or receipt.read_bytes() != token.encode():
+                return f'Notebook validation timed out after {timeout:g} seconds'
+            return None
+        if not receipt.exists() or receipt.read_bytes() != token.encode():
+            if proc.returncode:
+                return log.finish() or f'Python exited {proc.returncode}'
+            return 'Notebook validation exited without a valid completion receipt'
+        try:
+            lease.report.update(json.loads(notes.read_text(encoding='utf-8')))
+        except (OSError, ValueError):
+            pass
+
+async def source_request(request):
+    if not hmac.compare_digest(request.headers.get('x-lh-secret', '').encode(), SECRET.encode()):
+        return JSONResponse({'ok':False},status_code=403)
+    if not ADMISSION.acquire(blocking=False):
+        return JSONResponse({'error':'Validation busy; retry shortly'},status_code=429,headers={'Retry-After':'1'})
+    try:
+        data = await limited_json(request)
+        if request.url.path.endswith('/normalize'):
+            code, notices = normalize_source(data['code'])
+            if len(code.encode()) > MAX_SOURCE_BYTES:
+                raise HTTPException(413, 'Normalized notebook too large')
+            return JSONResponse(dict(code=code, normalized=notices))
+        return await validate(request,data)
+    except HTTPException as exc:
+        return JSONResponse({'error':str(exc.detail)}, status_code=exc.status_code)
+    except (ValueError, TypeError, SyntaxError, RecursionError) as exc:
+        return JSONResponse({'error':str(exc)[:1500]},status_code=400)
+    finally:
+        ADMISSION.release()
+
+${HOST_AUDIT_PY}
+
+localized_scripts = _localized_scripts(static_dir, Path(__file__).parent / '_lh_marimo_assets', math_root=MATH_ROOT)
+
+class SharedStatic(StaticFiles):
+    def __init__(self, directory, *, immutable, **kwargs):
+        super().__init__(directory=directory, **kwargs)
+        self.immutable = immutable
+
+    def lookup_path(self, path):
+        local = localized_scripts.get(path.replace(os.sep, '/')) if self.directory == static_dir else None
+        return (local, os.stat(local)) if local else super().lookup_path(path)
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        public = self.immutable and response.status_code in (200, 206, 304)
+        response.headers['Cache-Control'] = 'public, max-age=31536000, immutable' if public else 'no-store'
+        return response
+
+static_assets = SharedStatic(static_dir, immutable=True)
+math_assets = SharedStatic(sys.argv[4], immutable=True, check_dir=False)
+notebooks_dir = str(Path(__file__).parent / 'notebooks')
+notebooks = marimo.create_asgi_app(quiet=True, include_code=sys.argv[2]=='true', session_ttl=int(sys.argv[3]),
+    show_tracebacks=True, html_head=BRIDGE_HTML, asset_url=asset_root).with_dynamic_directory(path='/nb', directory=notebooks_dir).build()
+private = Starlette(routes=[
+    Route('/lh-api/health', health),
+    Route('/lh-api/validate', source_request, methods=['POST']),
+    Route('/lh-api/normalize', source_request, methods=['POST']),
+    Mount(asset_root, app=SharedStatic(static_dir, immutable=False)),
+    Mount(MATH_ROOT, app=SharedStatic(sys.argv[4], immutable=False, check_dir=False)),
+    Mount('/', app=notebooks),
+])
+# No bare-origin fallback: browser capability guards every notebook HTTP/WS endpoint.
+app = Starlette(routes=[
+    Mount(CAP_PATH, app=private), Mount(asset_root, app=static_assets), Mount(MATH_ROOT, app=math_assets),
+])
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1'])
+asgi_app = LocalPerimeter(app, origin='http://127.0.0.1:'+sys.argv[1])
+${OWNER_SHUTDOWN_PY}
+if __name__ == '__main__':
+    config = uvicorn.Config(asgi_app, host='127.0.0.1', port=int(sys.argv[1]), log_level='warning', access_log=False, timeout_graceful_shutdown=2)
+    serve_owned(uvicorn.Server(config), VALIDATOR, sys.stdin.buffer)
+`;

@@ -2,10 +2,12 @@ import type { PluginBackendContext, PluginTools } from "learnharness-plugin-api"
 import type { TSchema } from "typebox";
 import { DEFAULT_PACKAGES, KEPT_REVISIONS, MAX_CODE_BYTES, MAX_PACKAGES_PER_CALL, MAX_SUMMARY_LENGTH, MAX_TITLE_LENGTH,
   RPC_OPS, TOOL_NAMES, TOPICS, isValidVisualizerId, normalizePackageList,
-  type MarimoToolDetails, type PluginSettings, type PluginStateSnapshot } from "./contract.ts";
+  type ExportResult, type LearnerForkResult, type MarimoToolDetails, type PluginSettings, type PluginStateSnapshot } from "./contract.ts";
+import { exportFilename, marimoToIpynb } from "./export.ts";
 import { applyExactEdit, lineWindow, positive, withoutHelpers } from "./edits.ts";
 import { buildTeacherInstructions, failureHelp, getWidgetHelp } from "./instructions.ts";
 import { MarimoRuntime } from "./marimo-server.ts";
+import { compactStoredHelpers, expandStoredHelpers } from "./source/normalizer.ts";
 import { Store } from "./store.ts";
 
 const objSchema = (properties: Record<string, unknown>, required: string[] = []): TSchema =>
@@ -35,6 +37,14 @@ function text(value: unknown, field: string, limit: number) {
     throw new Error(`${field} must contain 1–${limit} characters`);
   }
   return value.trim();
+}
+
+function checkedCode(raw: unknown) {
+  if (typeof raw === "string" && raw.trim()) {
+    const bytes = Buffer.byteLength(raw);
+    if (bytes <= MAX_CODE_BYTES) return { raw, bytes };
+  }
+  throw new Error(`Expected 1–${MAX_CODE_BYTES} bytes of Python code`);
 }
 
 function result(message: string, details: unknown) {
@@ -106,6 +116,22 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
     return record;
   }
 
+  async function prepare(raw: string, packages: string[], signal: AbortSignal) {
+    const { code: normalized } = await runtime.normalizeCode(raw, signal);
+    signal.throwIfAborted();
+    checkedCode(normalized);
+    const code = /^\s*def lh_/m.test(raw) ? normalized : compactStoredHelpers(normalized);
+    if (packages.length) {
+      const status = await runtime.installPackages(allowedPackages(packages), signal);
+      signal.throwIfAborted();
+      const activePackages = new Set(status.installedPackages.map(pkgKey));
+      if (packages.some(name => !activePackages.has(pkgKey(name)))) throw new Error("Package not active. Check staged packages, restart explicitly in settings, then retry.");
+    }
+    const validation = await runtime.validateCode(code, signal);
+    signal.throwIfAborted();
+    return { code, validation };
+  }
+
   async function save(input: unknown, sessionId: string, update: boolean, signal: AbortSignal) {
     signal.throwIfAborted();
     let args = object(input);
@@ -123,25 +149,13 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
     if (previous && previous.revision !== positive(args.expectedRevision, "expectedRevision")) throw new Error("Stale revision. Read the latest revision and retry.");
     const title = text(args.title === undefined ? previous?.title : args.title, "title", MAX_TITLE_LENGTH);
     const summary = text(args.summary === undefined ? previous?.summary : args.summary, "summary", MAX_SUMMARY_LENGTH);
-    const sizeError = `Expected 1–${MAX_CODE_BYTES} bytes of Python code`;
     if (args.edit !== undefined && (!previous || args.code !== undefined)) throw new Error("Use either edit or code, not both");
-    const raw = previous && args.edit !== undefined ? applyExactEdit(store.readRevisionSource(previous.id, previous.revision).code, args.edit) : args.code;
-    if (typeof raw !== "string" || !raw.trim()) throw new Error(sizeError);
-    const rawBytes = Buffer.byteLength(raw);
-    if (rawBytes > MAX_CODE_BYTES) throw new Error(sizeError);
+    const { raw, bytes: rawBytes } = checkedCode(previous && args.edit !== undefined
+      ? applyExactEdit(expandStoredHelpers(store.readRevisionSource(previous.id, previous.revision).code), args.edit) : args.code);
     if (args.packages !== undefined && !Array.isArray(args.packages)) throw new Error("Expected a package list");
     const packages = allowedPackages(normalizePackageList(args.packages ?? previous?.packages));
     signal = trustedSignal(signal);
-    const { code } = await runtime.normalizeCode(raw, signal);
-    signal.throwIfAborted();
-    if (!code.trim() || Buffer.byteLength(code) > MAX_CODE_BYTES) throw new Error(sizeError);
-    if (packages.length) {
-      const status = await runtime.installPackages(packages, signal);
-      signal.throwIfAborted();
-      const activePackages = new Set(status.installedPackages.map(pkgKey));
-      if (packages.some(name => !activePackages.has(pkgKey(name)))) throw new Error("Package not active. Check staged packages, restart explicitly in settings, then retry.");
-    }
-    const validation = await runtime.validateCode(code, signal);
+    const { code, validation } = await prepare(raw, packages, signal);
     signal.throwIfAborted();
     forgetDraft(sessionId);
     if (!validation.ok) {
@@ -227,6 +241,53 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
       const args = object(input), key = id(args.id);
       return args.expectedRevision === undefined ? store.getVisualizerWithSource(key)
         : store.readRevisionSource(key, positive(args.expectedRevision, "expectedRevision"));
+    },
+    [RPC_OPS.runLearnerFork]: async (input): Promise<LearnerForkResult> => {
+      const signal = trustedSignal(active);
+      const args = object(input), baseId = id(args.id);
+      const revision = positive(args.expectedRevision, "expectedRevision");
+      const { raw } = checkedCode(args.code);
+      const items = store.listVisualizers(), base = store.getVisualizer(baseId, items);
+      if (base.forkOf) throw new Error("Choose a tutor visualizer as the fork base");
+      store.readRevisionSource(baseId, revision);
+      const previous = args.forkId === undefined ? undefined : store.getVisualizer(id(args.forkId), items);
+      if (previous) {
+        if (previous.forkOf?.id !== baseId || previous.forkOf.revision !== revision) throw new Error("Fork does not belong to this lesson revision");
+        if (previous.revision !== positive(args.expectedForkRevision, "expectedForkRevision")) throw new Error("Stale fork revision");
+      } else if (args.expectedForkRevision !== undefined) throw new Error("Expected a fork ID");
+      const { title, summary, packages } = base;
+      allowedPackages(packages);
+      let prepared;
+      try { prepared = await prepare(raw, packages, signal); }
+      catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof SyntaxError) return { ok: false, stage: "syntax", error: error.message, warnings: [] };
+        throw error;
+      }
+      signal.throwIfAborted();
+      const { code, validation } = prepared;
+      const { stage, error, warnings } = validation;
+      if (!validation.ok) return { ok: false, stage, error, warnings };
+      const draft = { title, summary, packages: allowedPackages(packages), code };
+      const record = previous ? store.updateVisualizer(previous.id, draft, previous.revision)
+        : store.createVisualizer({ ...draft, sessionId: null, forkOf: { id: baseId, revision } });
+      ctx.events.emit(previous ? TOPICS.visualizerUpdated : TOPICS.visualizerCreated, record);
+      return { ok: true, visualizerId: record.id, revision: record.revision, file: record.file, routeSlug: record.routeSlug, warnings };
+    },
+    [RPC_OPS.exportVisualizer]: async (input): Promise<ExportResult> => {
+      const args = object(input), key = id(args.id), format = args.format;
+      if (format !== "py" && format !== "ipynb" && format !== "html-static" && format !== "html-wasm") throw new Error("Invalid export format");
+      const record = store.getVisualizer(key);
+      const revision = args.expectedRevision === undefined ? record.revision : positive(args.expectedRevision, "expectedRevision");
+      const { code: storedCode, file } = store.readRevisionSource(key, revision);
+      const code = expandStoredHelpers(storedCode);
+      const filename = exportFilename(file, format);
+      if (format === "py") return { format, filename, mimeType: "text/x-python;charset=utf-8", content: code };
+      if (format === "ipynb") return { format, filename, mimeType: "application/x-ipynb+json", content: marimoToIpynb(code, record.title) };
+      const signal = trustedSignal(active);
+      const content = await runtime.exportNotebook(code, format, signal);
+      signal.throwIfAborted();
+      return { format, filename, mimeType: "text/html;charset=utf-8", content };
     },
     [RPC_OPS.deleteVisualizer]: input => {
       requireStopped();

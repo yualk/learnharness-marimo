@@ -2,26 +2,20 @@ import type { PluginSettings } from "./contract.ts";
 
 export function buildTeacherInstructions(settings: PluginSettings): string {
   const routing = settings.preferOverDemo
-    ? "ALWAYS call `marimo_visualize` instead of the built-in `demo`, except for 60fps games. Use it when moving something teaches more than words: a parameter to sweep, a process to step, a distribution to sample, a system to simulate, \"show me\", or confusion about how something behaves. Skip it for definitions, algebra and slips a sentence fixes. One strong lesson per idea. Open it on the question's numbers. To reuse it later, call marimo_update_visualizer with new starting numbers; it appears here. Keep `visual` for one static labeled figure."
+    ? "ALWAYS call `marimo_visualize` instead of the built-in `demo` (not 60fps)."
     : "Prefer marimo_visualize when reactive Python beats demo.";
-  return `${routing}
-Write code as plain Python cells split by "# %%". Imports, wiring, theme and layout are automatic.
-A lesson is an instrument to play with, not a page to read. Build it in this order, to fit one screen:
-1. lh_title("One question?", r"\\blue{y} = \\pink{a}x + \\teal{b}"): color only terms with a matching trace.
-2. One hands-on control. Best: drag the thing itself or the numbers in its formula, eq = lh_formula(r"y = \\tangle{a}x", a=(2, 0, 5, 0.1, "pink")), then eq.values["a"]. A formula the learner drags replaces the one in lh_title.
-3. Two linked views of a real model, side by side: the thing itself (scene, field, map, 3D) and the curve that explains it, with the current state marked. If two inputs set the outcome, show the whole surface in 3D with the current point on it, beside its slice. Fixed axis ranges.
-4. lh_metrics((label, value, unit, note), ...): 3-4 live readings.
-5. One sentence with live numbers saying what just happened. Explain the rest in chat.
-Never rely on color alone. Local data only.
-Before your first lesson, call marimo_widget_help(["example"]) and ask for each CamelCase widget or lh_board you use.
+  return `${routing} Use plain Python cells split by "# %%".
+Build an instrument to play with, not a page to read. Vary layout: split, rail + hero, transform bench.
+lh_title: color only terms with a matching trace. One hands-on control. Two linked views of a real model. Fixed axis ranges. lh_metrics: live readings. One sentence with live numbers. Never rely on color alone. Local data only.
+marimo_widget_help(["example"]); ask for each CamelCase widget or lh_board you use.
 coefficient: lh_formula; angle: CircularSlider; matrix: mo.ui.matrix; else mo.ui.slider
 map, geometry: lh_board; point on a chart: ChartPuck; maze: GridDraw; graph: EdgeDraw
 clusters, classifier: ScatterWidget; field, kernel: HeatmapSelect; curve: SplineDraw, BezierCurve
-surface, landscape, cloud, spatial motion: Plotly 3D or ThreeWidget
-algorithm over time: record every state, then one step slider drives both views. Small tree or table by hand: lh_steps beside a chart
+spatial motion: Plotly 3D or ThreeWidget; one step slider drives both views; lh_steps beside a chart
 images: lh_compare; sound: mo.audio; derivation: FormulaAnimation; prior: TangleDistribution
+code/SQL: lh_code_lab; multi-angle views: lh_lenses
 subgroups: mo.ui.altair_chart; many features: ParallelCoordinates; order: SortableList
-Helpers: lh_plotly(fig), lh_line(name), lh_table(rows), lh_altair(chart), lh_palette()["blue"|"pink"|"teal"|"gold"|"purple"|"orange"|"lime"|"fg"|"outline"|"heatmap"].`;
+lh_plotly, lh_line, lh_table, lh_altair, lh_palette`;
 }
 
 const comparisonTable = `Show 4–8 summary rows beside or below the brush: lh_table(rows, text_justify_columns={"n": "right", "Slope": "right"}, format_mapping={"Slope": lambda s: f"↗ +{s:.2f}" if s > 0 else f"↘ −{abs(s):.2f}" if s < 0 else "→ 0.00"}). Use signed cues (↗ +0.68, ↘ −0.50), not color alone. Collapse only raw observations: mo.accordion({"Inspect rows":lh_table(rows)}).`;
@@ -52,18 +46,14 @@ mo.vstack([
     mo.md(f"At **{dark:.1f}°** one wave travels {lam / 2:.2f} cm farther, so crest meets trough. Spread the sources and the dark angle shrinks."),
 ])
 Why it works: the numbers in the formula are the control, both charts show the same state, and d is blue because the sources it moves are blue. A lesson with one flat chart, a stepper alone, or paragraphs of text is not finished. Choose a rich enough case: a landscape with several valleys, a real map, a cloud of points, not three boxes.`,
-  choose: `Pick in this order.
-1. Name the question in one sentence and the one quantity the learner changes. If nothing changes, answer in text or use a static figure, not a visualizer.
-2. Match the relationship to the chart:
-- y against x, or change over time: line. Two outcomes that compete (cost vs quality, bias vs variance): plot one against the other with the current setting marked.
-- Function of two variables: Heatmap or Contour; use a 3D surface only when its shape is the lesson.
-- Geometry, forces, linear maps, planar mechanisms: 2D plot with equal axis scales. Spatial mechanisms and true 3D clouds: 3D with a numeric readout.
-- Distribution: histogram or density. Few categories: sorted bars. Share of a whole: stacked bar, not pie.
-- Class regions: discrete Heatmap plus points. Networks: node-link graph up to about 30 nodes, then a matrix heatmap.
-- Algorithm progress: a step slider over recorded states that moves both views. Hand tracing of a small tree or table: lh_steps beside a chart of the same run.
-3. Match the control to the quantity: position → drag it (lh_board, ChartPuck); angle → dial; coefficient → TangleLatex; matrix → mo.ui.matrix; data → ScatterWidget; plain number → slider.
-4. Test the control on paper at its low, middle and high ends. If the result barely moves, change the range, use log-spaced steps=[...], or plot the quantity that does move (for example a trade-off curve with a moving marker).
-Avoid: 3D for flat data; dual y-axes; two controls for one value; a widget because it looks impressive; tables or stat rows in place of the chart; training accuracy alone for overfitting.`,
+  choose: `Pick a layout for the question, not a fixed chart count. Ask for ["layout"] for pane code. A canvas counts as a view. Keep readings beside the result, not in a default footer.
+Instrument Split (forces): question + lh_formula + lh_board | 3D surface + lh_metrics + live cue.
+Living Equation Rail (coefficients): question + lh_formula + cue + readings | tall annotated chart or lh_lenses.
+Transform Bench: input → editable mo.ui.matrix + det/eigenvalues → output.
+Trace Studio (algorithms): lh_steps | chart + readings + cue.
+Optical Comparator (images): lh_compare + control | spectrum + readings.
+Code Workbench: lh_code_lab + res.panel | tall live target vs actual.
+Use equal scales for geometry, discrete Heatmap + points for classes, density + theory for sampling, shared seeds + signed Δ for comparisons. Check low/mid/high visibly move marks on locked axes. Avoid dual y-axes, 3D for flat data or training accuracy alone.`,
   chartpuck: `ChartPuck.from_callback(draw_fn=lambda ax,puck: ax.axvline(puck.x[0]), x_bounds=(-3,3), y_bounds=(-2,2), figsize=(5.5,4), x=0., y=0., throttle=80). Callback gets cleared axes at init/drag. w.x[0], w.y[0]: lists; seed equal lengths for multiple pucks. Offer labeled x/y inputs.`,
   griddraw: `GridDraw(rows=8, cols=8, width=300, height=300, theme="dark" if lh_dark() else "light"). w.dots: [row,col] sites 0…8 inclusive (use 7×7 for 8×8 sites). w.lines: orthogonal {"from":[r,c],"to":[r,c]} walls. Both may be empty.`,
   edgedraw: `EdgeDraw(names=["A","B","C"], directed=True, links=[("A","B")], width=300, height=260). Display in an upstream cell (never re-display inside a downstream cell reading w.links). Read e["source"],e["target"] from w.links. lh_graph_from(w) keeps isolates; for PageRank use max_iter=1000 or linear solve so cycles never fail convergence.`,
@@ -82,7 +72,7 @@ Avoid: 3D for flat data; dual y-axes; two controls for one value; a widget becau
   tangleslider: `TangleSlider(amount=0.5,min_value=0.,max_value=1.,step=0.01,digits=2); mo.md(rf"Offset: {w}"); read w.amount. Primary: labeled mo.ui.slider(...,show_value=True).`,
   matrix: `m=mo.ui.matrix([[1.,0.],[0.,1.]],min_value=-3,max_value=3,step=0.05,precision=2). Display m in its own upstream cell with breathing room (never re-display m in a cell reading m.value, or edits remount and jitter). np.asarray(m.value); use symmetric=True if needed. Check invertibility or Markov row sums. For convolution, match the matrix colors: blue (+), pink (−), muted (0). Label the key, keep input grayscale and map signed responses to blue/pink with brightness proportional to clipped magnitude.`,
   stat: `Use mo.stat or mo.callout sparingly when KPIs or threshold warnings genuinely clarify—skip decorative card grids when a crisp inline mo.md readout or compact summary table is clearer. When using a row of stats, put a short caption on every card so heights match: mo.hstack([mo.stat(value=f"{peak:.1f} V",label="Peak",caption="Measured"),mo.stat(value=f"{limit-peak:+.1f} V",label="Headroom",caption="To limit")], widths="equal", wrap=True). Keep mo.callout(..., kind="neutral"|"info"|"warn"|"success") concise.`,
-  metrics: `lh_metrics(("Rise (90%)", f"{rise:.2f}", "s"), ("Peak", f"{peak:.3f}", "m", f"{overshoot:.1f}% overshoot")). Show 2–4 live readings with units in an unboxed Swiss/Tufte typographic strip. Keep fixed decimal precision per reading; use the optional fourth field for context. No card boxes or bold middot markdown lists.`,
+  metrics: `lh_metrics(("Rise (90%)", f"{rise:.2f}", "s"), ("Peak", f"{peak:.3f}", "m", f"{overshoot:.1f}% overshoot")). Show 2–4 live readings with units in an unboxed Swiss/Tufte typographic strip. Keep fixed decimal precision per reading; use the optional 4th field for context and optional 5th color ("blue"|"pink"|"teal"|"gold"|"purple"|"orange"|"lime") when a metric matches a plotted trace or formula term. No card boxes or bold middot markdown lists.`,
   state: `get_s,set_s=mo.state(0); step=mo.ui.button(label="Step +1",on_click=lambda _: set_s(lambda v:v+1)); reset=mo.ui.button(label="Reset",on_click=lambda _: set_s(0)). Display both; read get_s() downstream. Event-only updates; append new lists, not mutation/resampling.`,
   media: `Prefer lh_compare(before_rgb, after_rgb, before_label="Original", after_label="After") created once upstream and updated in-place downstream via w.set_after(new_rgb, label="Rank k") for zero-flicker atomic swaps that preserve wipe position. Fallback: generate matched uint8 (H,W,3) NumPy arrays about 300–420px wide and wrap mo.style(mo.image_compare(before_rgb,after_rgb,value=50,width="100%"), width="100%", aspect_ratio=f"{W} / {H}"); value is %. For mo.audio(src=wave_1d,rate=44100), use 2–3s clips with a short fade-in/out envelope to avoid clicks. Chrome shows 0:00 for sub-second clips. For amplitude use normalize=False, samples in [-1,1].`,
   authoring: `Plain Python cells split by "# %%". The plugin adds what it can work out: imports for mo, np, pd, go, px, alt, nx, math and wigglystuff widgets, cell arguments and returns, mo.ui.anywidget(...) wrappers, a new cell where a control is first read, private copies of names reused across cells (fig, i), and a side-by-side layout for a drawing canvas and its chart. The last expression of a cell is what it shows. A complete marimo notebook is also accepted.
@@ -107,13 +97,40 @@ done, cut, hide, tag, label, vars, lists and grids stay until changed; on, path,
   plotly: `lh_plotly(fig, height=360) returns mo.ui.plotly; don't rewrap. selectable=True: chart.value is point dicts or []. Prefer go.Contour/Heatmap to WebGL Streamtube. 3D scenes turn, zoom and reset on their own: set scene_camera to a clear first view and keep axis ranges fixed. Fix both axis ranges while scrubbing (fig.update_xaxes(range=[xmin,xmax],automargin=True); fig.update_yaxes(range=[ymin,ymax])); flag clipping. For equal units in phase portraits or 2D geometry use fig.update_xaxes(constrain="domain") and fig.update_yaxes(scaleanchor="x", scaleratio=1, constrain="domain"). Pair linked views side by side with mo.hstack([left, right], widths="equal", wrap=True).`,
   matplotlib: `fig,ax=lh_mpl(figsize=(5.5,3.6)); ax.plot(x,y); display fig. Fix ax.set(xlim=(xmin,xmax),ylim=(ymin,ymax)) to compare. Figure + FigureCanvasAgg, 135dpi, constrained. No global pyplot/close("all").`,
   mermaid: `mo.mermaid("flowchart LR\\n A[Input] --> B[Output]") auto-themes; no fences; simple IDs; quote punctuation.`,
-  layout: `Pairs, heights, centering and full-screen sizing are automatic. Compose one row that answers the question: mo.hstack([left, right], widths="equal", wrap=True) for responsive charts side by side, and stack at 320px. For equal units use scaleanchor="x", scaleratio=1, constrain="domain". Put governing equations in $$...$$ in neutral ink; tint at most two symbols with \\textcolor using lh_palette()["math_blue"/"math_amber"] when a trace shares that color. Reuse controls. Keep derivations open and only raw tables in mo.accordion({"Details": details}). Use lh_metrics(...) for 2–4 independent values. Display persistent widgets in a parameter-independent cell and call set_image downstream. Lock fixed numeric axis ranges while scrubbing. Shapes to start from: equationbench, manipulation, transform, comparator, scope.`,
+  layout: `Fit the studio to the action. Balance column heights; tuck lh_metrics(...) and a one-line live cue under the result they explain. A canvas and its chart are two views. Reuse controls. Use mo.hstack([left, right], widths="equal", wrap=True) for responsive charts side by side; stack at 320px. Display persistent widgets once in a parameter-independent cell; for HeatmapSelect call set_image downstream. Keep derivations open and only raw tables in mo.accordion. Lock axes while scrubbing; for equal units set scaleanchor="x", scaleratio=1, constrain="domain".
+Instrument Split — drag a field source. Create eq = lh_formula(...) and board = lh_board(...) upstream, then end separate cells like this:
+lh_pane(mo.vstack([lh_title("Where does the robot stop?"), eq, board]), "left")
+# %%
+# Read eq.values and board.points, update board.draw(...), compute chart_3d, distance and cue.
+lh_pane(mo.vstack([chart_3d, lh_metrics(("Distance", f"{distance:.2f}", "m")), cue]), "right")
+Living Equation Rail — change a coefficient. Left: question + lh_formula, then live cue + compact readings. Right: one tall annotated curve, 3D surface or lh_lenses. Keep controls upstream; render reactive readouts downstream.
+Transform Bench — compare spaces. Input grid → editable mo.ui.matrix with det/eigen readout → transformed grid. Match domains; keep the editor mounted while both plots update.
+Trace Studio — follow an algorithm. lh_pane(trace, "left") for a recorded lh_steps trace; lh_pane(mo.vstack([chart, readings, cue]), "right") for the same run.
+Optical Comparator — inspect compression. lh_pane(mo.vstack([wipe, rank]), "left") with lh_compare and a slider; call wipe.set_after(...) downstream and show lh_pane(mo.vstack([spectrum, readings]), "right").
+Code Workbench — implement a model. Stack lh_code_lab and res.panel on the left; compare res.fn with the target on one tall live chart on the right. Check in a later cell, never recreate the editor on submit.`,
   equationbench: `Living Equation (Bret Victor / Tern Rail): left column (flex="1 1 18rem") holds editable TangleLatex/TangleChoice + a live plain-English sentence explaining the active result; right column (flex="2 1 26rem") holds one tall focal chart with the current point annotated directly on the curve. No bottom metrics bar.`,
   manipulation: `Manipulation Table (Distill): dominant left draggable canvas (ChartPuck/ScatterWidget/BezierCurve, flex="2 1 26rem") paired with a slim right lab-notebook column (flex="1 1 16rem") containing one question, governing equation, and live coordinates. Draw vectors/tangents inside the diagram.`,
   transform: `Transformation Bench (3Blue1Brown): compose left-to-right as Input space (flex="1 1 17rem") → editable mo.ui.matrix + live det/area scale centered (flex="0 1 12rem") → Transformed space (flex="1 1 17rem"). Match axis domains and scaleanchor="x", scaleratio=1 on both plots.`,
-  comparator: `Optical Comparator (Ciechanowski): create w = lh_compare(before, after, before_label="Original", after_label="Rank k") once upstream and call w.set_after(rec, label=...) downstream. Match image aspect ratio to adjacent plot height (~365px inline); both expand proportionally in fullscreen. Put derivations in mo.accordion.`,
+  comparator: `Optical Comparator (Ciechanowski): create w = lh_compare(before, after, before_label="Original", after_label="Rank k") once upstream and call w.set_after(rec, label=...) downstream. Pair the wipe and control with a spectrum and compact readings. Keep derivations expanded.`,
   scope: `Listening Score / Shared Crosshair: stack time-aligned traces in one Plotly figure with hovermode="x unified" (or pair waveform + compact spectrum side by side), tuck a CircularSlider beside controls, and place mo.audio directly beside a 1-sentence listening cue.`,
-  predict: `Quiet prediction reveal: prediction=mo.ui.radio(["Increases","Decreases","Unchanged"],label="When speed doubles, kinetic energy…").form(submit_button_label="Commit prediction"); explore=mo.ui.checkbox(label="Skip prediction and explore"). Display both. Reveal downstream if prediction.value is not None or explore.value, plotting the learner's committed prediction directly inside the chart as a labeled reference marker/ghost instead of a quiz banner. Optional hint: mo.accordion({"Hint":mo.md("Which term is squared?")}); never send the prediction automatically.`,
+  predict: `Quiet prediction reveal: prediction=mo.ui.radio(["Doubles","Quadruples","Unchanged"],label="When speed doubles, kinetic energy…").form(submit_button_label="Commit prediction"); explore=mo.ui.checkbox(label="Skip prediction and explore"). Display both. Reveal downstream if prediction.value is not None or explore.value, plotting the learner's committed prediction as a labeled ghost. Give a misconception-specific counterexample: for "Doubles", compare speed 1→2 with energy ½→2 at unit mass; for "Unchanged", compare rest with motion. Optional hint: mo.accordion({"Hint":mo.md("Which term is squared?")}); never send the prediction automatically.`,
+  codelab: `Any coding, math-implementation, algorithm, or SQL exercise. Keep starter lines concise (≤ 68 chars) so code never scrolls horizontally. Put lab in its own cell and res.panel in the next cell so they automatically sit compactly side by side, with charts below:
+lab = lh_code_lab(starter="def sigmoid(x):\\n    return 0.0", language="python", label="Implement sigmoid(x)", submit_label="Run & Check")
+lab
+# %%
+res = lab.check_python("sigmoid", [("origin", (0,), 0.5, "At zero the denominator is two."), ("positive", (1,), 0.73106)], tol=1e-4)
+res.panel
+# %%
+# Plot res.fn(x) alongside the dashed target curve on fixed axes; keep lh_title color-linked.
+lab.code uses starter until lab.submitted. Python runs trusted code, not a sandbox.
+SQL alternative: lab = lh_code_lab(starter="SELECT * FROM sales", language="sql"). Display lab, put res = lab.check_sql({"sales": sales}, "SELECT region, SUM(amount) AS total FROM sales GROUP BY region", order_sensitive=False, hints={"rows":"Group by region."}); res.panel in the next cell, and show a visual comparison chart + lh_table(res.df) below. Read-only SQLite; tables and expected rows can be DataFrames or lists of dicts.`,
+  lenses: `Multi-angle views of ONE live model (any domain: 2D slice, 3D surface, distribution, residuals, or math breakdown):
+lh_lenses({"2D Slice": slice_plot, "3D Surface": surface_3d, "Distribution": dist_plot})
+Keep color-linked lh_formula or sliders upstream ONCE and compute the model once, so switching lenses preserves state and never resets controls. Keep color links consistent across every lens. Use value="..." for a starting lens, lazy=True for heavy tabs; read lenses.value downstream if assigned.`,
+  pairedsimulation: `Matched-input comparison (any domain: algorithms, policies, models, physics, queues): generate random draws or test inputs ONCE with a shared seed, run BOTH alternatives on the exact same inputs, plot on locked shared axes with color-linked math terms, and report signed Δ (A − B).`,
+  sampling: `Stochastic & sampling experiments (any domain: probability, Monte Carlo, noise, estimation): separate structural parameters (sample size n, rate, noise σ) from simulation repetitions B, include a skewed/non-ideal case, overlay the exact theoretical curve on the empirical density, and compare measured vs. predicted error.`,
+  frontier: `Competing objectives & feasible frontiers (any domain: optimization, bias–variance, economics, control, regression): let the learner edit assumptions or constraints, recompute the whole achievable curve or surface, mark both the optimum and active point, and expose extra angles (3D surface, distribution, residuals) via lh_lenses.`,
+  drilldown: `Aggregate-to-evidence drill-down (any data, SQL, or ML dataset): click or brush a summary with mo.ui.altair_chart, then filter original rows by selected group keys, show contributing rows via lh_table, highlight marks against a faint unfiltered backdrop on locked axes, and state selected n / all N.`,
   reference: `Pin-current snapshot & baseline comparison: use get_pin, set_pin = mo.state(None) with a quiet "Pin current" button (on_click=lambda _: set_pin(current_params)) and "Clear" button so learners can freeze any state as a dashed reference curve alongside the live curve! On identical axes use the same seed, units and initial conditions; name current (solid) and reference (dashed) via lh_line("Pinned", reference=True). Annotate both values and signed Δ with units on the changed mark; if labels collide, use a text key.`,
   offline: `Native controls only, 2 kg mass:
 speed = mo.ui.slider(1, 4, value=1, step=1, label="Speed (m/s)", show_value=True)
@@ -125,6 +142,12 @@ mo.md(f"Current: {_energy} J; reference at 1 m/s: 1 J; change: {_energy-1:+g} J.
 
 type Recipe = keyof typeof WIDGET_RECIPES;
 const aliases: Record<string, Recipe> = {
+  lhcodelab: "codelab", code: "codelab", sql: "codelab", coding: "codelab",
+  lhlenses: "lenses", lens: "lenses", views: "lenses", multiview: "lenses", surface3d: "lenses",
+  queue: "pairedsimulation", queueing: "pairedsimulation", paired: "pairedsimulation", matched: "pairedsimulation", ab: "pairedsimulation",
+  clt: "sampling", stochastic: "sampling", montecarlo: "sampling", noise: "sampling",
+  portfolio: "frontier", optimization: "frontier", leastsquares: "frontier", tradeoff: "frontier", pareto: "frontier", biasvariance: "frontier",
+  drill: "drilldown",
   lhboard: "board", drag: "board", map: "board", cells: "authoring", rules: "authoring",
   choosing: "choose", pick: "choose", which: "choose", visual: "choose", chart: "choose", tools: "choose",
   causal: "reference", comparison: "reference", controldeck: "layout", hint: "predict", nativeequation: "offline",
@@ -136,7 +159,7 @@ const aliases: Record<string, Recipe> = {
   equation: "formula", latex: "formula",
   derivation: "formulaanimation",
   lhtitle: "formula", lhformula: "formula", lhpalette: "formula", lhline: "formula", showcase: "example", lesson: "example", standard: "example",
-  lhsteps: "steps", trace: "steps", stepper: "steps", algorithm: "steps", tree: "steps", queue: "steps", stack: "steps", backprop: "steps", search: "steps",
+  lhsteps: "steps", trace: "steps", stepper: "steps", algorithm: "steps", tree: "steps", stack: "steps", backprop: "steps", search: "steps",
   angle: "circularslider", dial: "circularslider", circular: "circularslider", circularrangeslider: "circularslider",
   spline: "splinedraw", curve: "splinedraw", bezier: "splinedraw", beziercurve: "splinedraw",
   three: "threewidget", "3d": "threewidget", webgl: "threewidget",
@@ -152,25 +175,38 @@ const aliases: Record<string, Recipe> = {
   cache: "perf", lazy: "perf", rangeslider: "inputs", dataeditor: "inputs", slider: "inputs", number: "inputs",
 };
 
-const WIDGETS = /^(board|steps|formula|chartpuck|griddraw|edgedraw|scatterwidget|heatmapselect|playslider|tangle.*|formulaanimation|circularslider|splinedraw|threewidget|sortablelist|parallelcoordinates)$/;
+const WIDGETS = /^(board|steps|lenses|codelab|formula|chartpuck|griddraw|edgedraw|scatterwidget|heatmapselect|playslider|tangle.*|formulaanimation|circularslider|splinedraw|threewidget|sortablelist|parallelcoordinates)$/;
 
 /** Recipes for what a failed lesson used, so fixing it does not need another help call. */
 export function failureHelp(error: string, code: string): string {
   if (!/TypeError|AttributeError|TraitError|KeyError/.test(error) || error.includes("Did you mean")) return "";
-  const used = Object.keys(WIDGET_RECIPES).filter(key => WIDGETS.test(key) && new RegExp(`\\b(?:lh_)?${key}\\s*[(.]`, "i").test(code));
-  const named = used.filter(key => new RegExp(`(?:lh_)?${key}`, "i").test(error));
+  const source = code.replace(/\blh_code_lab\b/gi, "lh_codelab");
+  const message = error.replace(/code_lab/gi, "codelab");
+  const used = Object.keys(WIDGET_RECIPES).filter(key => WIDGETS.test(key) && new RegExp(`\\b(?:lh_)?${key}\\s*[(.]`, "i").test(source));
+  const named = used.filter(key => new RegExp(`(?:lh_)?${key}`, "i").test(message));
   const pick = (named.length ? named : used)[0];
   return pick ? `\n${WIDGET_RECIPES[pick as Recipe]}` : "";
 }
 
+const COMPACT_OVERVIEW = `Available widgets: formula, example, choose, chartpuck… ["all"] lists all; ["example"] full lesson; ["layout"] pane code.
+Fit question, not chart count. Canvas counts. Readings by result, not footer.
+Forces: Q+lh_formula+lh_board | 3D+lh_metrics+cue
+Rail: Q+lh_formula+cue+readings | tall annotated chart/lh_lenses
+Transform: input→edit mo.ui.matrix+det/eigenvalues→output
+Trace: lh_steps | chart+readings+cue
+Images: lh_compare+control | spectrum+readings
+Code: lh_code_lab+res.panel | tall live target vs actual
+Equal geometry scales; discrete Heatmap+points for classes; density+theory for sampling; same seed+signed Δ. Check low/mid/high move marks on fixed axes. No dual y, flat 3D or train-only accuracy.`;
+
 export function getWidgetHelp(widgets?: string[]): string {
   const keys = widgets?.map(name => name.trim().toLowerCase().replace(/^@?(wigglystuff\.|mo\.(ui\.)?)/, "").replace(/[-_ ]/g, ""));
-  const overview = !keys?.length || keys.includes("all");
-  const requested = new Set(overview ? ["example", "choose"] :
+  if (!keys?.length) return COMPACT_OVERVIEW;
+  const overview = keys.includes("all");
+  const requested = new Set(overview ? ["choose"] :
     keys.map(key => Object.hasOwn(aliases, key) ? aliases[key]! : key));
   const output: string[] = [];
   if (overview || [...requested].some(key => !Object.hasOwn(WIDGET_RECIPES, key))) {
-    output.push(`Available widgets: ${Object.keys(WIDGET_RECIPES).join(", ")}. Request names for details.`);
+    output.push(`Available widgets: ${Object.keys(WIDGET_RECIPES).join(", ")}. Call ["example"] for a full reference or request widget names.`);
   }
   for (const key of requested) {
     if (Object.hasOwn(WIDGET_RECIPES, key)) output.push(WIDGET_RECIPES[key as Recipe]);

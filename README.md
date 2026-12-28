@@ -149,8 +149,8 @@ Clone the repository, place the LearnHarness plugin API type definitions in `.sd
 ```bash
 git clone https://github.com/yualk/learnharness-marimo.git
 cd learnharness-marimo
-npm install
-npm run install:local -- "<path-to-learnharness-plugins-dir>"
+pnpm install
+pnpm run install:local -- "<path-to-learnharness-plugins-dir>"
 ```
 
 Restart LearnHarness if it is already running.
@@ -230,13 +230,14 @@ See [Design and architecture](docs/design.md) for the runtime.
 Run the following commands from the repository root:
 
 ```bash
-npm run typecheck
-npm test
-npm run build
-npm run pack:release
+pnpm run typecheck
+pnpm test
+pnpm run build
+pnpm run pack:release
+pnpm run verify:iframe
 ```
 
-`npm test` runs backend, frontend, storage, source normalization and runtime policy regressions. `npm run pack:release` builds `dist/` and writes `release/marimo-visualizer-0.6.3.zip`.
+`pnpm test` runs backend, frontend, storage, source normalization and runtime policy regressions. `pnpm run pack:release` builds `dist/` and writes `release/marimo-visualizer-0.6.3.zip`.
 
 ## License
 

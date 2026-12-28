@@ -18,6 +18,7 @@ import { DEFAULT_SETTINGS, MAX_CODE_BYTES, RPC_OPS, TOOL_NAMES, TOPICS, buildNot
 import { normalizeNotebookSource } from "../src/helpers.ts";
 import { buildTeacherInstructions, getWidgetHelp } from "../src/instructions.ts";
 import { MarimoRuntime, resolvePythonInstaller } from "../src/marimo-server.ts";
+import { HOST_AUDIT_PY } from "../src/runtime/host-audit.ts";
 import { OWNER_SHUTDOWN_PY } from "../src/runtime/owner-shutdown.ts";
 import { Store } from "../src/store.ts";
 
@@ -33,7 +34,7 @@ function temp(t: TestContext) {
 const draft = { title: "Loss & Learning", summary: "Tune a rate", code: SAMPLE_ML_NOTEBOOK, packages: [], sessionId: "chat" };
 
 test("virtual-file grace honors mixed media and module deadlines and bounds retired media", async () => {
-  const source = fs.readFileSync(new URL("../src/marimo-server.ts", import.meta.url), "utf8");
+  const source = fs.readFileSync(new URL("../src/runtime/host-server.ts", import.meta.url), "utf8");
   const patch = source.slice(source.indexOf("    _orig_vf_store ="), source.indexOf("except Exception as _vf_err:"));
   const code = String.raw`
 import sys, threading, time
@@ -98,6 +99,26 @@ with patch.object(time, 'monotonic', lambda: now), patch.object(_vf_changed, 'wa
   const python = process.env.LH_CHART_PYTHON;
   await promisify(execFile)(python || (process.platform === "win32" ? "python" : "python3"),
     ["-I", "-c", code, python ? "installed" : "fixture"], { timeout: 10_000, windowsHide: true });
+});
+
+test("layout audit accepts single-hero studios and warns only for collapsed walkthroughs", async () => {
+  const script = `
+import ast, re
+${HOST_AUDIT_PY}
+def audit(body):
+    return audit_layout_quality(ast.parse('@app.cell\\ndef _():\\n    ' + body.replace('\\n', '\\n    ')))
+for control in ('lh_board()', 'lh_compare(a, b)', 'lh_steps()', 'lh_code_lab("pass")', 'lh_formula("x")'):
+    errors, notes = audit(f'lh_title("Why?")\\nw = {control}\\nmo.hstack([w, lh_plotly(go.Figure(go.Surface()))])')
+    assert not errors and not any('[unfinished]' in n for n in notes), (control, errors, notes)
+for output in ('mo.ui.anywidget(FormulaAnimation())', 'lh_steps()', 'trace'):
+    errors, notes = audit('trace = lh_steps()\\nmo.accordion({"Steps": ' + output + '})')
+    assert not errors and any('[expanded-derivations]' in n for n in notes), (errors, notes)
+_, notes = audit('trace = lh_steps()\\nmo.accordion({"Rows": lh_table(trace.frames)})')
+assert not any('[expanded-derivations]' in n for n in notes), notes
+_, notes = audit('lh_title("Why?")\\nlh_plotly(go.Figure())')
+assert any('[unfinished]' in n and 'second linked view' in n and 'lh_metrics' in n for n in notes), notes
+`;
+  await promisify(execFile)(process.platform === "win32" ? "python" : "python3", ["-I", "-c", script], { windowsHide: true });
 });
 
 test("teacher prompt stays compact and routes concepts to specific widgets", () => {
@@ -894,6 +915,65 @@ def _(go, lh_plotly, mo):
       assert.equal(cappedChart.stage, "layout");
       assert.match(cappedChart.error ?? "", /\[fluid-charts\]/);
 
+      const lensMismatch = await check(`@app.cell
+def _():
+    import marimo as mo
+    import plotly.graph_objects as go
+    return go, mo
+
+@app.cell
+def _(go, lh_lenses, lh_plotly, mo):
+    _f = go.Figure(go.Scatter(x=[0, 1], y=[0, 1]))
+    lenses = lh_lenses({"A": lh_plotly(_f, height=360), "B": lh_plotly(_f, height=360)})
+    mo.hstack([lenses, lh_plotly(_f, height=420)], widths="equal")
+    return (lenses,)`);
+      assert.equal(lensMismatch.ok, false);
+      assert.equal(lensMismatch.stage, "layout");
+      assert.match(lensMismatch.error ?? "", /\[paired-chart-heights\]/);
+
+      const tabMismatch = await check(`@app.cell
+def _():
+    import marimo as mo
+    import plotly.graph_objects as go
+    return go, mo
+
+@app.cell
+def _(go, lh_lenses, lh_plotly):
+    _f = go.Figure(go.Scatter(x=[0, 1], y=[0, 1]))
+    lh_lenses({"A": lh_plotly(_f, height=340), "B": lh_plotly(_f, height=420)})
+    return`);
+      assert.equal(tabMismatch.ok, false);
+      assert.equal(tabMismatch.stage, "layout");
+      assert.match(tabMismatch.error ?? "", /\[paired-chart-heights\]/);
+
+      const longCodeLine = await check(`@app.cell
+def _():
+    import marimo as mo
+    return (mo,)
+
+@app.cell
+def _(lh_code_lab):
+    lab = lh_code_lab("${"x = " + "1 + ".repeat(24) + "1"}")
+    lab
+    return (lab,)`);
+      assert.ok(longCodeLine.ok, longCodeLine.error);
+      assert.match(longCodeLine.warnings.join(), /\[codelab-line-width\]/);
+
+      const brTick = await check(`@app.cell
+def _():
+    import plotly.graph_objects as go
+    return (go,)
+
+@app.cell
+def _(go, lh_plotly):
+    _f = go.Figure(go.Scatter(x=[0, 1], y=[0, 1]))
+    _f.update_xaxes(title="Angle", tickvals=[0, 1], ticktext=["0°<br>start", "1°<br>end"])
+    _f.update_layout(margin=dict(b=45))
+    lh_plotly(_f)
+    return`);
+      assert.ok(brTick.ok, brTick.error);
+      assert.match(brTick.warnings.join(), /\[multiline-tick-margin\]/);
+
       const sweep = (sweepCell: string, params: string, use: string) => `@app.cell
 def _():
     import marimo as mo
@@ -1013,9 +1093,8 @@ def _():
 def _(FormulaAnimation, mo):
     mo.accordion({"Steps": mo.ui.anywidget(FormulaAnimation(steps=[{"tex": "x=1", "note": "a"}]))})
     return`);
-      assert.equal(hiddenAnim.ok, false);
-      assert.equal(hiddenAnim.stage, "layout");
-      assert.match(hiddenAnim.error ?? "", /\[expanded-derivations\]/);
+      assert.ok(hiddenAnim.ok, hiddenAnim.error);
+      assert.match(hiddenAnim.warnings.join(), /\[expanded-derivations\]/);
 
       const mismatchedRow = await check(`@app.cell
 def _():

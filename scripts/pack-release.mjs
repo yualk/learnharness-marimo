@@ -114,8 +114,9 @@ function buildZip(files) {
   return Buffer.concat([...localParts, centralBuf, eocd]);
 }
 
-if (!fs.existsSync(dist)) throw new Error("dist/ does not exist. Run npm run build first.");
-const files = collectFiles(dist);
+if (!fs.existsSync(dist)) throw new Error("dist/ does not exist. Run pnpm run build first.");
+const hasMathPack = fs.existsSync(path.join(dist, "math.br"));
+const files = collectFiles(dist).filter(f => !(hasMathPack && /^math\/.+\.(?:js|mjs|css)$/.test(f.rel)));
 if (files.length === 0 || files.length > MAX_ENTRIES) throw new Error(`Invalid entry count: ${files.length}`);
 
 const seenLower = new Set();

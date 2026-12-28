@@ -270,12 +270,19 @@ def _():
     assert 'data-lh-pane="left"' in _p.text and "width:340px" in _p.text
     _fig = go.Figure([go.Scatter(x=[0, 1], y=[0, 1], name="A"), go.Scatter(x=[0, 1], y=[1, 0], name="B")])
     _fig.update_layout(title="Tight", margin=dict(l=40, r=10, t=44, b=30))
-    _fig.update_xaxes(range=[0, 1])
+    import numpy as np
+    _fig.update_xaxes(range=[0, 1], tickvals=[0, 1], ticktext=np.array(["Start", "Finish<br>line"]))
     _fig.update_yaxes(range=[0, 1], scaleanchor="x", scaleratio=1)
     lh_plotly(_fig)
+    assert _fig.layout.margin.b >= 82 and _fig.layout.xaxis.title.standoff >= 26
     assert _fig.layout.margin.t == 72 and _fig.layout.margin.autoexpand is False
     assert _fig.layout.xaxis.constrain == "domain" and _fig.layout.yaxis.constrain == "domain"
     assert _fig.layout.xaxis.constraintoward == "left" and _fig.layout.meta["lhSquare"] is True
     return`);
   runStandalone(code);
+});
+
+test("runtime helpers avoid viewport-height units that oscillate inside auto-height inline iframes", async () => {
+  const { RUNTIME_HELPERS_PY } = await import("../src/source/normalizer.ts");
+  assert.doesNotMatch(RUNTIME_HELPERS_PY, /\b\d+(?:\.\d+)?(?:d|s|l)?vh\b/i);
 });

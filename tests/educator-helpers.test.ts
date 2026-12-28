@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { DEFAULT_SETTINGS } from "../src/contract.ts";
+import { normalizeNotebookSource } from "../src/helpers.ts";
+import { buildTeacherInstructions, failureHelp, getWidgetHelp } from "../src/instructions.ts";
+import { compactStoredHelpers, expandStoredHelpers, RUNTIME_HELPERS_PY } from "../src/source/normalizer.ts";
+
+test("educator helpers inject once without pulling chart theming", () => {
+  const { code } = normalizeNotebookSource('lh_lenses({"A": lh_code_lab("pass")})');
+  assert.equal(normalizeNotebookSource(code).code, code);
+  for (const name of ["lh_lenses", "lh_code_lab"]) {
+    assert.equal(code.split(`def ${name}(`).length, 2);
+  }
+  assert.doesNotMatch(code, /def lh_dark|def lh_chart_colors|mo\.ui\.anywidget\(lh_/);
+});
+
+test("each educator control displays once, before its first dependent expression", () => {
+  for (const [make, read] of [
+    ['lh_lenses({"A":"one"})', 'w.value'], ['lh_code_lab("pass")', 'w.code'],
+    ['lh_code_lab("pass")', 'w.check_python("f", [])'], ['lh_code_lab("SELECT 1")', 'w.check_sql({}, "SELECT 1")'],
+  ]) {
+    const { code } = normalizeNotebookSource(`w = ${make}\nresult = ${read}`);
+    assert.ok(code.includes(`w = ${make}\n    w\n    return w,`));
+    assert.ok(code.includes(`def _(w):\n    result = ${read}\n    return result,`));
+    assert.equal(code.match(/^    w$/gm)?.length, 1);
+  }
+});
+
+test("lenses own the layout instead of pairing a matrix with its plot", () => {
+  const { code } = normalizeNotebookSource('lh_lenses({"One":"model"})\n# %%\nm = mo.ui.matrix([[1]])\nm\n# %%\nlh_plotly(go.Figure(go.Heatmap(z=m.value)))');
+  assert.doesNotMatch(code, /lh_pane\(/);
+});
+
+test("code lab pairs editor beside checks panel while keeping multi-chart rows full width", () => {
+  const { code } = normalizeNotebookSource(
+    'lab = lh_code_lab("def f(x):\\n    return x")\nlab\n# %%\nres = lab.check_python("f", [("a", (1,), 1)])\nres.panel\n# %%\nmo.hstack([lh_plotly(go.Figure()), lh_plotly(go.Figure())])',
+  );
+  assert.match(code, /lh_pane\(lab, "left", width="clamp\(/);
+  assert.match(code, /lh_pane\(res\.panel, "right"\)/);
+});
+
+test("course recipes resolve from short names, constructor errors and the standing prompt", () => {
+  for (const preferOverDemo of [true, false]) {
+    const prompt = buildTeacherInstructions({ ...DEFAULT_SETTINGS, preferOverDemo });
+    assert.ok(prompt.length <= 1200, `${prompt.length} chars`);
+    assert.match(prompt, /code\/SQL: lh_code_lab; multi-angle views: lh_lenses/);
+    assert.ok(prompt.length + getWidgetHelp().length <= 1900, `combined ${prompt.length + getWidgetHelp().length} chars`);
+  }
+  assert.ok(getWidgetHelp().length <= 1800, `${getWidgetHelp().length} chars`);
+  assert.match(getWidgetHelp(["all"]), /Available widgets:.*lenses/);
+  for (const [name, aliases] of Object.entries({
+    codelab: ["lh_code_lab", "code", "sql"], lenses: ["lh_lenses", "lens", "views"],
+    pairedsimulation: ["queue", "queueing"], sampling: ["clt"], frontier: ["portfolio", "optimization"], drilldown: ["drill"],
+  })) {
+    const recipe = getWidgetHelp([name]);
+    assert.doesNotMatch(recipe, /Available widgets/);
+    for (const alias of aliases) assert.equal(getWidgetHelp([alias]), recipe);
+  }
+  assert.match(getWidgetHelp(["predict"]), /counterexample/);
+  const code = 'lh_lenses({})\nlh_code_lab("pass")';
+  for (const name of ["lh_lenses", "lh_code_lab"]) {
+    assert.equal(failureHelp(`TypeError: ${name}() got an unexpected keyword`, code), "\n" + getWidgetHelp([name]));
+  }
+});
+
+const python = [process.env.LH_CHART_PYTHON ?? "", join(".venv", "Scripts", "python.exe"), join(".venv", "bin", "python"),
+  join(process.env.APPDATA ?? "", "LearnHarness", "data", "plugins", "marimo-visualizer", "data", ".venv", "Scripts", "python.exe")].find(p => existsSync(p));
+
+test("stored helper compaction shrinks notebooks >5x, runs via shared module, and expands standalone", { skip: !python }, () => {
+  const { code } = normalizeNotebookSource(String.raw`lh_title("Wave?", r"\blue{y} = \sin(x)")
+# %%
+fig = go.Figure(go.Scatter(x=[0, 1, 2], y=[0, 1, 0], **lh_line("Signal")))
+mo.vstack([lh_plotly(fig), lh_metrics(("Peak", "1.0", "m"))])`);
+  const compact = compactStoredHelpers(code);
+  assert.ok(compact.length * 5 < code.length, `expected >5x compaction: ${code.length} -> ${compact.length}`);
+  assert.match(compact, /from _lh_runtime_helpers import /);
+  const expanded = expandStoredHelpers(compact);
+  assert.equal(expanded, code, "export-time expansion must round-trip exact standalone source");
+  assert.doesNotMatch(expanded, /_lh_runtime_helpers/);
+  const driver = String.raw`import sys, tempfile, pathlib, runpy
+data = sys.stdin.buffer.read().split(b'\x00')
+with tempfile.TemporaryDirectory() as tmp:
+    root = pathlib.Path(tmp)
+    (root / '_lh_runtime_helpers.py').write_bytes(data[0])
+    (root / 'lesson.py').write_bytes(data[1])
+    sys.path.insert(0, str(root))
+    _, d = runpy.run_path(str(root / 'lesson.py'))['app'].run()
+assert 'lh_plotly' in d and 'lh_metrics' in d and 'lh_title' in d
+`;
+  const run = spawnSync(python!, ["-I", "-X", "utf8", "-c", driver], {
+    input: Buffer.concat([Buffer.from(RUNTIME_HELPERS_PY, "utf8"), Buffer.from([0]), Buffer.from(compact, "utf8")]),
+    encoding: "utf8", windowsHide: true, timeout: 20000,
+  });
+  assert.equal(run.status, 0, run.error?.message ?? run.stderr);
+});
+
+test("installed marimo runs the generated lesson, retains controls and checks submissions", { skip: !python }, () => {
+  const { code } = normalizeNotebookSource(String.raw`lenses = lh_lenses([("One", "a"), ("Two", "b")], value="Two")
+lenses
+# %%
+p3d = lh_plotly(go.Figure(go.Surface(z=[[0, 1], [1, 2]])))
+# %%
+lab = lh_code_lab("def f(x):\n    return 0")
+lab
+# %%
+initial = lab.check_python("f", [("double", (2,), 4, "Multiply by two")])
+initial.panel
+# %%
+sql = lh_code_lab("SELECT x FROM t", language="sql")
+sql
+# %%
+query = sql.check_sql({"t":[{"x":1}]}, "SELECT x FROM t")
+query.panel`);
+  const driver = String.raw`import sys, tempfile, pathlib, runpy, marimo as mo, numpy as np, pandas as pd
+with tempfile.TemporaryDirectory() as tmp:
+    path = pathlib.Path(tmp) / 'lesson.py'
+    path.write_bytes(sys.stdin.buffer.read())
+    _, d = runpy.run_path(str(path))['app'].run()
+assert isinstance(d['lenses'], mo.ui.tabs) and d['lenses'].value == 'Two'
+# Switching a lens and rebuilding lh_lenses with a default value keeps the learner's chosen lens.
+d['lenses']._update('0')
+rebuilt = d['lh_lenses']([('One', 'a2'), ('Two', 'b2')], value='Two')
+assert rebuilt.value == 'One'
+# 3D Plotly figures keep turntable drag and gl3d scrollZoom enabled instead of dragmode=False.
+import html, json, re
+_txt = d['p3d'].text
+_cfg = json.loads(html.unescape(re.search(r"data-config='([^']+)'", _txt).group(1)))
+_fig = json.loads(html.unescape(re.search(r"data-figure='([^']+)'", _txt).group(1)))
+assert _cfg['scrollZoom'] == 'gl3d'
+assert _fig['layout'].get('dragmode') is not False
+assert _fig['layout']['scene']['dragmode'] == 'turntable'
+lab, res = d['lab'], d['initial']
+assert not res.submitted and not res.ok and res.fn(1) == 0 and res.first_failure['actual'] == 0
+assert 'Multiply by two' in res.panel.text and 'Starter code' in res.panel.text
+lab._update('def f(x): return np.asarray(x)*scale + math.sin(0)')
+r = lab.check_python('f', [('scalar', {'x':2}, 4.00001), ('array', ([1,2],), np.array([2,4]))], globals_env={'scale':2})
+assert r.submitted and r.passed == r.total == 2 and r.ok and r.fn(3) == 6 and '2 / 2' in r.panel.text
+lab._update('def f(x): return 1/x')
+r = lab.check_python('f', [('ok', 1, 1), ('zero', 0, 0)], hints={'zero':'Handle <0>'})
+assert r.passed == 1 and 'ZeroDivisionError' in r.first_failure['actual'] and 'Handle &lt;0&gt;' in r.panel.text
+limit = sys.getrecursionlimit()
+lab._update('def f(x): return f(x)')
+assert 'RecursionError' in lab.check_python('f', [('loop', (2,), 4)]).first_failure['actual']
+for source, error in [('def f(', 'SyntaxError'), ('pass','TypeError'), ('1/0','ZeroDivisionError')]:
+    lab._update(source)
+    r = lab.check_python('f', [('case', (), 1)])
+    assert error in r.error and not r.ok and r.fn is None and sys.getrecursionlimit() == limit
+sql = d['sql']
+assert d['query'].ok and not sql.submitted
+tables = {'t':pd.DataFrame({'x':[2,1,1]})}
+sql._update('SELECT x FROM t ORDER BY x')
+r = sql.check_sql(tables, [{'x':2},{'x':1},{'x':1}])
+assert r.ok and r.submitted and r.df.x.tolist() == [1,1,2] and r.expected_df.x.tolist() == [2,1,1]
+assert not sql.check_sql(tables, 'SELECT x FROM t', order_sensitive=True).ok
+sql._update('SELECT DISTINCT x FROM t')
+r = sql.check_sql(tables, 'SELECT x FROM t', hints={'rows':'Keep duplicates'})
+assert not r.ok and 'Missing rows: 1' in r.panel.text and 'Keep duplicates' in r.panel.text
+assert 'Column names' in sql.check_sql(tables, 'SELECT x AS y FROM t').panel.text
+for stmt in ['DROP TABLE t', 'PRAGMA table_info(t)', 'ATTACH DATABASE ":memory:" AS other', 'DELETE FROM t', 'INSERT INTO t VALUES (3)', 'UPDATE t SET x=0', 'ALTER TABLE t ADD y INT']:
+    sql._update(stmt)
+    r = sql.check_sql(tables, 'SELECT x FROM t')
+    assert not r.ok and r.df.empty and 'not authorized' in r.error, (stmt, r.error)
+`;
+  const run = spawnSync(python!, ["-I", "-X", "utf8", "-c", driver], { input: code, encoding: "utf8", windowsHide: true, timeout: 30000 });
+  assert.equal(run.status, 0, run.error?.message ?? run.stderr);
+});

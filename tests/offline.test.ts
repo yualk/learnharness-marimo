@@ -23,7 +23,7 @@ assert localize_assets(script, math_root='/lh-assets/math-v42') == b'load("/lh-a
 
 const math = new URL("../dist/math/", import.meta.url);
 test("built math assets support SVG, lazy TeX extensions and WOFF2 only", {
-  skip: !existsSync(new URL("../dist/", import.meta.url)) && "Run npm run build to check distribution assets",
+  skip: !existsSync(new URL("../dist/", import.meta.url)) && "Run pnpm run build to check distribution assets",
 }, async () => {
   const read = (file: string) => readFileSync(new URL(file, math), "utf8");
   assert.ok(read("katex/LICENSE").trim());
@@ -79,6 +79,29 @@ test("built math assets support SVG, lazy TeX extensions and WOFF2 only", {
   assert.equal(katex.render, katex.default.render);
   assert.equal(katex.renderToString, katex.default.renderToString);
   assert.match(katex.renderToString(String.raw`\frac{1}{2}`), /class="mfrac"/);
+
+  // Verify lossless dist/math.br unpacks byte-for-byte identically to dist/math/.
+  const { cpSync, mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const { ensureMathDir } = await import("../src/marimo-server.ts");
+  const distDir = fileURLToPath(new URL("../dist/", import.meta.url));
+  const simCode = mkdtempSync(join(tmpdir(), "lh-math-code-"));
+  const simData = mkdtempSync(join(tmpdir(), "lh-math-data-"));
+  try {
+    cpSync(join(distDir, "math.br"), join(simCode, "math.br"));
+    cpSync(join(distDir, "math", "katex", "fonts"), join(simCode, "math", "katex", "fonts"), { recursive: true });
+    const unpacked = ensureMathDir(simCode, simData);
+    assert.ok(unpacked.startsWith(simData));
+    for (const rel of ["katex/katex.mjs", "katex/katex.min.css", "mathjax/tex-mml-svg.js", "mathjax/input/tex/extensions/mhchem.js"]) {
+      assert.deepEqual(readFileSync(join(unpacked, ...rel.split("/"))), readFileSync(join(distDir, "math", ...rel.split("/"))));
+    }
+    assert.equal(readdirSync(join(unpacked, "katex", "fonts")).length, 20);
+  } finally {
+    rmSync(simCode, { recursive: true, force: true });
+    rmSync(simData, { recursive: true, force: true });
+  }
 });
 
 test("offline policy rejects DNS, TCP, datagrams and HTTP before dispatch", () => {

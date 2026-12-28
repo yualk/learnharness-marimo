@@ -4,7 +4,7 @@
 
 type Movable = ParentNode & { moveBefore?(node: Node, child: Node | null): void };
 
-const MAX_PARKED = 8;
+const MAX_PARKED = 2;
 const MAX_OPENING = 2;
 
 /** Move a live frame; returns false when this browser would have to reload it. */

@@ -111,7 +111,7 @@ test("tool renderer accepts output or native result details but rejects failed, 
 });
 
 function inlineNotebook() {
-  const source = readFileSync(new URL("../src/marimo-server.ts", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../src/runtime/host-bridge.ts", import.meta.url), "utf8");
   const script = source.match(/<script>([\s\S]*?lh-marimo-ready[\s\S]*?)<\/script>/)![1]!;
   const win = Object.assign(new EventTarget(), { innerWidth: 720 });
   const heights: number[] = [];
@@ -537,7 +537,7 @@ test("comparison images reserve decoded height through reloads but release it on
 });
 
 test("formula widgets keep intrinsic width and comparison sliders fill the host", () => {
-  const source = readFileSync(new URL("../src/marimo-server.ts", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../src/runtime/host-bridge.ts", import.meta.url), "utf8");
   const css = source.match(/<style id="lh-widget-styles">([\s\S]*?)<\/style>/)![1]!;
   const formulas = css.match(/\.latex-tangle,\s*\.formula-animation\s*\{([^}]*)\}/)![1]!;
   assert.doesNotMatch(formulas, /container-type:\s*inline-size/);
@@ -680,6 +680,61 @@ test("managed plots match a paired visual sibling height in inline and expanded 
   plotly.react(plot, [], { autosize: true, height: 340, meta: { lhAutoHeight: true, lhBaseHeight: 340 } }, {});
   assert.equal(seen.at(-1)!.height, 536);
   assert.equal(widget.properties.get("--lh-plot-height"), "536px");
+});
+
+test("a studio hero follows its rail, reserves readings and releases the baseline when stacked", () => {
+  const { win, mountWidget, layout, tick } = inlineNotebook();
+  win.innerWidth = 1024;
+  const plot = { layout: {} as Record<string, unknown>, _fullLayout: { width: 0, height: 0, autosize: true, meta: { lhAutoHeight: true, lhBaseHeight: 360 } } };
+  const updates: { width: number; height: number; autosize?: boolean }[] = [];
+  Object.assign(win, { Plotly: { relayout(_: object, size: typeof updates[number]) {
+    updates.push(size);
+    Object.assign(plot.layout, size);
+    Object.assign(plot._fullLayout, size);
+  } } });
+  const widget = Object.assign(mountWidget("marimo-plotly", plot), { offsetHeight: 360 });
+  const rail = Object.assign(mountWidget("left-rail"), { offsetHeight: 310 });
+  const previousElementSibling = { offsetHeight: 310, querySelector: () => rail };
+  const pane = Object.assign(mountWidget("right-pane"), {
+    closest: () => ({ previousElementSibling }), querySelectorAll: () => [widget],
+    querySelector: () => pane.offsetHeight > widget.offsetHeight, offsetHeight: 360,
+  });
+  Object.assign(widget, { closest: (selector: string) => selector === '[data-lh-pane="right"]' ? pane : null });
+  widget.resize(520);
+  tick(0);
+  assert.equal(updates.at(-1)?.height, 420);
+  win.innerWidth = 1600;
+  layout(true, 900);
+  assert.equal(updates.at(-1)?.height, 576);
+  rail.offsetHeight = 690;
+  rail.resize(610, 690);
+  tick(0);
+  assert.equal(updates.at(-1)?.height, 690);
+  pane.offsetHeight = widget.offsetHeight + 164;
+  pane.resize(720, pane.offsetHeight);
+  tick(0);
+  assert.equal(updates.at(-1)?.height, 526);
+  // A live caption wrapping 1->2 lines during a drag must not jitter the locked chart height.
+  const beforeWrap = updates.length;
+  pane.offsetHeight = widget.offsetHeight + 189;
+  pane.resize(720, pane.offsetHeight);
+  tick(0);
+  assert.equal(updates.at(-1)?.height, 526);
+  assert.equal(updates.length, beforeWrap);
+  win.innerWidth = 780;
+  layout(false);
+  assert.equal(updates.at(-1)?.height, 360);
+});
+
+test("matrix cells fit a narrow center column and regain their natural size on expansion", () => {
+  const { mountWidget } = inlineNotebook();
+  const matrix = Object.assign(mountWidget("marimo-matrix", { offsetWidth: 320 }), { clientWidth: 212 });
+  matrix.resize(212);
+  const scale = Number(matrix.properties.get("--lh-matrix-scale"));
+  assert.ok(scale > .6 && scale * 320 < 212);
+  matrix.clientWidth = 400;
+  matrix.resize(400);
+  assert.equal(Number(matrix.properties.get("--lh-matrix-scale")), 1);
 });
 
 test("parent theme changes update the iframe's neutral surface, ink and border variables", () => {
@@ -1174,6 +1229,7 @@ test("untrusted cards never navigate or restart Python; source still works offli
       card.requests[1]!.resolve({ ...first, code: "pass" });
       await flush();
       assert.equal(card.nodes.find(node => node.className === "lh-marimo-source")!.textContent, "pass");
+      assert.equal(card.nodes.find(node => node.textContent === "Edit & Run")!.hidden, true);
     }
     const change = (value: boolean, revision: number) => card.emit({ topic: TOPICS.settingsChanged,
       data: { ...DEFAULT_SETTINGS, revision, trustLocalPython: value } });
@@ -1242,28 +1298,130 @@ test("source colors track the host across theme changes, independent of notebook
   assert.equal(card.requests.length, 2);
 });
 
-test("download and source refuse stale or mismatched results without exposing a different revision", async t => {
+test("source and export refuse mismatched results without downloading the wrong file", async t => {
   const card = await mountedCard();
   t.after(() => card.activation.abort());
-  const source = card.nodes.find(node => node.title === "View Python Source")!;
-  const download = card.nodes.find(node => node.title === "Download .py")!;
-  source.dispatchEvent(new Event("click"));
-  download.dispatchEvent(new Event("click"));
-  for (const request of card.requests.slice(1)) {
-    assert.equal(request.op, RPC_OPS.getSource);
-    assert.deepEqual(request.input, { id: first.id, expectedRevision: 1 });
-  }
+  card.nodes.find(node => node.title === "View Python Source")!.dispatchEvent(new Event("click"));
+  card.nodes.find(node => node.title === "Download notebook")!.dispatchEvent(new Event("click"));
+  card.nodes.find(node => node.attributes.get("role") === "menuitem")!.dispatchEvent(new Event("click"));
+  assert.equal(card.requests[1]!.op, RPC_OPS.getSource);
+  assert.deepEqual(card.requests[1]!.input, { id: first.id, expectedRevision: 1 });
   card.requests[1]!.resolve({ ...second, code: "other snapshot" });
-  card.requests[2]!.resolve({ ...first, file: "another-file.py", code: "other snapshot" });
+  card.requests[2]!.resolve({ format: "ipynb", filename: "other.ipynb", content: "{}" });
   await flush();
   assert.match(card.nodes.find(node => node.className === "lh-marimo-source")!.textContent, /does not match/);
   assert.match(card.nodes.find(node => node.className === "lh-marimo-error")!.textContent, /does not match/);
   assert.equal(card.nodes.find(node => node.textContent === "Copy")!.disabled, true);
   assert.equal(card.nodes.some(node => node.download || node.clicked), false);
-  download.dispatchEvent(new Event("click"));
-  card.requests[3]!.resolve({ ...first, code: "pass" });
+});
+
+test("download menu dismisses, respects trust changes, and exports each selected revision offline or online", async t => {
+  const card = await mountedCard(false, [first], "output-available", false);
+  t.after(() => card.activation.abort());
+  const download = card.nodes.find(n => n.attributes.get("aria-haspopup") === "menu")!;
+  const menu = card.nodes.find(n => n.attributes.get("role") === "menu")!;
+  const wrap = card.nodes.find(n => n.className === "lh-marimo-export-wrap")!;
+  const toggle = () => download.dispatchEvent(new Event("click"));
+  toggle();
+  assert.equal(menu.hidden, false);
+  assert.equal(download.attributes.get("aria-expanded"), "true");
+  assert.deepEqual(menu.children.map(n => n.disabled), [false, false, true, true]);
+  assert.match(menu.children[2]!.title, /local Python/);
+  toggle();
+  assert.equal(menu.hidden, true);
+  toggle();
+  wrap.dispatchEvent(Object.assign(new Event("keydown"), { key: "Escape" }));
+  assert.equal(download.attributes.get("aria-expanded"), "false");
+  assert.ok(download.focused);
+  toggle();
+  card.doc.defaultView!.dispatchEvent(new Event("click"));
+  assert.equal(menu.hidden, true);
+  for (const [i, format] of ["py", "ipynb", "html-wasm", "html-static"].entries()) {
+    toggle();
+    if (i === 2) card.emit({ topic: TOPICS.settingsChanged, data: { ...DEFAULT_SETTINGS, revision: 1, trustLocalPython: true } });
+    const item = menu.children[i]!;
+    assert.equal(item.disabled, false);
+    item.dispatchEvent(new Event("click"));
+    assert.equal(menu.hidden, true);
+    assert.equal(download.disabled, true);
+    const request = card.requests.at(-1)!;
+    assert.equal(request.op, RPC_OPS.exportVisualizer);
+    assert.deepEqual(request.input, { id: first.id, format, expectedRevision: first.revision });
+    const filename = `slope-${format}`;
+    request.resolve({ format, filename, mimeType: "text/plain", content: "lesson" });
+    await flush();
+    assert.ok(card.nodes.some(node => node.download === filename && node.clicked));
+    assert.equal(download.disabled, false);
+  }
+  toggle();
+  card.activation.abort();
+  assert.equal(menu.hidden, true);
+});
+
+test("Edit & Run preserves drafts and errors, updates a fork, exports it, and resets to the tutor revision", async t => {
+  const card = await mountedCard();
+  t.after(() => card.activation.abort());
+  const find = (name: string) => card.nodes.find(n => n.className === `lh-marimo-${name}`)!;
+  const action = (label: string) => card.nodes.find(n => n.textContent === label)!;
+  const source = card.nodes.find(n => n.title === "View Python Source")!;
+  const edit = action("Edit & Run"), run = action("Run"), editor = find("source-editor");
+  const badge = find("fork-badge"), reset = find("controls").children.find(n => n.textContent === "Reset")!;
+  source.dispatchEvent(new Event("click"));
+  assert.equal(edit.hidden, true);
+  card.requests[1]!.resolve({ ...first, code: "x = 1" });
   await flush();
-  assert.ok(card.nodes.some(node => node.download === first.file && node.clicked));
+  assert.equal(edit.hidden, false);
+  edit.dispatchEvent(new Event("click"));
+  assert.equal(editor.value, "x = 1");
+  assert.ok(find("source").hidden && !editor.hidden);
+  editor.value = "x =";
+  editor.dispatchEvent(new Event("input"));
+  assert.equal(find("source-bar").children.find(n => n.textContent === "Reset")!.hidden, false);
+  find("drawer").dispatchEvent(Object.assign(new Event("keydown"), { key: "Escape" }));
+  source.dispatchEvent(new Event("click"));
+  edit.dispatchEvent(new Event("click"));
+  assert.equal(editor.value, "x =");
+  run.dispatchEvent(new Event("click"));
+  assert.equal(run.disabled, true);
+  assert.equal(run.textContent, "Running…");
+  assert.equal(card.requests[2]!.op, RPC_OPS.runLearnerFork);
+  assert.deepEqual(card.requests[2]!.input, { id: first.id, expectedRevision: 1, code: "x =" });
+  card.requests[2]!.resolve({ ok: false, stage: "syntax", error: "SyntaxError: expected expression\nline 1" });
+  await flush();
+  assert.equal(editor.value, "x =");
+  assert.equal(find("source-error").textContent, "SyntaxError: expected expression\nline 1");
+  assert.ok(!run.disabled && badge.hidden);
+  editor.value = "x = 2";
+  editor.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter", ctrlKey: true }));
+  action("Close").dispatchEvent(new Event("click"));
+  const fork = { ok: true, visualizerId: "my-slope", revision: 1, routeSlug: "my-slope-v1", file: "my-slope-v1.py" };
+  card.requests[3]!.resolve(fork);
+  await flush();
+  assert.ok(card.frames[0]!.removed && !badge.hidden && !reset.hidden);
+  assert.match(card.frames.at(-1)!.src, /my-slope-v1/);
+  source.dispatchEvent(new Event("click"));
+  assert.equal(find("source").textContent, "x = 2");
+  edit.dispatchEvent(new Event("click"));
+  editor.value = "x = 3";
+  editor.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter", metaKey: true }));
+  assert.deepEqual(card.requests[4]!.input, {
+    id: first.id, expectedRevision: 1, code: "x = 3", forkId: fork.visualizerId, expectedForkRevision: 1,
+  });
+  card.requests[4]!.resolve({ ...fork, revision: 2, routeSlug: "my-slope-v2", file: "my-slope-v2.py" });
+  await flush();
+  assert.match(card.frames.at(-1)!.src, /my-slope-v2/);
+  card.nodes.find(n => n.title === "Download notebook")!.dispatchEvent(new Event("click"));
+  find("export-item").dispatchEvent(new Event("click"));
+  assert.deepEqual(card.requests[5]!.input, { id: fork.visualizerId, expectedRevision: 2, format: "py" });
+  card.requests[5]!.reject(new Error("Export failed"));
+  await flush();
+  assert.equal(find("error").textContent, "Export failed");
+  reset.dispatchEvent(new Event("click"));
+  assert.equal(editor.value, "x = 1");
+  assert.equal(find("source").textContent, "x = 1");
+  assert.ok(badge.hidden && reset.hidden);
+  assert.match(card.frames.at(-1)!.src, /slope-123-v1/);
+  assert.equal(card.requests.length, 6);
 });
 
 test("native source colors are lazy, cancellable decoration, preserving UTF-16 offsets, raw copy and focus", async t => {

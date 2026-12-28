@@ -32,5 +32,7 @@ export function lineWindow(code: string, startValue: unknown, countValue: unknow
 
 /** Leave the plugin's own helper cell out of what the teacher reads. It is added back whenever a lesson uses it. */
 export function withoutHelpers(code: string) {
-  return code.replace(/^@app\.cell\r?\ndef _\([^)]*\):\r?\n    def lh_[\s\S]*?\r?\n    return \(?((?:lh_\w+(?:, |,)?)+)\)?\r?\n/m, (_match, names: string) => `# Plugin helper cell, not shown: ${names}\n`);
+  return code
+    .replace(/^@app\.cell\r?\ndef _\([^)]*\):\r?\n    (?:def lh_[\s\S]*?|from _lh_runtime_helpers import [^\r\n]+)\r?\n    return \(?((?:lh_\w+(?:, |,)?)+)\)?\r?\n/m,
+      (_match, names: string) => `# Plugin helper cell, not shown: ${names}\n`);
 }

@@ -18,6 +18,8 @@ export const TOOL_NAMES = {
 export const RPC_OPS = {
   getState: "get-state",
   getSource: "get-source",
+  runLearnerFork: "run-learner-fork",
+  exportVisualizer: "export-visualizer",
   deleteVisualizer: "delete-visualizer",
   pruneRevisions: "prune-revisions",
   ensureReady: "ensure-ready",
@@ -85,6 +87,8 @@ export interface VisualizerRecord {
   title: string;
   summary: string;
   sessionId: string | null;
+  /** If set, this record is a learner-edited fork of a tutor visualizer (never mutated by tutor tools). */
+  forkOf?: { id: string; revision: number };
   packages: string[];
   /** Relative filename under notebooks/, e.g. "gradient-descent-abc123-v1.py". */
   file: string;
@@ -92,6 +96,26 @@ export interface VisualizerRecord {
   routeSlug: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export type ExportFormat = "py" | "ipynb" | "html-static" | "html-wasm";
+
+export interface ExportResult {
+  format: ExportFormat;
+  filename: string;
+  mimeType: string;
+  content: string;
+}
+
+export interface LearnerForkResult {
+  ok: boolean;
+  visualizerId?: string;
+  revision?: number;
+  routeSlug?: string;
+  file?: string;
+  stage?: ValidationResult["stage"];
+  error?: string;
+  warnings?: string[];
 }
 
 export interface VisualizerWithSource extends VisualizerRecord {

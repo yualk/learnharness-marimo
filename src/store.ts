@@ -10,7 +10,12 @@ import {
 import { renameWithRetry } from "./runtime/environment.ts";
 import { activation, writer, lease, liveLeases, type ActivationLease } from "./storage/claims.ts";
 
-type Draft = Pick<VisualizerWithSource, "title" | "summary" | "code" | "packages" | "sessionId">;
+type Draft = Pick<VisualizerWithSource, "title" | "summary" | "code" | "packages" | "sessionId" | "forkOf">;
+
+function checkProvenance({ id, sessionId, forkOf }: VisualizerRecord) {
+  if (forkOf !== undefined && (sessionId !== null || !isValidVisualizerId(forkOf?.id) || forkOf.id === id ||
+      !Number.isSafeInteger(forkOf.revision) || forkOf.revision < 1)) throw new Error("Invalid learner fork provenance");
+}
 
 function rollback(file: string) {
   try { fs.rmSync(file, { force: true }); }
@@ -95,6 +100,7 @@ export class Store {
           !(item.sessionId === null || typeof item.sessionId === "string") || !Array.isArray(item.packages) ||
           !isValidRouteSlug(item.routeSlug) || item.routeSlug !== `${item.slug}-${item.id}-v${item.revision}` ||
           item.file !== `${item.routeSlug}.py`) throw new Error("Invalid visualizer record or unsafe notebook path");
+      checkProvenance(item);
       normalizePackageList(item.packages);
       ids.add(item.id);
     }
@@ -146,11 +152,11 @@ export class Store {
     return writer(this.dataDirectory, () => this.persist(this.listVisualizers(), draft));
   }
 
-  updateVisualizer(id: string, patch: Partial<Omit<Draft, "sessionId">> & { code: string }, expectedRevision?: number) {
+  updateVisualizer(id: string, patch: Partial<Omit<Draft, "sessionId" | "forkOf">> & { code: string }, expectedRevision?: number) {
     return writer(this.dataDirectory, () => {
       const items = this.listVisualizers(), old = this.getVisualizer(id, items);
       this.checkBase(old, expectedRevision);
-      return this.persist(items, { ...old, ...patch }, old);
+      return this.persist(items, { ...old, ...patch, sessionId: old.sessionId, forkOf: old.forkOf }, old);
     });
   }
 
@@ -190,7 +196,13 @@ export class Store {
       id, revision, slug, title: draft.title, summary: draft.summary, sessionId: draft.sessionId,
       packages: normalizePackageList(draft.packages), routeSlug, file: `${routeSlug}.py`,
       createdAt: old?.createdAt ?? now, updatedAt: now,
+      ...(draft.forkOf !== undefined && { forkOf: draft.forkOf }),
     };
+    checkProvenance(record);
+    if (!old && record.forkOf) {
+      const base = this.getVisualizer(record.forkOf.id, items);
+      if (base.forkOf || base.revision < record.forkOf.revision) throw new Error("Invalid learner fork base");
+    }
     const file = this.notebookPath(record.file);
     // Only the index commits a revision; rename replaces an orphan from a crashed write.
     writeAtomic(file, stripBom(draft.code));

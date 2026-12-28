@@ -51,8 +51,8 @@ def _probe_sliders(app, defs, notes_path, budget=2.5):
         stops = control.steps or None
         lo, hi = (0, len(stops) - 1) if stops else (control.start, control.stop)
         step = 1 if stops else (control.step or (hi - lo) / 100)
-        picks = sorted({min(hi, lo + round((hi - lo) * part / step) * step) for part in (0, .2, .4, .6, .8, 1)})
-        if len(picks) >= 5:
+        picks = sorted({min(hi, lo + round((hi - lo) * part / step) * step) for part in (0, 1/3, 2/3, 1)})
+        if len(picks) >= 4:
             sliders.append((name, control, picks))
     if not sliders:
         return
@@ -113,14 +113,33 @@ def _probe_sliders(app, defs, notes_path, budget=2.5):
     notes, tested, moving = [], 0, {}
     # A slider can belong to a view that is not selected right now.
     views = any(type(control) in (mo.ui.radio, mo.ui.dropdown, mo.ui.tabs) for control in defs.values())
-    cells = list(app._cell_manager.cells())
+    cells = [cell for cell in app._cell_manager.cells() if cell is not None]
+    setup_defs = set(app._setup._glbls) if getattr(app, '_setup', None) is not None else set()
     for name, control, picks in sliders:
-        home = next((cell for cell in cells if cell is not None and name in cell.defs), None)
+        home = next((cell for cell in cells if name in cell.defs), None)
         if home is None:
             continue
+        # Only re-execute cells transitively downstream of this slider; skip upstream imports/helpers/meshes.
+        dirty = {name}
+        while True:
+            added = False
+            for cell in cells:
+                if cell is home or not (cell.refs & dirty):
+                    continue
+                if cell.defs - dirty:
+                    dirty |= cell.defs
+                    added = True
+            if not added:
+                break
+        known = {key: defs[key] for key in home.defs if key in defs}
+        for cell in cells:
+            if cell is home or not cell.defs or (cell.refs & dirty) or (cell.defs & setup_defs):
+                continue
+            if all(key in defs for key in cell.defs):
+                for key in cell.defs:
+                    known[key] = defs[key]
         # Convert like a real move does, so an integer slider stays an integer.
         values = [control._convert_value(pick) for pick in picks]
-        known = {key: defs[key] for key in home.defs if key in defs}
         original, seen, runs = control._value, set(), []
         try:
             for value in values:
@@ -150,4 +169,7 @@ try:
         _probe_sliders(_app, _defs, Path(_notes))
 except BaseException:
     pass
+sys.stdout.flush()
+sys.stderr.flush()
+os._exit(0)
 `;

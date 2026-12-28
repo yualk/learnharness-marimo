@@ -1,5 +1,6 @@
 import { ASSEMBLER_PY } from "./assembler.ts";
 import { BOARD_PY } from "./board.ts";
+import { CODE_LAB_PY } from "./codelab.ts";
 import { STEPS_PY } from "./steps.ts";
 
 const helpers = {
@@ -48,6 +49,7 @@ const helpers = {
         layout = fig.layout
         def fill(obj, **defaults):
             obj.update({k:v for k,v in defaults.items() if getattr(obj,k) is None})
+        solid = any("scene" in t for t in fig.data)
         if layout.template == pio.templates["plotly"]:
             dark = lh_dark()
             p = _lh_colors(dark)
@@ -73,12 +75,23 @@ const helpers = {
             has_legend = layout.showlegend is not False and (len(fig.data) > 1 or any(getattr(t, "showlegend", None) is True for t in fig.data))
             if layout.margin.t is not None and layout.title.text and has_legend and layout.margin.t < 70:
                 layout.margin.t = 72
-            solid = any("scene" in t for t in fig.data)
-            fill(layout.margin, l=0 if solid else 56, r=0 if solid else 18, t=72 if layout.title.text else (38 if layout.annotations or layout.showlegend is not False else 12), b=0 if solid else 48)
+            max_tick_lines = max((str(t).count("<br>") + 1 for ax in fig.select_xaxes()
+                                  if ax.ticktext is not None for t in ax.ticktext), default=1)
+            has_xtitle = any(bool(getattr(ax.title, "text", None)) for ax in fig.select_xaxes())
+            min_b = 0 if solid else (58 + 24 * (max_tick_lines - 1) if max_tick_lines >= 2 else (52 if has_xtitle else 48))
+            fill(layout.margin, l=0 if solid else 56, r=0 if solid else 18, t=72 if layout.title.text else (38 if layout.annotations or layout.showlegend is not False else 12), b=min_b)
+            if max_tick_lines >= 2 and not solid:
+                if layout.margin.b is None or layout.margin.b < min_b:
+                    layout.margin.b = min_b
+                need_standoff = 16 + 10 * (max_tick_lines - 1)
+                for ax in fig.select_xaxes():
+                    if ax.title.standoff is None or ax.title.standoff < need_standoff:
+                        ax.title.standoff = need_standoff
             for t in fig.data:
                 if t.type in ("heatmap", "surface", "contour") and t.colorscale is None and t.coloraxis is None:
                     t.colorscale = p["heatmap"]
                 if t.type == "surface" and t.z is not None:
+                    import numpy as np
                     # Mesh lines and soft light make the shape readable without turning it.
                     fill(t.lighting, ambient=0.62, diffuse=0.75, specular=0.18, roughness=0.6, fresnel=0.1)
                     for name, size in zip("xy", np.shape(t.z)[::-1]):
@@ -105,6 +118,7 @@ const helpers = {
                     t.update(customdata=[None if v is None else float(v) for v in t.z], z=[None if v is None else v + 0.015 * (max(heights) - min(heights)) for v in t.z],
                              hovertemplate="x: %{x:.3g}<br>y: %{y:.3g}<br>z: %{customdata:.3g}<extra>" + (t.name or "") + "</extra>")
             for scene in fig.select_scenes() if solid else ():
+                fill(scene, dragmode="turntable")
                 if scene.camera.eye.x is None:
                     # Off the diagonal, so a curve along x, y or a diagonal is never seen end on.
                     scene.camera.eye = dict(x=0.85, y=-1.86, z=1.0)
@@ -136,9 +150,9 @@ const helpers = {
                     fill(axis, constraintoward="left")
         if selectable:
             layout.dragmode = "select"
-        else:
+        elif not solid:
             fill(layout, dragmode=False)
-        return mo.ui.plotly(fig, config=dict(displayModeBar=False, responsive=True, scrollZoom=False,
+        return mo.ui.plotly(fig, config=dict(displayModeBar=False, responsive=True, scrollZoom="gl3d" if solid else False,
                                 doubleClick="reset+autosize" if selectable else False))`,
   lh_mpl: `    def lh_mpl(figsize=(5.5, 3.6)):
         from matplotlib.figure import Figure
@@ -175,14 +189,18 @@ const helpers = {
         import marimo as mo
         if len(items) == 1 and (not isinstance(items[0], tuple) or not items[0] or isinstance(items[0][0], tuple)):
             items = items[0]
+        swatches = {"blue": "light-dark(#1D4ED8,#60A5FA)", "pink": "light-dark(#BE185D,#F472B6)", "teal": "light-dark(#0F766E,#2DD4BF)", "gold": "light-dark(#854D0E,#FBBF24)", "purple": "light-dark(#7E22CE,#C084FC)", "orange": "light-dark(#C2410C,#FB923C)", "lime": "light-dark(#3F6212,#A3E635)"}
         rows = []
         for item in items:
-            label, value, *details = (escape(str(field)) for field in item)
-            unit = f' <span style="font-size:0.85rem;font-weight:400;opacity:0.72">{details[0]}</span>' if details else ""
-            note = f'<span style="display:block;font-size:0.78rem;font-weight:400;opacity:0.70;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="{details[1]}">{details[1]}</span>' if len(details) > 1 else ""
+            raw = list(item)
+            color = raw.pop() if len(raw) >= 5 and isinstance(raw[-1], str) and raw[-1] in swatches else None
+            label, value, *details = (escape(str(field)) for field in raw)
+            dot = f'<span aria-hidden="true" style="display:inline-block;width:0.45rem;height:0.45rem;border-radius:50%;background:{swatches[color]};margin-inline-end:0.35rem;vertical-align:middle"></span>' if color else ""
+            unit = f' <span style="font-size:0.85rem;font-weight:400;opacity:0.72">{details[0]}</span>' if details and details[0] else ""
+            note = f'<span style="display:block;font-size:0.78rem;font-weight:400;opacity:0.70;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="{details[1]}">{details[1]}</span>' if len(details) > 1 and details[1] else ""
             rows.append(
                 '<div style="min-width:0;overflow-wrap:anywhere">'
-                f'<dt style="font-size:0.78rem;opacity:0.72;font-weight:500">{label}</dt>'
+                f'<dt style="font-size:0.78rem;opacity:0.76;font-weight:500">{dot}{label}</dt>'
                 '<dd style="margin:0;font-size:1.25rem;font-weight:600;font-variant-numeric:tabular-nums">'
                 f'{value}{unit}{note}</dd></div>')
         # Four readings sit in one row or two by two, three in one row or stacked: never a lone leftover.
@@ -236,7 +254,7 @@ const helpers = {
             _esm = (
                 'export function render({ model, el }) {'
                 'const box = document.createElement("div"); box.className = "lh-smooth-compare";'
-                'box.style.cssText = "position:relative;width:100%;max-height:min(62vh,540px);aspect-ratio:" + (model.get("aspect") || "3 / 2") + ";margin-inline:auto;overflow:hidden;border-radius:6px;user-select:none;touch-action:none;background:#0f172a;";'
+                'box.style.cssText = "position:relative;width:100%;max-height:min(var(--lh-board-height,440px),540px);aspect-ratio:" + (model.get("aspect") || "3 / 2") + ";margin-inline:auto;overflow:hidden;border-radius:6px;user-select:none;touch-action:none;background:#0f172a;";'
                 'const afterImg = document.createElement("img"), beforeImg = document.createElement("img");'
                 'for (const img of [afterImg, beforeImg]) { img.draggable = false; img.style.cssText = "position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;"; }'
                 'const line = document.createElement("div"); line.style.cssText = "position:absolute;top:0;bottom:0;width:2px;background:rgba(255,255,255,0.88);pointer-events:none;transform:translateX(-1px);";'
@@ -262,6 +280,16 @@ const helpers = {
             )
         return mo.ui.anywidget(_LHCompare(before_src=_uri(b_arr), after_src=_uri(after), before_label=str(before_label), after_label=str(after_label), aspect=f"{w} / {h}", position=float(value)))`,
   lh_board: BOARD_PY,
+  lh_code_lab: CODE_LAB_PY,
+  lh_lenses: `    def lh_lenses(views, *, value=None, lazy=False, label="", _state={}, _refs={}):
+        import marimo as mo
+        mapping = views if isinstance(views, dict) else dict(views)
+        key = (str(label or ""), tuple(mapping.keys()))
+        saved = _state.get(key)
+        active = saved if saved in mapping else (value if value in mapping else None)
+        tabs = mo.ui.tabs(mapping, value=active, lazy=lazy, label=label, on_change=lambda v, _k=key: _state.__setitem__(_k, v))
+        _refs[key] = tabs
+        return tabs`,
   lh_steps: STEPS_PY,
   lh_scatter_xy: `    def lh_scatter_xy(w):
         import numpy as np
@@ -510,3 +538,59 @@ def normalize_source(raw):
         raise ValueError("Normalized notebook exceeds 200000 bytes")
     return code, notices
 `;
+
+function dedent4(src: string): string {
+  return src.split("\n").map(line => (line.startsWith("    ") ? line.slice(4) : line)).join("\n");
+}
+
+/** Shared local runtime module so stored notebooks import helpers once instead of duplicating 20KB each. */
+export const RUNTIME_HELPERS_PY = [
+  "# LearnHarness shared runtime helpers (exported notebooks inline these automatically).",
+  dedent4(colors),
+  ...Object.values(helpers).map(dedent4),
+].join("\n\n") + "\n";
+
+const helperNames = new Set(Object.keys(helpers));
+const inlineCellRe = /^@app\.cell\r?\ndef _\(\):\r?\n    def lh_[\s\S]*?\r?\n    return \(?((?:lh_\w+(?:, |,)?)+)\)?\r?\n/m;
+const compactCellRe = /^@app\.cell\r?\ndef _\(\):\r?\n    from _lh_runtime_helpers import ([^\r\n]+)\r?\n    return \(?((?:lh_\w+(?:, |,)?)+)\)?\r?\n/m;
+
+/** Replace an unmodified plugin helper cell with a 3-line import for fast, tiny local storage. */
+export function compactStoredHelpers(code: string): string {
+  return code.replace(inlineCellRe, (match, rawNames: string) => {
+    const names = rawNames.split(",").map(s => s.trim()).filter(Boolean);
+    if (!names.length) return match;
+    const imports: string[] = [];
+    for (const name of names) {
+      if (helperNames.has(name)) imports.push(name);
+      else if (/^lh_chart_colors\d*$/.test(name)) imports.push(`_lh_colors as ${name}`);
+      else return match;
+    }
+    const exported = names.length === 1 ? `(${names[0]},)` : names.join(", ");
+    return `@app.cell\ndef _():\n    from _lh_runtime_helpers import ${imports.join(", ")}\n    return ${exported}\n`;
+  });
+}
+
+/** Expand a compact stored helper cell back into 100% standalone inline definitions for export/editing. */
+export function expandStoredHelpers(code: string): string {
+  return code.replace(compactCellRe, (match, rawImports: string, rawNames: string) => {
+    const names = rawNames.split(",").map(s => s.trim()).filter(Boolean);
+    if (!names.length) return match;
+    let colorKey = "lh_chart_colors";
+    for (const item of rawImports.split(",")) {
+      const m = /^_lh_colors\s+as\s+(lh_chart_colors\d*)$/.exec(item.trim());
+      if (m) colorKey = m[1]!;
+    }
+    const defs: string[] = [];
+    for (const name of names) {
+      if (Object.hasOwn(helpers, name)) {
+        defs.push(helpers[name as keyof typeof helpers].replaceAll("_lh_colors", colorKey));
+      } else if (name === colorKey) {
+        defs.push(colors.replaceAll("_lh_colors", colorKey));
+      } else {
+        return match;
+      }
+    }
+    const exported = names.length === 1 ? `(${names[0]},)` : names.join(", ");
+    return `@app.cell\ndef _():\n${defs.join("\n\n")}\n\n    return ${exported}\n`;
+  });
+}

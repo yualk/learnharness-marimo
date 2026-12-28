@@ -277,6 +277,9 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
   const status = element(stage, "div", "status");
   const progress = element(status, "span", "progress");
   progress.setAttribute("role", "status");
+  const shimmer = element(status, "div", "shimmer");
+  shimmer.setAttribute("aria-hidden", "true");
+  shimmer.hidden = true;
   localExecutionChoice(status, store, signal, options.openSettings);
   const themes = themeSourceFor(doc);
   let palette: Palette;
@@ -413,6 +416,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     if (paletteChanged) updateTheme(next);
     root.dataset.inactive = String(!live);
     loadHere.hidden = !live || visible;
+    shimmer.hidden = !live || !visible;
     if (loaded || error) clearSettingsWait();
     if (!live) {
       endStartupWait();

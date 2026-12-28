@@ -1,5 +1,5 @@
 import type { PluginToolRenderer, PluginToolRenderProps, PluginUi } from "learnharness-plugin-api";
-import { KEPT_REVISIONS, isMarimoToolDetails, type VisualizerRecord } from "./contract.ts";
+import { KEPT_REVISIONS, isMarimoToolDetails, type ExportFormat, type VisualizerRecord } from "./contract.ts";
 import { button, element, followHostScheme, localExecutionChoice, mountMarimoFrame } from "./ui-frame.ts";
 import { message, type PluginStore } from "./ui-state.ts";
 
@@ -89,7 +89,7 @@ function addExpandToggle(card: HTMLElement, controls: HTMLElement, signal: Abort
   function onKey(event: KeyboardEvent) {
     if (event.defaultPrevented) return;
     if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-      if (event.composedPath().some(node => "matches" in node && (node as Element).matches("input, pre, [role=separator]"))) return;
+      if (event.composedPath().some(node => "matches" in node && (node as Element).matches('input, textarea, button, pre, [role=separator], [role="menuitem"]'))) return;
       event.preventDefault();
       return step(event.key === "ArrowLeft" ? -1 : 1);
     }
@@ -183,6 +183,113 @@ async function decorateSource(pre: HTMLElement, text: string, ui: HighlightUi, s
   } catch { /* Native highlighter unavailable: keep the already visible source. */ }
 }
 
+const formats = [
+  ["py", "Python notebook (.py)", "Marimo source · offline"],
+  ["ipynb", "Jupyter notebook (.ipynb)", "Jupyter / Colab · offline"],
+  ["html-wasm", "Interactive HTML (WASM)", "Runs in any browser · loads Pyodide online"],
+  ["html-static", "Static Snapshot (.html)", "Read-only study sheet"],
+] as const;
+
+function addExportMenu(controls: HTMLElement, feedback: HTMLElement, store: PluginStore, signal: AbortSignal, active: () => Notebook) {
+  const win = controls.ownerDocument.defaultView!;
+  const wrap = element(controls, "div", "export-wrap");
+  const download = iconButton(wrap, "download", "Download notebook", signal, () => menu.hidden ? open() : close());
+  download.setAttribute("aria-haspopup", "menu");
+  download.setAttribute("aria-expanded", "false");
+  const menu = element(wrap, "div", "export-menu");
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", "Download notebook");
+  menu.setAttribute("popover", "manual");
+  menu.hidden = true;
+  const items = formats.map(([format, title, hint]) => {
+    const item = button(menu, title, signal, () => {
+      if (!item.disabled && !menu.hidden) void save(format, title);
+    });
+    item.className = "lh-marimo-export-item";
+    item.setAttribute("role", "menuitem");
+    item.tabIndex = -1;
+    element(item, "small", "muted", hint);
+    return item;
+  });
+  store.subscribe(signal, ({ loaded, settings }) => {
+    formats.forEach(([format], i) => {
+      if (!format.startsWith("html-")) return;
+      const item = items[i]!;
+      item.disabled = !loaded || !settings.trustLocalPython;
+      item.title = item.disabled ? "Allow local Python in settings to export HTML." : "";
+    });
+  });
+  async function save(format: ExportFormat, title: string) {
+    close();
+    download.disabled = true;
+    feedback.dataset.busy = "true";
+    feedback.textContent = `Exporting ${title}…`;
+    try {
+      const { id, revision } = active();
+      const result = await store.exportVisualizer(id, format, signal, revision);
+      if (signal.aborted) return;
+      if (result.format !== format) throw new Error("The returned export does not match this format.");
+      const link = controls.ownerDocument.createElement("a");
+      link.href = URL.createObjectURL(new Blob([result.content], { type: result.mimeType }));
+      link.download = result.filename;
+      try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(link.href), 0); }
+      feedback.textContent = "";
+    } catch (error) {
+      if (!signal.aborted) feedback.textContent = message(error);
+    } finally {
+      delete feedback.dataset.busy;
+      download.disabled = false;
+    }
+  }
+  let session: AbortController | undefined;
+  function close() {
+    session?.abort();
+    session = undefined;
+    if (!menu.hidden) menu.hidePopover?.();
+    menu.hidden = true;
+    download.setAttribute("aria-expanded", "false");
+  }
+  function open(last = false) {
+    if (!menu.hidden || download.disabled) return;
+    menu.hidden = false;
+    download.setAttribute("aria-expanded", "true");
+    if (menu.showPopover) {
+      menu.style.maxHeight = "";
+      menu.showPopover();
+      const rect = download.getBoundingClientRect();
+      const below = win.innerHeight - rect.bottom;
+      const above = below < menu.offsetHeight + 12 && rect.top > below;
+      menu.style.maxHeight = `${Math.max(0, (above ? rect.top : below) - 12)}px`;
+      menu.style.top = `${above ? rect.top - menu.offsetHeight - 4 : rect.bottom + 4}px`;
+      menu.style.left = `${Math.max(6, rect.right - menu.offsetWidth)}px`;
+    }
+    session = new AbortController();
+    const options = { signal: session.signal, capture: true };
+    win.addEventListener("click", event => { if (!event.composedPath().includes(wrap)) close(); }, options);
+    win.addEventListener("blur", close, { signal: session.signal });
+    win.addEventListener("resize", close, options);
+    win.addEventListener("scroll", event => { if (!event.composedPath().includes(menu)) close(); }, options);
+    items.filter(item => !item.disabled).at(last ? -1 : 0)?.focus({ preventScroll: true });
+  }
+  wrap.addEventListener("keydown", event => {
+    const { key } = event;
+    if (!menu.hidden && key === "Escape") {
+      event.preventDefault();
+      close();
+      download.focus();
+    } else if (key === "Tab") close();
+    else if (key === "ArrowDown" || key === "ArrowUp" || (!menu.hidden && (key === "Home" || key === "End"))) {
+      event.preventDefault();
+      if (menu.hidden) return open(key === "ArrowUp");
+      const enabled = items.filter(item => !item.disabled);
+      const index = enabled.indexOf(event.target as HTMLButtonElement);
+      const next = key === "Home" ? 0 : key === "End" ? -1 : (index + (key === "ArrowUp" ? -1 : 1)) % enabled.length;
+      enabled.at(next)?.focus({ preventScroll: true });
+    }
+  }, { signal });
+  signal.addEventListener("abort", close, { once: true });
+}
+
 let drawerId = 0;
 
 function mountNotebook(body: HTMLElement, bar: HTMLElement, dot: HTMLElement, store: PluginStore, signal: AbortSignal, record: Notebook, ui?: HighlightUi, openSettings?: () => void) {
@@ -199,7 +306,19 @@ function mountNotebook(body: HTMLElement, bar: HTMLElement, dot: HTMLElement, st
   const code = element(drawer, "pre", "source");
   code.tabIndex = 0;
   code.setAttribute("aria-label", "Notebook source code");
-  let raw: string | undefined;
+  const editor = element(drawer, "textarea", "source-editor");
+  editor.setAttribute("aria-label", "Edit Python source");
+  editor.spellcheck = false;
+  editor.wrap = "off";
+  const error = element(drawer, "div", "source-error");
+  error.setAttribute("role", "alert");
+  const badge = element(controls, "span", "fork-badge", "Edited");
+  const restore = button(controls, "Reset", signal, resetSource);
+  restore.title = "Return to the tutor’s original notebook";
+  let fork: (Notebook & { code: string }) | undefined;
+  let original: string | undefined;
+  let editing = false;
+  let hasDraft = false;
   let read: AbortController | undefined;
   async function readRevision(request: AbortSignal) {
     const result = await store.getSource(record.id, request, record.revision);
@@ -209,12 +328,93 @@ function mountNotebook(body: HTMLElement, bar: HTMLElement, dot: HTMLElement, st
     }
     return result;
   }
+  const edit = button(header, "Edit & Run", signal, () => {
+    if (edit.hidden || original === undefined) return;
+    if (!hasDraft) editor.value = original;
+    hasDraft = editing = true;
+    syncEditor();
+    editor.focus();
+  });
+  const run = button(header, "Run", signal, runDraft);
+  run.title = "Run (Ctrl+Enter or Cmd+Enter)";
+  run.setAttribute("aria-keyshortcuts", "Control+Enter Meta+Enter");
+  const undo = button(header, "Reset", signal, resetSource);
+  const view = button(header, "View", signal, () => {
+    editing = false;
+    syncEditor();
+    code.focus();
+  });
+  function syncEditor() {
+    const trusted = store.state.loaded && store.state.settings.trustLocalPython;
+    if (!trusted) editing = false;
+    badge.hidden = restore.hidden = !fork;
+    edit.hidden = editing || !trusted || original === undefined;
+    run.hidden = view.hidden = editor.hidden = error.hidden = !editing;
+    undo.hidden = !editing || (!fork && editor.value === original);
+    code.hidden = editing;
+    drawer.dataset.editing = String(editing);
+  }
+  editor.addEventListener("input", () => { error.textContent = ""; syncEditor(); }, { signal });
+  editor.addEventListener("keydown", event => {
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+      event.preventDefault();
+      void runDraft();
+    }
+  }, { signal });
+  async function runDraft() {
+    if (!editing || run.disabled) return;
+    run.disabled = undo.disabled = restore.disabled = true;
+    run.textContent = "Running…";
+    error.textContent = "";
+    const text = editor.value;
+    try {
+      const result = await store.runLearnerFork({
+        id: record.id, expectedRevision: record.revision, code: text,
+        ...(fork && { forkId: fork.id, expectedForkRevision: fork.revision }),
+      }, signal);
+      if (signal.aborted) return;
+      const { visualizerId: id, revision, routeSlug, file } = result;
+      if (!result.ok || !id || !revision || !routeSlug || !file) {
+        error.textContent = result.error || "Could not run this notebook.";
+        return;
+      }
+      fork = { id, revision, routeSlug, file, title: record.title, code: text };
+      frame = mountFrame();
+      showSource();
+    } catch (reason) {
+      if (!signal.aborted) error.textContent = message(reason);
+    } finally {
+      run.disabled = undo.disabled = restore.disabled = false;
+      run.textContent = "Run";
+      syncEditor();
+    }
+  }
+  function resetSource() {
+    if (original === undefined || run.disabled) return;
+    editor.value = original;
+    error.textContent = "";
+    if (fork) {
+      fork = undefined;
+      frame = mountFrame();
+      showSource();
+    }
+    syncEditor();
+  }
+  function showSource() {
+    if (drawer.hidden || original === undefined) return;
+    read?.abort();
+    read = new AbortController();
+    const text = fork?.code ?? original;
+    code.textContent = text;
+    copy.disabled = false;
+    if (ui) void decorateSource(code, text, ui, read.signal);
+  }
   let reset: ReturnType<typeof setTimeout> | undefined;
   const copy = button(header, "Copy", signal, async () => {
     const current = read;
-    if (raw === undefined) return;
+    if (original === undefined) return;
     let label = "Copied";
-    try { await body.ownerDocument.defaultView!.navigator.clipboard.writeText(raw); }
+    try { await body.ownerDocument.defaultView!.navigator.clipboard.writeText(editing ? editor.value : fork?.code ?? original); }
     catch { label = "Copy failed"; }
     if (signal.aborted || current !== read) return;
     copy.textContent = label;
@@ -225,7 +425,9 @@ function mountNotebook(body: HTMLElement, bar: HTMLElement, dot: HTMLElement, st
   function closeSource() {
     read?.abort();
     read = undefined;
-    raw = undefined;
+    if (!hasDraft) original = undefined;
+    editing = false;
+    syncEditor();
     clearTimeout(reset);
     copy.textContent = "Copy";
     drawer.hidden = true;
@@ -235,26 +437,40 @@ function mountNotebook(body: HTMLElement, bar: HTMLElement, dot: HTMLElement, st
   }
   // Unwind the top layer before the frame's abort handler removes the notebook.
   signal.addEventListener("abort", () => expand.exit(), { once: true });
-  const frame = mountMarimoFrame(body, { ...record, store, signal, openSettings, onEscape: () => expand.exit(), onStep: by => expand.step(by), onState(state) {
-    dot.dataset.state = state;
-    dot.title = `Notebook: ${state}`;
-  } });
+  let frameController: AbortController;
+  function mountFrame() {
+    frameController?.abort();
+    frameController = new AbortController();
+    const mounted = mountMarimoFrame(body, {
+      routeSlug: (fork ?? record).routeSlug, title: record.title, store,
+      signal: AbortSignal.any([signal, frameController.signal]), openSettings,
+      onEscape: () => expand.exit(), onStep: by => expand.step(by), onState(state) {
+        dot.dataset.state = state;
+        dot.title = `Notebook: ${state}`;
+      },
+    });
+    mounted.syncLayout(body.dataset.expanded === "true");
+    return mounted;
+  }
+  let frame = mountFrame();
   const source = iconButton(controls, "code", "View Python Source", signal, async () => {
     if (!drawer.hidden || source.hidden) return closeSource();
     drawer.hidden = false;
     source.setAttribute("aria-expanded", "true");
+    code.focus();
+    if (original !== undefined) return showSource();
     copy.disabled = true;
     code.setAttribute("aria-busy", "true");
     code.textContent = "Loading Python source…";
-    code.focus();
     read = new AbortController();
     const request = AbortSignal.any([signal, read.signal]);
     try {
       const result = await readRevision(request);
       if (request.aborted) return;
-      code.textContent = raw = result.code;
-      copy.disabled = false;
-      if (ui) void decorateSource(code, raw, ui, request);
+      original = result.code;
+      code.setAttribute("aria-busy", "false");
+      showSource();
+      syncEditor();
     } catch (error) {
       if (!request.aborted) code.textContent = message(error);
     } finally { if (!request.aborted) code.setAttribute("aria-busy", "false"); }
@@ -265,28 +481,15 @@ function mountNotebook(body: HTMLElement, bar: HTMLElement, dot: HTMLElement, st
   source.setAttribute("aria-controls", drawer.id);
   source.setAttribute("aria-expanded", "false");
   element(source, "span", "source-label", "Source");
-  const reload = iconButton(controls, "reload", "Reset all controls", signal, frame.reload);
+  const reload = iconButton(controls, "reload", "Reset all controls", signal, () => frame.reload());
   store.subscribe(signal, ({ settings, loaded }) => {
     reload.hidden = !loaded || !settings.trustLocalPython;
     source.hidden = !settings.includeCode;
     if (source.hidden && !drawer.hidden) closeSource();
+    syncEditor();
   });
-  const download = iconButton(controls, "download", "Download .py", signal, async () => {
-    download.disabled = true;
-    feedback.textContent = "";
-    try {
-      const result = await readRevision(signal);
-      if (signal.aborted) return;
-      const link = body.ownerDocument.createElement("a");
-      link.href = URL.createObjectURL(new Blob([result.code], { type: "text/x-python;charset=utf-8" }));
-      link.download = result.file;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 0);
-    } catch (error) {
-      if (!signal.aborted) feedback.textContent = message(error);
-    } finally { if (!signal.aborted) download.disabled = false; }
-  });
-  const expand = addExpandToggle(body, controls, signal, frame.syncLayout);
+  addExportMenu(controls, feedback, store, signal, () => fork ?? record);
+  const expand = addExpandToggle(body, controls, signal, expanded => frame.syncLayout(expanded));
   signal.addEventListener("abort", () => { closeSource(); controls.remove(); feedback.remove(); drawer.remove(); }, { once: true });
 }
 
