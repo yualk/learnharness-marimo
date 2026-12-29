@@ -110,7 +110,8 @@ test("tool renderer accepts output or native result details but rejects failed, 
   assert.equal(extractToolDetails({ state, output: { ...output, error: "invalid syntax" } }), null);
 });
 
-function inlineNotebook() {
+function inlineNotebook(frameMs = 0) {
+  const motion = Object.assign(new EventTarget(), { matches: false });
   const source = readFileSync(new URL("../src/runtime/host-bridge.ts", import.meta.url), "utf8");
   const script = source.match(/<script>([\s\S]*?lh-marimo-ready[\s\S]*?)<\/script>/)![1]!;
   const win = Object.assign(new EventTarget(), { innerWidth: 720 });
@@ -179,7 +180,7 @@ function inlineNotebook() {
     }
   }
   type PlotResize = (entries: { target: Widget; contentRect: { width: number; height: number } }[]) => void;
-  type Mutation = (records: { type?: string; addedNodes: Pick<Widget, "matches">[] }[]) => void;
+  type Mutation = (records: { type?: string; target?: object; addedNodes: Pick<Widget, "matches">[] }[]) => void;
   const observers = new Map<Widget, PlotResize>();
   const mutations = new Map<object, Mutation>();
   const timer = (fire: () => void, ms = 0) => { timers.set(++id, { at: now + ms, fire }); return id; };
@@ -210,11 +211,13 @@ function inlineNotebook() {
       constructor(private callback: Mutation) {}
       observe(node: object) { mutations.set(node, this.callback); }
     },
-    requestAnimationFrame: timer, cancelAnimationFrame: timers.delete.bind(timers),
+    matchMedia: () => motion,
+    requestAnimationFrame: (fire: (now: number) => void) => timer(() => fire(now), frameMs), cancelAnimationFrame: timers.delete.bind(timers),
     setTimeout: timer, clearTimeout: timers.delete.bind(timers), setInterval: interval, clearInterval: timers.delete.bind(timers), performance: { now: () => now },
   });
   tick(0);
-  return { app, heights, tick, win, properties, parent, messages, timers,
+  return { app, heights, tick, win, properties, parent, messages, timers, motion,
+    textChanged(target: object) { mutations.get(root)!([{ type: "characterData", target, addedNodes: [] }]); },
     changed() { mutations.get(root)!([{ addedNodes: [] }]); },
     notify(type: string) {
       win.dispatchEvent(Object.assign(new Event("message"), { source: parent, data: { type } }));
@@ -641,6 +644,334 @@ test("Plotly.react wrapper supplies exact managed dimensions before draw and ign
   assert.equal(seen[1]!.height, 220);
   assert.equal(widget.classes.has("lh-managed"), false);
   assert.equal(widget.properties.has("--lh-plot-height"), false);
+});
+
+test("axis-overlap bottom margin floor is cached pre-draw so drags never bounce vertically", async () => {
+  const { win, mountWidget, tick } = inlineNotebook();
+  const seen: Array<Record<string, any>> = [];
+  const relayouts: Array<Record<string, any>> = [];
+  let currentMarginB = 40;
+  let currentStandoff = 12;
+  const plot = Object.assign(new EventTarget(), {
+    layout: { autosize: true, height: 360, margin: { b: 40 }, xaxis: { title: { text: "Logit push" } } },
+    _fullLayout: { meta: { lhAutoHeight: true, lhBaseHeight: 360 }, height: 360, width: 520, margin: { b: 40 }, xaxis: { title: { text: "Logit push", standoff: 12 } } },
+    // Simulate a tight x-axis where b=40 leaves only 2px gap between tick and title, but b>=46 gives >=8px gap.
+    querySelector: (sel: string) => sel.includes("xtitle") ? { getBoundingClientRect: () => ({ top: currentMarginB >= 46 ? 346 : 340, height: 14 }) } : null,
+    querySelectorAll: (sel: string) => sel.includes("xtick") ? [{ getBoundingClientRect: () => ({ bottom: 338, height: 12 }) }] : [],
+  });
+  const widget = mountWidget("marimo-plotly", plot, true);
+  Object.assign(plot, { getRootNode: () => ({ host: widget }) });
+  Object.assign(win, {
+    Plotly: {
+      react(_gd: unknown, _data: unknown, layout: Record<string, any>) {
+        seen.push(structuredClone(layout));
+        currentMarginB = Number(layout.margin?.b ?? 48);
+        currentStandoff = Number(layout.xaxis?.title?.standoff ?? 12);
+        plot._fullLayout.margin.b = currentMarginB;
+        plot._fullLayout.xaxis.title.standoff = currentStandoff;
+      },
+      relayout(_gd: unknown, update: Record<string, any>) {
+        relayouts.push(structuredClone(update));
+        if (update["margin.b"] != null) { currentMarginB = Number(update["margin.b"]); plot._fullLayout.margin.b = currentMarginB; }
+        if (update["xaxis.title.standoff"] != null) { currentStandoff = Number(update["xaxis.title.standoff"]); plot._fullLayout.xaxis.title.standoff = currentStandoff; }
+      },
+    },
+  });
+  widget.resize(520);
+  tick(0);
+  await Promise.resolve();
+  relayouts.length = 0;
+  currentMarginB = 40;
+  plot._fullLayout.margin.b = 40;
+  const plotly = (win as unknown as { Plotly: { react: (gd: unknown, d: unknown[], l: Record<string, any>, c: object) => void } }).Plotly;
+  // First draw with tight author margin.b=40: fixAxisOverlap already cached floorB >= 46 on initial fit,
+  // or corrects it once on first react — either way, subsequent drags apply floorB pre-draw with 0 relayouts!
+  plotly.react(plot, [{ x: [0, 1], y: [0, 1] }], { autosize: true, height: 360, margin: { b: 40 }, xaxis: { title: { text: "Logit push" } }, meta: { lhAutoHeight: true, lhBaseHeight: 360 } }, {});
+  await Promise.resolve();
+  const floorB = Number(seen.at(-1)!.margin?.b >= 46 ? seen.at(-1)!.margin.b : relayouts[0]?.["margin.b"]);
+  assert.ok(floorB >= 46, `expected bumped margin.b >= 46, got ${floorB}`);
+
+  // Subsequent drag ticks with the same tight author margin.b=40 apply the cached floor PRE-DRAW with 0 relayout bounces!
+  relayouts.length = 0;
+  for (let step = 1; step <= 4; step++) {
+    plotly.react(plot, [{ x: [0, 1], y: [0, step] }], { autosize: true, height: 360, margin: { b: 40 }, xaxis: { title: { text: "Logit push" } }, meta: { lhAutoHeight: true, lhBaseHeight: 360 } }, {});
+    await Promise.resolve();
+    assert.equal(seen.at(-1)!.margin.b, floorB, `drag tick ${step} must draw with cached margin.b pre-draw`);
+  }
+  assert.equal(relayouts.length, 0, "drags must trigger zero post-draw fixAxisOverlap relayouts");
+});
+
+test("Plotly commits once, then SVG marks chase monotonically and restore exact literals", async () => {
+  const { win, mountWidget, tick, notify, motion } = inlineNotebook(16);
+  let writes = 0, relayouts = 0, pending: Promise<void> | undefined;
+  const commits: number[] = [];
+  class Mark {
+    raw = "";
+    firstChild = { nodeType: 3, data: "" };
+    constructor(readonly attr: string) {}
+    getAttribute(name: string) { return name === this.attr ? this.raw : null; }
+    setAttribute(name: string, value: string) { assert.equal(name, this.attr); writes++; this.raw = value; }
+  }
+  const elements = new Map([
+    [".barlayer .trace .point path", "d"], [".barlayer .trace text.bartext", "transform"],
+    [".scatterlayer .trace .lines path.js-line", "d"], [".scatterlayer .trace .points path.point", "transform"],
+    [".shapelayer path", "d"],
+  ].map(([selector, attr]) => [selector!, new Mark(attr!)] as const));
+  const marks = [...elements.values()];
+  const label = marks[1]!.firstChild;
+  const plot = Object.assign(new EventTarget(), {
+    isConnected: true, layout: {}, _fullLayout: { height: 360, width: 520, yaxis: { range: [0, 100] } },
+    querySelector: (s: string) => s === ".main-svg" ? {} : null,
+    querySelectorAll: (s: string) => elements.has(s) ? [elements.get(s)] : [],
+  });
+  const widget = mountWidget("marimo-plotly", plot);
+  Object.assign(plot, { getRootNode: () => ({ host: widget }) });
+  const exact = (n: number) => marks.map(m => m.attr === "d" ? `M${n}.00,0L2,3` : `translate(${n}.00,0)`);
+  const api = {
+    react(_gd: object, data: { y: number[] }[], layout: typeof plot._fullLayout, _config: object) {
+      const n = data[0]!.y[0]!;
+      commits.push(n);
+      plot._fullLayout = layout;
+      exact(n).forEach((raw, i) => { marks[i]!.raw = raw; });
+      label.data = `+${n}.0%`;
+      return pending;
+    },
+    relayout() { relayouts++; },
+  };
+  Object.assign(win, { Plotly: api });
+  widget.resize(520);
+  tick(32);
+  relayouts = 0;
+  const draw = (n: number, max = 100) => api.react(plot, [{ y: [n] }], { height: 360, width: 520, yaxis: { range: [0, max] } }, {});
+  const stats = (win as typeof win & { __lhSmoothStats: { frames: number; activePlots: number } });
+  const values = () => [...marks.map(m => Number(m.raw.match(/[\d.]+/)![0])), parseFloat(label.data)];
+  function restored(n: number) {
+    assert.deepEqual(marks.map(m => m.raw), exact(n));
+    assert.equal(label.data, `+${n}.0%`);
+    assert.equal(stats.__lhSmoothStats.activePlots, 0);
+  }
+  draw(0);
+  draw(80);
+  let prev = values();
+  assert.ok(prev.every(v => v > 0 && v < 80));
+  for (let i = 0; i < 20; i++) {
+    tick(16);
+    const frame = values();
+    assert.ok(frame.every((v, j) => v >= prev[j]! && v <= 80));
+    if (!i) assert.ok(frame.every((v, j) => v > prev[j]! && v < 80));
+    prev = frame;
+  }
+  restored(80);
+  assert.deepEqual(commits, [0, 80]);
+  assert.equal(relayouts, 0);
+  const settled = [writes, stats.__lhSmoothStats.frames];
+  tick(160);
+  assert.deepEqual([writes, stats.__lhSmoothStats.frames], settled);
+  draw(30, 200);
+  restored(30);
+  assert.equal(writes, settled[0]);
+  draw(90, 200);
+  const before = values();
+  draw(0, 200);
+  assert.ok(values().every((v, i) => v > 0 && v < before[i]!));
+  plot.dispatchEvent(new Event("pointerenter"));
+  restored(0);
+  draw(60, 200);
+  assert.equal(stats.__lhSmoothStats.activePlots, 1);
+  motion.matches = true;
+  motion.dispatchEvent(new Event("change"));
+  restored(60);
+  const reduced = writes;
+  draw(20, 200);
+  tick(64);
+  restored(20);
+  assert.equal(writes, reduced);
+  motion.matches = false;
+  motion.dispatchEvent(new Event("change"));
+  pending = Promise.resolve();
+  const stale = draw(80, 200);
+  pending = undefined;
+  draw(40, 200);
+  const latest = values();
+  await stale;
+  assert.deepEqual(values(), latest);
+  assert.equal(stats.__lhSmoothStats.activePlots, 1);
+  notify("lh-marimo-parked");
+  restored(40);
+  assert.deepEqual(commits, [0, 80, 30, 90, 0, 60, 20, 80, 40]);
+  assert.equal(relayouts, 0);
+});
+
+test("afterplot blends before react resolves and delayed shape relayout does not restart markers", async () => {
+  const { win, mountWidget, tick } = inlineNotebook(16);
+  const mark = (raw: string) => ({
+    raw,
+    getAttribute() { return this.raw; },
+    setAttribute(_name: string, value: string) { this.raw = value; },
+  });
+  const marker = mark("translate(0,0)"), shape = mark("M0,0V50");
+  const plot = Object.assign(new EventTarget(), {
+    isConnected: true, _fullLayout: { width: 520, height: 360 }, layout: {},
+    on(name: string, fn: EventListener) { plot.addEventListener(name, fn); },
+    querySelector: (s: string) => s === ".main-svg" ? {} : null,
+    querySelectorAll: (s: string) => s.endsWith("path.point") ? [marker] : s === ".shapelayer path" ? [shape] : [],
+  });
+  const widget = mountWidget("marimo-plotly", plot);
+  Object.assign(plot, { getRootNode: () => ({ host: widget }) });
+  let afterReact = "", afterRelayout = "", markerAtRelayout = "";
+  const api = {
+    react(_gd: object, data: { x: number[] }[], _layout: object, _config: object) {
+      marker.raw = `translate(${data[0]!.x[0]},0)`;
+      plot.dispatchEvent(new Event("plotly_afterplot"));
+      afterReact = marker.raw;
+      return Promise.resolve();
+    },
+    relayout(_gd: object, update: { shapes?: { x0: number }[] }) {
+      if (!update.shapes) return;
+      shape.raw = `M${update.shapes[0]!.x0},0V50`;
+      plot.dispatchEvent(new Event("plotly_afterplot"));
+      afterRelayout = shape.raw;
+      markerAtRelayout = marker.raw;
+    },
+  };
+  Object.assign(win, { Plotly: api });
+  widget.resize(520);
+  tick(32);
+  await api.react(plot, [{ x: [0] }], { shapes: [{ x0: 0 }] }, {});
+  tick(200);
+  const result = api.react(plot, [{ x: [100] }], { shapes: [{ x0: 50 }] }, {});
+  assert.equal(afterReact, "translate(38,0)", "pre-paint event must hide the final marker position");
+  assert.equal(shape.raw, "M0,0V50");
+  tick(16);
+  const advanced = marker.raw;
+  assert.notEqual(advanced, afterReact);
+  marker.raw = "translate(100,0)";
+  plot.dispatchEvent(new Event("plotly_afterplot"));
+  assert.equal(marker.raw, advanced, "a late target rewrite cannot expose the final frame");
+  await result;
+  assert.equal(afterRelayout, "M19,0V50");
+  assert.equal(markerAtRelayout, advanced);
+  assert.equal(marker.raw, advanced);
+  tick(320);
+  assert.equal(marker.raw, "translate(100,0)");
+  assert.equal(shape.raw, "M50,0V50");
+});
+
+test("subplot reassignment skips morphs and interleaved afterplot cannot finalize the next draw", async () => {
+  const { win, mountWidget, tick } = inlineNotebook(16);
+  const label = { nodeType: 3, data: "0%" };
+  const mark = {
+    raw: "translate(0,0)", firstChild: label,
+    getAttribute() { return this.raw; },
+    setAttribute(_attr: string, value: string) { this.raw = value; },
+  };
+  const plot = Object.assign(new EventTarget(), {
+    isConnected: true, layout: {}, _fullData: [{ type: "bar", yaxis: "y" }],
+    _fullLayout: { width: 520, height: 360, yaxis: { range: [0, 100] }, yaxis2: { range: [0, 100] } },
+    querySelector: (s: string) => s === ".main-svg" ? {} : null,
+    querySelectorAll: (s: string) => s.endsWith("text.bartext") ? [mark] : [],
+  });
+  const widget = mountWidget("marimo-plotly", plot);
+  Object.assign(plot, { getRootNode: () => ({ host: widget }) });
+  const api = {
+    react(_gd: object, data: { type: string; yaxis: string }[], _layout: object, _config: object) {
+      plot._fullData = data;
+      return Promise.resolve();
+    },
+    relayout() {},
+  };
+  Object.assign(win, { Plotly: api });
+  widget.resize(520);
+  tick(32);
+  const data = [{ type: "bar", yaxis: "y2" }];
+  const moved = api.react(plot, data, {}, {});
+  mark.raw = "translate(10,0)";
+  label.data = "10%";
+  plot.dispatchEvent(new Event("plotly_afterplot"));
+  await moved;
+  assert.equal(mark.raw, "translate(10,0)");
+  assert.equal(label.data, "10%");
+
+  const a = api.react(plot, data, {}, {});
+  const b = api.react(plot, data, {}, {});
+  mark.raw = "translate(40,0)";
+  label.data = "40%";
+  plot.dispatchEvent(new Event("plotly_afterplot")); // A arrives while B is pending.
+  assert.ok(parseFloat(label.data) > 10 && parseFloat(label.data) < 40);
+  mark.raw = "translate(90.00,0)";
+  label.data = "+90.0%"; // B finishes without another afterplot.
+  await Promise.all([a, b]);
+  assert.ok(parseFloat(label.data) > 40 && parseFloat(label.data) < 90);
+  tick(320);
+  assert.equal(mark.raw, "translate(90.00,0)");
+  assert.equal(label.data, "+90.0%");
+});
+
+test("duplicate metric labels stay independent and detached nodes lose their animation and history", () => {
+  const { textChanged, tick, notify } = inlineNotebook(16);
+  const cell = { id: "scores", querySelectorAll: (): object[] => lists };
+  function list(...values: string[]) {
+    const dl = { matches: () => true, closest: () => cell, querySelectorAll: () => rows };
+    const rows = values.map(data => ({
+      previousElementSibling: { textContent: "Score" },
+      firstChild: { nodeType: 3, data, isConnected: true,
+        parentElement: { closest: (s: string): object | null => s.startsWith("dl[") ? dl : null } },
+    }));
+    return dl;
+  }
+  const lists = [list("0", "100"), list("200")];
+  const [first, second, third] = lists.flatMap(dl => dl.querySelectorAll().map(dd => dd.firstChild));
+  textChanged(first!);
+  textChanged(third!);
+  first!.data = "100";
+  second!.data = "0";
+  third!.data = "300";
+  textChanged(first!);
+  textChanged(third!);
+  assert.deepEqual([first!.data, second!.data, third!.data], ["35", "65", "235"]);
+  first!.isConnected = false;
+  second!.data = "10";
+  textChanged(second!);
+  tick(320);
+  assert.deepEqual([first!.data, second!.data, third!.data], ["35", "10", "300"]);
+  const row = lists[0]!.querySelectorAll()[0]!;
+  row.firstChild = { ...first!, isConnected: true, data: "500" };
+  textChanged(row.firstChild);
+  assert.equal(row.firstChild.data, "500", "a new node must not chase detached history");
+  third!.data = "400";
+  textChanged(third!);
+  third!.isConnected = false;
+  const last = third!.data;
+  notify("lh-marimo-parked");
+  assert.equal(third!.data, last, "parking must not write to detached nodes");
+});
+
+test("lh_metrics restores authored signed and padded zeros and cancels non-numeric replacements", () => {
+  const { textChanged, tick, notify } = inlineNotebook(16);
+  const dl = { matches: () => true, querySelectorAll: () => [dd] };
+  const node = { nodeType: 3, data: "", isConnected: true,
+    parentElement: { closest: (s: string) => s.startsWith("dl[") ? dl : null } };
+  const dd = { firstChild: node, previousElementSibling: { textContent: "Score" } };
+  function update(text: string) {
+    node.data = text;
+    textChanged(node);
+  }
+  for (const raw of ["+0.0%", "00.0", "-0.0"]) {
+    update(raw.endsWith("%") ? "80.0%" : "80.0");
+    tick(320);
+    update(raw);
+    assert.ok(parseFloat(node.data) > 0);
+    tick(320);
+    assert.equal(node.data, raw);
+  }
+  update("90.0");
+  update("pending");
+  tick(320);
+  assert.equal(node.data, "pending");
+  update("80.0");
+  update("00.0");
+  notify("lh-marimo-parked");
+  assert.equal(node.data, "00.0");
 });
 
 test("managed plots match a paired visual sibling height in inline and expanded modes", () => {

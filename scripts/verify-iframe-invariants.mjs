@@ -23,7 +23,7 @@ const DIST_DIR = join(REPO, "dist");
 function findChrome() {
   const candidates = [
     process.env.LH_CHROME,
-    "C:/Users/Yusuf/AppData/Local/Google/Chrome/Application/chrome.exe",
+    process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, "Google", "Chrome", "Application", "chrome.exe") : null,
     "C:/Program Files/Google/Chrome/Application/chrome.exe",
     "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
     "/usr/bin/chromium",
@@ -102,20 +102,19 @@ f3d.update_layout(title="3D Stream Surface", showlegend=False)
 theta = np.linspace(-180, 180, 180)
 cp = 1 - (2 * np.sin(np.radians(theta)) + G / (2 * np.pi * U)) ** 2
 fcp = go.Figure(go.Scatter(x=theta, y=cp, mode="lines", **lh_line("With Γ", color="pink")))
-fcp.update_layout(title="Surface Pressure Coefficient Cp(θ)")
+fcp.update_layout(title="Surface Pressure Coefficient Cp(θ)", margin=dict(t=65, b=40, l=45, r=15))
 fcp.update_xaxes(title="Angle θ on cylinder", range=[-180, 180], tickvals=[-180, -90, 0, 90, 180], ticktext=["-180°<br>front", "-90°<br>bottom", "0°<br>rear", "90°<br>top", "180°<br>front"])
 fcp.update_yaxes(title="Cp(θ)", range=[-16, 2])
 mo.hstack([lh_lenses({"2D Stream": lh_plotly(f2d, height=360), "3D Surface": lh_plotly(f3d, height=360)}), lh_plotly(fcp, height=360)], widths="equal", wrap=True)
 `,
   spline: String.raw`
-lh_title("How does brush size affect drawn knots?")
 w = ScatterWidget(data=[{"x": 120, "y": 140, "color": "#1f77b4"}, {"x": 220, "y": 210, "color": "#ff7f0e"}], n_classes=2, brushsize=18, width=320, height=260)
-w
+lh_pane(mo.vstack([lh_title("How does brush size affect drawn knots?"), w]), "left", width="340px")
 # %%
 xy = lh_scatter_xy(w)
 fig = go.Figure(go.Scatter(x=xy[:, 0] if len(xy) else [0], y=xy[:, 1] if len(xy) else [0], mode="markers"))
 fig.update_layout(title="Drawn points").update_xaxes(range=[0, 320]).update_yaxes(range=[0, 260])
-lh_plotly(fig, height=320)
+lh_pane(lh_plotly(fig, height=320), "right")
 `,
   codelab: String.raw`
 lh_title("Implement a smooth sigmoid response")
@@ -156,6 +155,7 @@ class CDP {
     this.pending = new Map();
     this.ws.addEventListener("message", ev => {
       const m = JSON.parse(String(ev.data));
+      if (m.method) this.onEvent?.(m.method, m.params);
       if (m.id && this.pending.has(m.id)) {
         const p = this.pending.get(m.id);
         this.pending.delete(m.id);
@@ -188,6 +188,7 @@ class CDP {
   close() { this.ws.close(); }
 }
 
+export async function withIframe(notebooks, run) {
 const chromePath = findChrome();
 const venvPath = findVenv();
 const dir = fs.mkdtempSync(join(tmpdir(), "lh-iframe-props-"));
@@ -201,14 +202,13 @@ const runtime = new MarimoRuntime(dir, undefined, settings, {}, lease);
 
 let hostServer;
 let chrome;
-const violations = [];
-const report = [];
+let cdp;
 
 try {
   const st = await runtime.ensureStarted(settings);
   const slugs = {};
   let spokesRec;
-  for (const [name, raw] of Object.entries(NOTEBOOKS)) {
+  for (const [name, raw] of Object.entries(notebooks)) {
     const { code } = await runtime.normalizeCode(raw);
     const val = await runtime.validateCode(code);
     if (!val.ok) throw new Error(`Notebook ${name} failed validation: ${val.error}`);
@@ -217,6 +217,7 @@ try {
     if (name === "spokes") spokesRec = rec;
   }
 
+  let navId = 0;
   let currentNbUrl = "";
   let currentTheme = "dark";
   const hostHtml = () => `<!doctype html><html class="${currentTheme}"><head><meta charset="utf-8">
@@ -226,6 +227,7 @@ try {
       <iframe id="f" src="${currentNbUrl}" style="width:100%;height:100%;border:0;display:block"></iframe>
     </div>
     <script>
+      window.__navId = ${navId};
       window.__resizes = [];
       window.__settled = false;
       window.__painted = false;
@@ -233,6 +235,7 @@ try {
       const f = document.getElementById('f');
       let expanded = false, savedInline = 420;
       window.addEventListener('message', e => {
+        if (e.source !== f.contentWindow) return;
         const d = e.data;
         if (!d) return;
         if (d.type === 'lh-marimo-painted') window.__painted = true;
@@ -300,7 +303,9 @@ try {
   const profile = join(dir, "chrome");
   chrome = spawn(chromePath, [
     "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
-    "--no-first-run", "--no-default-browser-check", "--disable-gpu", "about:blank",
+    "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--enable-unsafe-swiftshader",
+    "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
+    "--disable-features=CalculateNativeWinOcclusion", "about:blank",
   ], { windowsHide: true, stdio: "ignore" });
 
   let wsUrl = "";
@@ -318,34 +323,116 @@ try {
   }
   if (!wsUrl) throw new Error("Chrome CDP did not start");
 
-  const cdp = new CDP(wsUrl);
+  cdp = new CDP(wsUrl);
+  const contexts = new Map();
+  cdp.onEvent = (method, params) => {
+    if (method === "Runtime.executionContextsCleared") contexts.clear();
+    if (method === "Runtime.executionContextDestroyed") contexts.delete(params.executionContextId);
+    if (method === "Runtime.executionContextCreated") {
+      const { id, auxData } = params.context;
+      if (auxData?.isDefault) contexts.set(id, auxData.frameId);
+    }
+  };
   await cdp.open();
   await cdp.send("Page.enable");
   await cdp.send("Runtime.enable");
 
-  async function childContext() {
+  async function childContext(main) {
     const tree = await cdp.send("Page.getFrameTree");
     const child = tree.frameTree.childFrames?.[0]?.frame;
     if (!child) throw new Error("Child iframe not found");
+    if (main) {
+      for (const [id, frame] of contexts) if (frame === child.id) return id;
+      throw new Error(`No default execution context for child ${child.id}`);
+    }
     const { executionContextId } = await cdp.send("Page.createIsolatedWorld", { frameId: child.id, worldName: "lh-probe" });
     return executionContextId;
   }
 
-  async function openInIframe(name, width, theme) {
+  async function openInIframe(name, width, theme, { main = false, reduce = false } = {}) {
+    navId++;
     currentTheme = theme;
     currentNbUrl = `${st.baseUrl}/nb/${slugs[name]}/?embed=true&show-chrome=false&inline=1&theme=${theme}`;
     await cdp.send("Emulation.setDeviceMetricsOverride", { width, height: 920, deviceScaleFactor: 1, mobile: false });
-    await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: theme }] });
-    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${hostPort}/` });
+    await cdp.send("Emulation.setEmulatedMedia", { features: [
+      { name: "prefers-color-scheme", value: theme },
+      { name: "prefers-reduced-motion", value: reduce ? "reduce" : "no-preference" },
+    ] });
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${hostPort}/?nav=${navId}` });
     for (let i = 0; i < 120; i++) {
-      const done = await cdp.eval(`Boolean(window.__settled)`);
-      if (done) break;
+      try {
+        if (await cdp.eval(`window.__navId === ${navId} && window.__settled === true`)) {
+          await delay(500);
+          return await childContext(main);
+        }
+      } catch (error) {
+        if (!/Cannot find context|Execution context was destroyed/.test(error.message)) throw error;
+      }
       await delay(150);
     }
-    await delay(500);
-    const ctxId = await childContext();
-    return ctxId;
+    const state = await cdp.eval(`({nav:window.__navId, painted:window.__painted, settled:window.__settled,
+      resizes:window.__resizes?.slice(-3), ready:document.readyState})`);
+    throw new Error(`${name}@${width}/${theme} nav ${navId} did not settle: ${JSON.stringify(state)}`);
   }
+
+  await run(cdp, openInIframe, hostPort);
+} finally {
+  cdp?.close();
+  chrome?.kill();
+  hostServer?.close();
+  await runtime.dispose();
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+}
+}
+
+export const probe = `
+  const visible = el => {
+    if (!el?.isConnected || !el.checkVisibility({opacityProperty:true, visibilityProperty:true})) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const deep = (selector, root = document) => {
+    const found = [...root.querySelectorAll(selector)];
+    for (const el of root.querySelectorAll('*')) if (el.shadowRoot) found.push(...deep(selector, el.shadowRoot));
+    return found;
+  };
+  const waitFor = async (read, timeout = 4000) => {
+    const end = performance.now() + timeout;
+    do {
+      const result = read();
+      if (result) return result;
+      await new Promise(requestAnimationFrame);
+    } while (performance.now() < end);
+    return null;
+  };
+`;
+
+export async function press(cdp, ctx, expression) {
+  const [origin, point] = await Promise.all([
+    cdp.eval(`(() => { const {x,y} = document.getElementById('f').getBoundingClientRect(); return {x,y}; })()`),
+    cdp.eval(expression, ctx),
+  ]);
+  if (!point) return null;
+  const x = origin.x + point.x, y = origin.y + point.y;
+  const mouse = (type, dx, buttons) => cdp.send("Input.dispatchMouseEvent", {
+    type, x: x + dx, y, buttons, button: type === "mouseMoved" && !buttons ? "none" : "left",
+    clickCount: type === "mouseMoved" ? 0 : 1,
+  });
+  await mouse("mouseMoved", 0, 0);
+  await mouse("mousePressed", 0, 1);
+  return { move: dx => mouse("mouseMoved", dx, 1), release: dx => mouse("mouseReleased", dx, 0) };
+}
+
+const center = `(() => {
+  const el = window.__param();
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  return {x:r.left+r.width/2, y:r.top+r.height/2};
+})()`;
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await withIframe(NOTEBOOKS, async (cdp, openInIframe, hostPort) => {
+  const violations = [];
+  const report = [];
 
   function record(label, checks) {
     const failed = Object.entries(checks).filter(([, ok]) => !ok).map(([k]) => k);
@@ -380,50 +467,56 @@ try {
     await delay(2500);
     const postCollapseResizes = await cdp.eval(`window.__resizes.length`);
 
-    // Drag cutoff across all 3 cue thresholds inside the live auto-height iframe
-    const frameOrigin = await cdp.eval(`(() => { const r = document.getElementById('f').getBoundingClientRect(); return { x: r.left, y: r.top }; })()`);
-    const paramBox = await cdp.eval(`(() => {
-      for (const aw of document.querySelectorAll("marimo-anywidget")) {
-        const els = aw.shadowRoot?.querySelectorAll("[role=button], button, [tabindex], span") ?? [];
-        const el = [...els].find(e => e.textContent?.trim() === "44" && e.getBoundingClientRect().width > 0);
-        if (el) { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }
-      }
-      return null;
-    })()`, ctx);
-    let plotSpan = 999, dlSpan = 999, cuesSeen = 0;
-    if (paramBox) {
-      const plotHs = [], dlTops = [], cues = new Set();
-      const sample = async () => {
-        const s = await cdp.eval(`(() => {
-          const r = document.querySelector('[data-lh-pane="right"]');
-          const p = document.querySelector('marimo-plotly')?.getBoundingClientRect();
-          const dl = r?.querySelector('dl')?.getBoundingClientRect();
-          const cue = r?.querySelector('.markdown')?.textContent?.trim()?.slice(0, 20) ?? '';
-          return { plotH: Math.round(p?.height ?? 0), dlTop: Math.round(dl?.top ?? 0), cue };
-        })()`, ctx);
-        plotHs.push(s.plotH); dlTops.push(s.dlTop); if (s.cue) cues.add(s.cue);
+    const ready = await cdp.eval(`(async () => {
+      ${probe}
+      await document.fonts.ready;
+      window.__param = () => deep('.katex-html [data-tangle-param="c"]').find(visible);
+      const pane = () => document.querySelector('[data-lh-pane="right"]');
+      const elements = () => [pane()?.querySelector('marimo-plotly'), pane()?.querySelector('dl')];
+      let previous;
+      const stable = await waitFor(() => {
+        const nodes = [window.__param(), ...elements()];
+        const rects = nodes.every(visible) && JSON.stringify(nodes.map(n => n.getBoundingClientRect()));
+        const match = rects && previous === rects;
+        previous = rects;
+        return match;
+      });
+      if (!stable) return {paramFound:!!window.__param(), stable:false};
+      const samples = [];
+      const tick = () => {
+        const [plot, dl] = elements();
+        samples.push(visible(plot) && visible(dl) ?
+          [plot.getBoundingClientRect().height, dl.getBoundingClientRect().top] : null);
+        window.__frame = requestAnimationFrame(tick);
       };
-      const px = frameOrigin.x + paramBox.x, py = frameOrigin.y + paramBox.y;
-      await sample();
-      await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: px, y: py, button: "left", clickCount: 1 });
-      for (const dx of [-110, 0, 140, 220, -90, 0]) {
-        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: px + dx, y: py, buttons: 1 });
-        await delay(140);
-        await sample();
+      tick();
+      window.__finish = () => { cancelAnimationFrame(window.__frame); return samples; };
+      window.__cue = (value, text) => waitFor(() =>
+        Number(window.__param()?.textContent) === value && pane()?.textContent.includes(text));
+      return {paramFound:true, stable:true};
+    })()`, ctx);
+    const drag = ready.stable && await press(cdp, ctx, center);
+    let paramChanged = false, cuesSeen = 0;
+    if (drag) {
+      for (const [dx, value, cue] of [[-96, 12, "outer spokes"], [0, 44, "center loses"], [96, 76, "hard edges"], [0, 44, "center loses"]]) {
+        await drag.move(dx);
+        if (await cdp.eval(`window.__cue(${value}, "${cue}")`, ctx)) cuesSeen++;
+        if (dx && await cdp.eval(`Number(window.__param()?.textContent) === ${value}`, ctx)) paramChanged = true;
       }
-      await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: px, y: py, button: "left", clickCount: 1 });
+      await drag.release(0);
       await delay(450);
-      await sample();
-      plotSpan = Math.max(...plotHs) - Math.min(...plotHs);
-      dlSpan = Math.max(...dlTops) - Math.min(...dlTops);
-      cuesSeen = cues.size;
     }
+    const samples = ready.stable ? await cdp.eval(`window.__finish()`, ctx) : [];
+    const constant = i => samples.length > 1 && samples.every(s => s && s[i] === samples[0][i]);
     record(`spokes@${width}/${theme}`, {
       idleResizesZero: idleResizes === 0,
       postCollapseResizesZero: postCollapseResizes === 0,
-      dragCuesChanged: cuesSeen >= 2,
-      dragPlotJitterZero: plotSpan === 0,
-      dragReadoutJitterZero: dlSpan === 0,
+      paramFound: ready.paramFound && (!ready.stable || !!drag),
+      stableRects: ready.stable,
+      paramChanged,
+      dragCuesChanged: cuesSeen === 4,
+      dragPlotJitterZero: constant(0),
+      dragReadoutJitterZero: constant(1),
     });
   }
 
@@ -435,41 +528,88 @@ try {
     const idleResizes = await cdp.eval(`window.__resizes.length`);
 
     const axisGap = await cdp.eval(`(() => {
-      let minGap = 999;
+      let minGap = null;
       for (const p of document.querySelectorAll('marimo-plotly')) {
         const sr = p.shadowRoot;
         const xt = sr?.querySelector('.g-xtitle text, .xtitle')?.getBoundingClientRect();
         const ticks = [...(sr?.querySelectorAll('.xtick text') ?? [])].map(t => t.getBoundingClientRect()).filter(r => r.height > 0);
         if (xt && xt.height > 0 && ticks.length) {
           const gap = xt.top - Math.max(...ticks.map(r => r.bottom));
-          if (gap < minGap) minGap = gap;
+          if (minGap === null || gap < minGap) minGap = gap;
         }
       }
-      return Math.round(minGap * 10) / 10;
+      return minGap;
     })()`, ctx);
 
-    // Click second tab ("3D Surface") and back, measure [role="tab"] horizontal shift
-    let tabShiftPx = 0;
+    const tabChecks = {};
     if (width >= 840) {
-      const beforeX = await cdp.eval(`(() => {
-        const t = document.querySelector('marimo-tabs')?.shadowRoot?.querySelector('[role="tab"]');
-        return t ? Math.round(t.getBoundingClientRect().left) : null;
+      const tabProbe = `${probe}
+        const tabs = () => document.querySelector('marimo-tabs')?.shadowRoot?.querySelectorAll('[role="tab"]');
+        const active = t => visible(t) && t.matches('[aria-selected="true"],[data-state="active"]');`;
+      // Radix switches on mouse down, not a synthetic click.
+      const click = await press(cdp, ctx, `(() => {
+        ${tabProbe}
+        const initial = tabs();
+        if (!active(initial?.[0]) || !visible(initial[1]) || active(initial[1])) return null;
+        window.__tabLeft = initial[0].getBoundingClientRect().left;
+        const r = initial[1].getBoundingClientRect();
+        return {x:r.left+r.width/2, y:r.top+r.height/2};
+      })()`);
+      if (click) await click.release(0);
+      const shift = click && await cdp.eval(`(async () => {
+        ${tabProbe}
+        if (!await waitFor(() => active(tabs()?.[1]))) return null;
+        await new Promise(resolve => setTimeout(resolve, 500));
+        const current = tabs();
+        if (!active(current?.[1]) || !visible(current[0])) return null;
+        return Math.abs(current[0].getBoundingClientRect().left - window.__tabLeft);
       })()`, ctx);
-      await cdp.eval(`(() => {
-        const tabs = [...(document.querySelector('marimo-tabs')?.shadowRoot?.querySelectorAll('[role="tab"]') ?? [])];
-        tabs[1]?.click();
+      tabChecks.tabActivated = Number.isFinite(shift);
+      tabChecks.tabHorizontalShiftZero = tabChecks.tabActivated && shift <= 1;
+    }
+
+    // 16ms rAF inner plot-area vertical stability check while dragging formula parameter G
+    const dragChecks = {};
+    if (width === 1024 && theme === "dark") {
+      const found = await cdp.eval(`(async () => {
+        ${probe}
+        window.__param = () => deep('.katex-html [data-tangle-param="G"]').find(visible);
+        return !!await waitFor(window.__param);
       })()`, ctx);
-      await delay(500);
-      const afterX = await cdp.eval(`(() => {
-        const t = document.querySelector('marimo-tabs')?.shadowRoot?.querySelector('[role="tab"]');
-        return t ? Math.round(t.getBoundingClientRect().left) : null;
-      })()`, ctx);
-      tabShiftPx = beforeX != null && afterX != null ? Math.abs(afterX - beforeX) : 999;
+      const drag = found && await press(cdp, ctx, center);
+      dragChecks.paramFound = !!drag;
+      dragChecks.innerPlotDragBounceZero = false;
+      if (drag) {
+        await cdp.eval(`(() => {
+          window.__innerH = []; window.__innerBot = []; window.__missing = 0; window.__rec = true;
+          const tick = () => {
+            const p = [...document.querySelectorAll('marimo-plotly')].at(-1);
+            const bg = p?.shadowRoot?.querySelector('.nsewdrag')?.getBoundingClientRect();
+            if (bg && bg.height > 0 && bg.width > 0) { window.__innerH.push(bg.height); window.__innerBot.push(bg.bottom); }
+            else window.__missing++;
+            if (window.__rec) requestAnimationFrame(tick);
+          };
+          requestAnimationFrame(tick);
+        })()`, ctx);
+        for (const dx of [-60, 40, 120, -40, 0]) {
+          await drag.move(dx);
+          await delay(140);
+          if (dx === -60) dragChecks.paramChanged = await cdp.eval(`!!window.__param() && Number(window.__param().textContent) !== 4`, ctx);
+        }
+        await drag.release(0);
+        await delay(300);
+        dragChecks.innerPlotDragBounceZero = await cdp.eval(`(() => {
+          window.__rec = false;
+          const stable = a => a.length > 1 && Math.max(...a) - Math.min(...a) <= 0.5;
+          return window.__missing === 0 && stable(window.__innerH) && stable(window.__innerBot);
+        })()`, ctx);
+      }
     }
     record(`magnus@${width}/${theme}`, {
       idleResizesZero: idleResizes === 0,
-      axisOverlapClear: axisGap >= 2,
-      tabHorizontalShiftZero: tabShiftPx <= 1,
+      axisOverlapClear: Number.isFinite(axisGap) && axisGap >= 2,
+      ...tabChecks,
+      ...dragChecks,
     });
   }
 
@@ -479,29 +619,26 @@ try {
     await cdp.eval(`window.__resizes.length = 0`);
     await delay(2500);
     const idleResizes = await cdp.eval(`window.__resizes.length`);
-    const sliderInfo = await cdp.eval(`(() => {
-      const bg = getComputedStyle(document.documentElement).getPropertyValue('--lh-bg').trim() || getComputedStyle(document.body).backgroundColor;
-      const out = [];
-      for (const aw of document.querySelectorAll('marimo-anywidget')) {
-        for (const inp of aw.shadowRoot?.querySelectorAll('input[type="range"]') ?? []) {
-          const cs = getComputedStyle(inp);
-          if (parseFloat(cs.opacity) === 0 || inp.getBoundingClientRect().width === 0) continue;
-          out.push({ bg, track: cs.backgroundColor });
-        }
-      }
-      return out;
+    const sliderInfo = await cdp.eval(`(async () => {
+      ${probe}
+      let previous;
+      return await waitFor(() => {
+        const bg = getComputedStyle(document.body).backgroundColor;
+        const colors = deep('input[type="range"]').filter(visible).map(el => ({ bg, track:getComputedStyle(el).backgroundColor }));
+        const key = JSON.stringify(colors);
+        const stable = colors.length && key === previous;
+        previous = key;
+        return stable && colors;
+      }) ?? [];
     })()`, ctx);
-    let minRatio = 99;
-    for (const s of sliderInfo) {
-      const c1 = parseRgb(s.bg) ?? (theme === "dark" ? [20, 20, 20] : [252, 252, 250]);
-      const c2 = parseRgb(s.track);
-      if (c2) minRatio = Math.min(minRatio, contrast(c1, c2));
-      else minRatio = 0;
-    }
+    const sliderFound = sliderInfo.length > 0;
     record(`spline@840/${theme}`, {
       idleResizesZero: idleResizes === 0,
-      sliderFound: sliderInfo.length > 0,
-      sliderContrastAtLeast3: minRatio >= 3.0,
+      sliderFound,
+      sliderContrastAtLeast3: sliderFound && sliderInfo.every(({bg, track}) => {
+        const a = parseRgb(bg), b = parseRgb(track);
+        return a && b && contrast(a, b) >= 3;
+      }),
     });
   }
 
@@ -512,13 +649,8 @@ try {
     await delay(2500);
     const idleResizes = await cdp.eval(`window.__resizes.length`);
     const overflow = await cdp.eval(`(() => {
-      const walk = root => {
-        const res = [];
-        for (const el of root.querySelectorAll('.cm-scroller')) res.push(el.scrollWidth - el.clientWidth);
-        for (const el of root.querySelectorAll('*')) if (el.shadowRoot) res.push(...walk(el.shadowRoot));
-        return res;
-      };
-      const diffs = walk(document);
+      ${probe}
+      const diffs = deep('.cm-scroller').map(el => el.scrollWidth - el.clientWidth);
       return { count: diffs.length, maxOverflow: diffs.length ? Math.max(...diffs) : 999 };
     })()`, ctx);
     record("codelab@840/dark", {
@@ -528,12 +660,6 @@ try {
     });
   }
 
-  cdp.close();
   console.log(JSON.stringify({ totalChecks: report.length, violations, report }, null, 2));
   if (violations.length) process.exitCode = 1;
-} finally {
-  chrome?.kill();
-  hostServer?.close();
-  await runtime.dispose();
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-}
+});

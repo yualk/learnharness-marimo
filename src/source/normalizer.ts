@@ -80,13 +80,14 @@ const helpers = {
             has_xtitle = any(bool(getattr(ax.title, "text", None)) for ax in fig.select_xaxes())
             min_b = 0 if solid else (58 + 24 * (max_tick_lines - 1) if max_tick_lines >= 2 else (52 if has_xtitle else 48))
             fill(layout.margin, l=0 if solid else 56, r=0 if solid else 18, t=72 if layout.title.text else (38 if layout.annotations or layout.showlegend is not False else 12), b=min_b)
-            if max_tick_lines >= 2 and not solid:
+            if (has_xtitle or max_tick_lines >= 2) and not solid:
                 if layout.margin.b is None or layout.margin.b < min_b:
                     layout.margin.b = min_b
-                need_standoff = 16 + 10 * (max_tick_lines - 1)
-                for ax in fig.select_xaxes():
-                    if ax.title.standoff is None or ax.title.standoff < need_standoff:
-                        ax.title.standoff = need_standoff
+                if max_tick_lines >= 2:
+                    need_standoff = 16 + 10 * (max_tick_lines - 1)
+                    for ax in fig.select_xaxes():
+                        if ax.title.standoff is None or ax.title.standoff < need_standoff:
+                            ax.title.standoff = need_standoff
             for t in fig.data:
                 if t.type in ("heatmap", "surface", "contour") and t.colorscale is None and t.coloraxis is None:
                     t.colorscale = p["heatmap"]

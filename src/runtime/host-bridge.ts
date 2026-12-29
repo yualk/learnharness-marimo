@@ -71,6 +71,9 @@ html.lh-embed, .lh-embed body, .lh-embed #root, .lh-embed #App {
   gap: .625rem 1rem !important;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)) !important;
 }
+.lh-embed dl[style*="auto-fit"] dd { transition: color 220ms ease; }
+.lh-embed dl[style*="auto-fit"] dd.lh-metric-live { color: color-mix(in srgb, var(--lh-fg) 82%, var(--lh-tangle)); }
+@media (prefers-reduced-motion: reduce) { .lh-embed dl[style*="auto-fit"] dd { transition: none; } }
 @container lh-pane (width < 35rem) {
   dl[style*="auto-fit"]:has(> :nth-child(4):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
 }
@@ -895,17 +898,22 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
  };
  // The bundled Plotly's react() leaves moved lines, bands and labels where they were. Move them with relayout().
  const marks = new WeakMap();
- const moveMarks = (gd, layout, result) => {
+ const moveMarks = (gd, layout, result, job) => {
    if (!gd || typeof gd !== 'object' || !layout) return result;
    const now = JSON.stringify([layout.shapes, layout.annotations], (name, value) => name[0] === '_' ? undefined : value);
    const last = marks.get(gd);
    marks.set(gd, now);
    if (last === undefined || last === now) return result;
+   const update = layout.annotations?.length
+     ? {shapes:gd.layout?.shapes ?? layout.shapes ?? [], annotations:gd.layout?.annotations ?? layout.annotations}
+     : {shapes:gd.layout?.shapes ?? layout.shapes ?? []};
    return Promise.resolve(result).then(async drawnPlot => {
      if (marks.get(gd) !== now || !gd.isConnected) return drawnPlot; // A newer update draws its own.
      const busy = relayoutingPlots.has(gd);
      relayoutingPlots.add(gd);
-     try { await window.Plotly.relayout(gd, {shapes:gd.layout.shapes ?? [], annotations:gd.layout.annotations ?? []}); }
+     job.relayout = true;
+     job.watch();
+     try { await window.Plotly.relayout(gd, update); }
      finally { if (!busy) relayoutingPlots.delete(gd); }
      return drawnPlot;
    });
@@ -921,13 +929,325 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      if (shift) note.style.transform = 'translateX(' + shift + 'px)';
    }
  };
- const drawOnce = (react, self, gd, data, layout, config) => {
+ const motion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)');
+ const reducedMotion = () => !!motion?.matches;
+ const parseNum = text => {
+   if (typeof text !== 'string' || text.length > 48) return null;
+   const m = /^([^0-9+\-\u2212]*)([+\-\u2212]?)(\d+(?:\.\d+)?)([^0-9]*)$/.exec(text);
+   if (!m) return null;
+   const sign = m[2], dec = m[3].includes('.') ? m[3].split('.')[1].length : 0;
+   const num = (sign === '-' || sign === '\u2212' ? -1 : 1) * Number(m[3]);
+   return Number.isFinite(num) ? {pre:m[1], plus:sign === '+', minus:sign === '\u2212' ? '\u2212' : '-', dec, suf:m[4], num} : null;
+ };
+ const formatNum = (val, spec) => {
+   const eps = 0.5 * Math.pow(10, -spec.dec);
+   const n = Math.abs(val) < eps ? 0 : val;
+   const sign = n < 0 ? spec.minus : (spec.plus && n > 0 ? '+' : '');
+   return spec.pre + sign + Math.abs(n).toFixed(spec.dec) + spec.suf;
+ };
+ // Smooth 60-120 fps exponential chase for lh_metrics numbers and subtle changed-metric emphasis.
+ const metricState = new Map();
+ const activeMetrics = new Set();
+ const metricWritten = new WeakMap();
+ const writeMetric = (node, text) => {
+   metricWritten.set(node, text);
+   if (node.data !== text) node.data = text;
+ };
+ const endMetric = item => {
+   activeMetrics.delete(item);
+   item.dd.classList?.remove('lh-metric-live');
+ };
+ const pruneMetrics = () => {
+   for (const [key, item] of metricState) if (!item.node?.isConnected) {
+     endMetric(item);
+     metricState.delete(key);
+     item.node = item.dd = null;
+   }
+ };
+ const syncMetrics = scope => {
+   pruneMetrics();
+   if (isParked || !scope?.querySelectorAll || reducedMotion()) return;
+   const selector = 'dl[style*="auto-fit"]';
+   const dls = scope.matches?.(selector) ? [scope] : scope.querySelectorAll(selector);
+   if (!dls.length) return;
+   const now = performance.now();
+   for (const dl of dls) {
+     const cell = dl.closest?.('.marimo-cell');
+     const index = Array.prototype.indexOf.call((cell || document).querySelectorAll(selector), dl);
+     const prefix = (cell?.id ?? '') + '|' + index + '|';
+     for (const [i, dd] of dl.querySelectorAll('dd').entries()) {
+       const node = dd.firstChild;
+       if (node && !node.isConnected) continue;
+       if (node && metricWritten.get(node) === node.data && node.nodeType === 3) continue;
+       const next = node?.nodeType === 3 && parseNum(node.data);
+       const key = prefix + i + '|' + (dd.previousElementSibling?.textContent?.trim() ?? '');
+       const prev = metricState.get(key);
+       if (!next || !prev || prev.pre !== next.pre || prev.suf !== next.suf) {
+         if (prev) endMetric(prev);
+         if (next) metricState.set(key, {...next, cur:next.num, target:next.num, node, dd, lastAt:0});
+         else metricState.delete(key);
+         continue;
+       }
+       const changed = next.num !== prev.target;
+       prev.node = node; prev.dd = dd; prev.rawText = node.data;
+       prev.dec = next.dec; prev.plus = next.plus; prev.minus = next.minus;
+       if (changed) {
+         prev.streaming = prev.lastAt > 0 && now - prev.lastAt < 180;
+         prev.lastAt = now;
+         prev.target = next.num;
+         prev.cur += (next.num - prev.cur) * (prev.streaming ? 0.82 : 0.35);
+         prev.at = now;
+         writeMetric(node, formatNum(prev.cur, prev));
+         dd.classList?.add('lh-metric-live');
+         activeMetrics.add(prev);
+       } else if (activeMetrics.has(prev)) {
+         writeMetric(node, formatNum(prev.cur, prev));
+       }
+     }
+   }
+   kickAnim();
+ };
+ // Plotly owns the exact figure. Only the presentation of compatible SVG marks changes between commits.
+ const activeSvg = new Map(), svgByKey = new Map(), svgGen = new WeakMap(), svgAt = new WeakMap();
+ const svgSlow = new WeakSet(), strikes = new WeakSet(), guarded = new WeakSet();
+ const selectors = ['.barlayer .trace .point path', '.barlayer .trace text.bartext',
+   '.scatterlayer .trace .lines path.js-line', '.scatterlayer .trace .points path.point', '.shapelayer path'];
+ const coord = /[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g;
+ // Keep node references separate: the bounded remount cache contains geometry only.
+ const svgSnap = (gd, nodes) => {
+   const fl = gd._fullLayout, parts = [];
+   const sig = JSON.stringify([fl.barmode, Math.round(fl.width || 0), Math.round(fl.height || 0),
+     ...(gd._fullData || []).map(t => [t.type, t.xaxis || 'x', t.yaxis || 'y']),
+     ...Object.keys(fl).filter(k => /^[xy]axis\d*$/.test(k)).sort().map(k => {
+       const a = fl[k];
+       return [k, a.type, a.domain, a.range, a._offset, a._length];
+     })]);
+   let total = 0;
+   for (let kind = 0; kind < selectors.length; kind++) {
+     const els = gd.querySelectorAll(selectors[kind]);
+     if (kind === 3 && els.length > 300) continue;
+     const attr = kind === 1 || kind === 3 ? 'transform' : 'd';
+     let i = 0;
+     for (const el of els) {
+       const index = i++, raw = el.getAttribute(attr);
+       if (!raw || raw.length > 24000 || (attr === 'd' && /[Aa]/.test(raw))) continue;
+       const matches = raw.match(coord);
+       if (!matches || matches.length > 800) continue;
+       if ((total += matches.length) > 2400) return null;
+       const nums = Float64Array.from(matches, Number);
+       if (!nums.every(Number.isFinite)) continue;
+       const textNode = kind === 1 && el.firstChild?.nodeType === 3 && el.firstChild;
+       const rawText = textNode?.data;
+       parts.push({kind, index, attr, raw, tpl:raw.split(coord), nums, rawText, text:parseNum(rawText)});
+       nodes?.push(el);
+     }
+   }
+   return {sig, parts};
+ };
+ const restore = t => {
+   t.el.setAttribute(t.attr, t.raw);
+   t.part.current = null;
+   if (t.node) t.node.data = t.rawText;
+ };
+ const finishSvg = gd => {
+   const entry = activeSvg.get(gd);
+   if (!entry) return;
+   for (const t of entry.tracks) restore(t);
+   activeSvg.delete(gd);
+ };
+ const paintSvg = (entry, alpha) => {
+   for (const t of entry.tracks) {
+     const {nums, tpl, current} = t.part, cur = current.nums;
+     let str = tpl[0], err = 0;
+     for (let i = 0; i < nums.length; i++) {
+       cur[i] += (nums[i] - cur[i]) * alpha;
+       err = Math.max(err, Math.abs(nums[i] - cur[i]));
+       str += cur[i] + tpl[i+1];
+     }
+     if (t.node) current.value += (t.text.num - current.value) * alpha;
+     if (err < (entry.streaming ? 0.75 : 0.25) && (!t.node || Math.abs(t.text.num - current.value) < t.tol)) {
+       restore(t);
+       entry.tracks.delete(t);
+     } else {
+       t.el.setAttribute(t.attr, t.displayed = str);
+       if (t.node) t.node.data = t.displayText = formatNum(current.value, t.text);
+     }
+   }
+ };
+ const stats = {frames:0, totalMs:0, maxMs:0};
+ Object.defineProperty(window, '__lhSmoothStats', {get:() => ({...stats, activePlots:activeSvg.size, activeMetrics:activeMetrics.size})});
+ let animFrame = 0, epoch = 0;
+ const kickAnim = () => {
+   if (!animFrame && (activeSvg.size || activeMetrics.size)) animFrame = requestAnimationFrame(stepAnim);
+ };
+ const stepAnim = now => {
+   const start = performance.now();
+   animFrame = 0;
+   for (const [gd, entry] of activeSvg) {
+     const dt = Math.max(1, now - entry.at);
+     entry.at = now;
+     paintSvg(entry, 1 - Math.exp(-dt / (entry.streaming ? 6.5 : 18)));
+     if (!entry.tracks.size) activeSvg.delete(gd);
+   }
+   for (const item of activeMetrics) {
+     const dt = Math.max(1, now - item.at);
+     item.at = now;
+     const before = item.cur;
+     item.cur += (item.target - item.cur) * (1 - Math.exp(-dt / (item.streaming ? 6.5 : 20)));
+     if (Math.abs(item.target - item.cur) < 0.45 * 10 ** -item.dec || item.cur === before) {
+       item.cur = item.target;
+       writeMetric(item.node, item.rawText);
+       endMetric(item);
+     } else writeMetric(item.node, formatNum(item.cur, item));
+   }
+   if (performance.now() - start > 4) for (const gd of activeSvg.keys()) {
+     if (strikes.has(gd)) { svgSlow.add(gd); finishSvg(gd); }
+     else strikes.add(gd);
+   }
+   kickAnim();
+   const ms = performance.now() - start;
+   stats.frames++;
+   stats.totalMs += ms;
+   stats.maxMs = Math.max(stats.maxMs, ms);
+ };
+ const stopSmooth = () => {
+   pruneMetrics();
+   epoch++;
+   if (animFrame) cancelAnimationFrame(animFrame);
+   animFrame = 0;
+   for (const gd of activeSvg.keys()) finishSvg(gd);
+   for (const item of activeMetrics) {
+     item.cur = item.target;
+     writeMetric(item.node, item.rawText);
+     endMetric(item);
+   }
+ };
+ motion?.addEventListener?.('change', stopSmooth);
+ const morph = (gd, prev, tgt, nodes, streaming, now) => {
+   if (!prev || prev.sig !== tgt.sig || prev.parts.length !== tgt.parts.length) return;
+   const tracks = new Set();
+   tgt.parts.forEach((t, i) => {
+     const p = prev.parts[i];
+     if (p === t) return;
+     if (p.kind !== t.kind || p.index !== t.index || p.tpl.length !== t.tpl.length || !p.tpl.every((s,j) => s === t.tpl[j])) return;
+     const from = p.current?.nums ?? p.nums, value = p.current?.value ?? p.text?.num;
+     const text = p.text && t.text && p.text.pre === t.text.pre && p.text.suf === t.text.suf && value !== t.text.num;
+     if (!text && !from.some((n,j) => Math.abs(n - t.nums[j]) > 0.25)) return;
+     t.current = {nums:p.current ? from.slice() : from, value};
+     tracks.add({part:t, i, el:nodes[i], attr:t.attr, raw:t.raw, node:text && nodes[i].firstChild,
+       text:t.text, rawText:t.rawText, tol:text && Math.max(0.45 * 10 ** -t.text.dec, Number.EPSILON * Math.abs(t.text.num))});
+   });
+   if (!tracks.size) return;
+   if (!guarded.has(gd)) {
+     guarded.add(gd);
+     const hover = () => finishSvg(gd);
+     for (const event of ['pointerenter','pointermove']) gd.addEventListener(event, hover, {passive:true, capture:true});
+   }
+   const entry = {tracks, at:now, streaming};
+   paintSvg(entry, streaming ? 0.82 : 0.38);
+   if (!tracks.size) return;
+   const running = activeSvg.get(gd);
+   if (running) for (const track of tracks) running.tracks.add(track);
+   else activeSvg.set(gd, entry);
+   kickAnim();
+ };
+ // Plotly emits afterplot before paint, but its promise can resolve a frame later.
+ const pendingMorph = new WeakMap();
+ const drawOnce = (origReact, self, gd, data, layout, config) => {
    let key;
    try { if (config?.displayModeBar === false) key = figureKey(gd, data, layout); } catch { /* Draw unserializable figures. */ }
    const last = drawn.get(gd), fresh = !gd?._fullLayout;
    const blank = gd?.querySelector && !gd.querySelector('.main-svg');
    if (key && !fresh && !blank && last?.key === key && performance.now() - last.at < 250) return last.result;
-   const result = moveMarks(gd, layout, react.call(self, gd, data, layout, config));
+   const host = gd?.getRootNode?.()?.host;
+   const pKey = host && viewKey(host);
+   const gen = (svgGen.get(gd) || 0) + 1, startEpoch = epoch;
+   if (gd && typeof gd === 'object') svgGen.set(gd, gen);
+   const eligible = () => !isParked && !reducedMotion() && gd?.isConnected && !svgSlow.has(gd) &&
+     gd._fullLayout && !sceneNames(gd._fullLayout).length && gd.querySelector?.('.main-svg');
+   const prev = eligible() ? svgSnap(gd) : (fresh || blank) && pKey ? svgByKey.get(pKey) : null;
+   // Plotly may reuse unchanged nodes. Put them back before it diffs the next figure.
+   finishSvg(gd);
+   // Some Plotly draws yield after writing paths but before afterplot. Observe
+   // just the pending draw, disconnecting before our own presentation writes.
+   let observer;
+   const job = {watch:() => {
+     if (!prev || gd.nodeType !== 1 || pendingMorph.get(gd) !== job) return;
+     observer ??= new MutationObserver(records => {
+       const layer = job.relayout ? '.shapelayer' : '.barlayer,.scatterlayer,.shapelayer';
+       if (records.some(r => r.target.closest(layer))) job.commit();
+     });
+     observer.observe(gd, {subtree:true, childList:true, attributeFilter:['d','transform']});
+   }, commit:() => {
+     observer?.disconnect();
+     if (svgGen.get(gd) !== gen || startEpoch !== epoch || !eligible()) return;
+     const nodes = [], tgt = svgSnap(gd, nodes);
+     const from = job.target || prev, now = performance.now();
+     const running = activeSvg.get(gd);
+     if (running) {
+       // A checkpoint may see our own pixels, a canonical rewrite, or a later
+       // draw step. Recover geometry and text independently before retargeting.
+       for (const t of running.tracks) {
+         const p = tgt?.parts[t.i], old = t.part, el = nodes[t.i];
+         if (p && p.kind === old.kind && p.index === old.index) {
+           if (el === t.el && p.raw === t.displayed) {
+             p.raw = old.raw; p.nums = old.nums; p.tpl = old.tpl;
+           }
+           if (t.node && el.firstChild === t.node && p.rawText === t.displayText) {
+             p.rawText = old.rawText; p.text = old.text;
+           }
+           if (tgt.sig === from.sig && tgt.parts.length === from.parts.length &&
+               p.raw === old.raw && p.rawText === old.rawText) {
+             tgt.parts[t.i] = old;
+             t.el = el;
+             if (el.getAttribute(t.attr) !== t.displayed) el.setAttribute(t.attr, t.displayed);
+             if (t.node) {
+               t.node = el.firstChild;
+               if (t.node.data !== t.displayText) t.node.data = t.displayText;
+             }
+             continue;
+           }
+           el.setAttribute(p.attr, p.raw);
+           if (p.text) el.firstChild.data = p.rawText;
+         }
+         running.tracks.delete(t);
+       }
+       if (!running.tracks.size) activeSvg.delete(gd);
+     }
+     if (!tgt) { if (pKey) svgByKey.delete(pKey); return; }
+     if (!job.target) {
+       const prevAt = svgAt.get(gd) || prev?.at;
+       job.streaming = prevAt > 0 && now - prevAt < 180;
+       if (prev) svgAt.set(gd, tgt.at = now);
+     } else tgt.at = from.at;
+     job.target = tgt;
+     if (pKey) {
+       svgByKey.delete(pKey);
+       if (svgByKey.size >= 32) svgByKey.delete(svgByKey.keys().next().value);
+       svgByKey.set(pKey, tgt);
+     }
+     morph(gd, from, tgt, nodes, job.streaming, now);
+   }};
+   if (gd && typeof gd === 'object') {
+     pendingMorph.set(gd, job);
+     if (!boundPlots.has(gd) && gd.on && gd.removeListener) gd.on('plotly_afterplot', job.commit);
+     job.watch();
+   }
+   const clear = () => {
+     observer?.disconnect();
+     gd?.removeListener?.('plotly_afterplot', job.commit);
+     if (pendingMorph.get(gd) === job) pendingMorph.delete(gd);
+   };
+   const settled = () => {
+     clear();
+     job.commit();
+   };
+   let raw;
+   try { raw = origReact.call(self, gd, data, layout, config); }
+   catch (error) { clear(); throw error; }
+   const result = moveMarks(gd, layout, raw, job);
+   if (result?.then) result.then(settled, clear);
+   else settled();
    if (layout?.annotations?.length) Promise.resolve(result).then(() => keepNotesInside(gd)).catch(() => {});
    if (key && fresh) key = figureKey(gd, data, layout); // Axis types are known only after the first draw.
    if (gd && typeof gd === 'object') {
@@ -1096,6 +1416,27 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      if (w > 0) queuePlot(host, w);
    }
  };
+ const axisFloors = new WeakMap();
+ const axisFloorByKey = new Map();
+ const applyAxisFloor = (host, gd, layout) => {
+   if (!layout || typeof layout !== 'object' || sceneNames(layout).length) return layout;
+   const key = host && viewKey(host);
+   const floor = axisFloors.get(gd) ?? (key ? axisFloorByKey.get(key) : null);
+   if (!floor) return layout;
+   const curB = Number(layout.margin?.b ?? 0);
+   const hasTitle = Boolean(typeof layout.xaxis?.title === 'string' ? layout.xaxis.title : layout.xaxis?.title?.text);
+   const curS = Number(typeof layout.xaxis?.title === 'object' ? layout.xaxis.title?.standoff ?? 0 : 0);
+   const needB = floor.b > curB;
+   const needS = hasTitle && floor.s > curS;
+   if (!needB && !needS) return layout;
+   const next = {...layout};
+   if (needB) next.margin = {...layout.margin, b: floor.b};
+   if (needS) {
+     const titleObj = typeof layout.xaxis.title === 'object' ? layout.xaxis.title : {text: layout.xaxis.title};
+     next.xaxis = {...layout.xaxis, title: {...titleObj, standoff: floor.s}};
+   }
+   return next;
+ };
  const wrapPlotlyReact = () => {
    const P = window.Plotly;
    if (!P || typeof P.react !== 'function' || P.react.__lhWrapped) return;
@@ -1106,6 +1447,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
        const host = gd?.getRootNode?.()?.host;
        [layout, config] = liveScene(data, layout, config);
        if (!isParked && host?.localName === 'marimo-plotly' && layout && typeof layout === 'object') {
+         layout = applyAxisFloor(host, gd, layout);
          if (layout.meta?.lhAutoHeight === false) {
            clearManaged(host);
          } else if (layout.meta?.lhAutoHeight) {
@@ -1159,6 +1501,12 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    const nextB = Math.min(130, Math.max(curB, Math.ceil(curB + bump)));
    const nextS = Math.min(48, Math.ceil(curS + bump));
    if (nextB <= curB && nextS <= curS) return;
+   const prev = axisFloors.get(plot);
+   const floor = {b: Math.max(prev?.b ?? 0, nextB), s: Math.max(prev?.s ?? 0, nextS)};
+   axisFloors.set(plot, floor);
+   const host = plot.getRootNode?.()?.host;
+   const key = host && viewKey(host);
+   if (key) axisFloorByKey.set(key, floor);
    relayoutingPlots.add(plot);
    Promise.resolve(window.Plotly.relayout(plot, {'margin.b': nextB, 'xaxis.title.standoff': nextS}))
      .catch(() => {}).finally(() => relayoutingPlots.delete(plot));
@@ -1178,7 +1526,10 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    wrapPlotlyReact();
    const plot = target.shadowRoot?.querySelector('.js-plotly-plot');
    if (plot?._fullLayout && !boundPlots.has(plot)) {
-     const afterPlot = () => checkPlot(target, plot);
+     const afterPlot = () => {
+       pendingMorph.get(plot)?.commit();
+       checkPlot(target, plot);
+     };
      plot.on?.('plotly_afterplot', afterPlot);
      plot.addEventListener?.('plotly_afterplot', afterPlot);
      boundPlots.add(plot);
@@ -1782,8 +2133,16 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
    const resize = new ResizeObserver(schedule);
    new MutationObserver(records => {
      for (const record of records) {
-       if (!isParked) for (const node of record.addedNodes) inspect(node);
+       if (!isParked) {
+         for (const node of record.addedNodes) { inspect(node); syncMetrics(node); }
+         if ((record.type === 'characterData' && metricWritten.get(record.target) !== record.target?.data) ||
+             (record.type === 'childList' && record.target?.localName === 'dd')) {
+           const dl = (record.type === 'childList' ? record.target : record.target?.parentElement)?.closest?.('dl[style*="auto-fit"]');
+           if (dl) syncMetrics(dl);
+         }
+       }
        if (record.removedNodes?.length) {
+         pruneMetrics();
          for (const widget of formulaWidgets) if (!widget.isConnected) formulaWidgets.delete(widget);
          if (composed.rows.length && !isParked && [...record.removedNodes].some(node =>
            node.matches?.('marimo-plotly') || node.querySelector?.('marimo-plotly'))) compose();
@@ -1806,6 +2165,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      attributeFilter:['aria-busy','hidden','class','aria-label','data-testid','role']});
    checkConnection();
    inspect(document.body);
+   syncMetrics(document.body);
    if (!embedded) return;
    addEventListener('keydown', event => {
      if (event.key !== 'Escape') return;
@@ -1839,6 +2199,8 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      // Host auto-height writes resize this window too. Only width changes need forced layout.
      if (isParked || (width !== undefined && width === window.innerWidth)) return;
      width = window.innerWidth;
+     stopSmooth();
+     axisFloorByKey.clear();
      queueAllPlots();
      remeasure();
    });
@@ -1848,6 +2210,7 @@ audio { display: block; width: 100%; height: 54px; color-scheme: inherit; }
      if (data?.type === 'lh-marimo-parked') {
        isParked = true;
        stopPlaying?.();
+       stopSmooth();
        cancelShrink();
        pointers.clear();
        for (const timer of timers) clearTimeout(timer);

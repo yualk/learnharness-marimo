@@ -108,7 +108,8 @@ except Exception as _vf_err:
 
 try:
     from wigglystuff import TangleLatex as _LHTangleLatex
-    _tangle_esm = str(getattr(_LHTangleLatex, '_esm', ''))
+    _tangle_raw = getattr(_LHTangleLatex, '_esm', '')
+    _tangle_esm = _tangle_raw.read_text(encoding='utf-8') if isinstance(_tangle_raw, Path) else str(_tangle_raw)
     _tangle_old = """  function scheduleSave() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
@@ -116,24 +117,47 @@ try:
       model.save_changes();
     }, 50);
   }"""
-    _tangle_new = """  function scheduleSave() {
+    _tangle_new = """  let lastSave = 0;
+  function scheduleSave() {
+    if (!saveTimer && performance.now() - lastSave >= 24) {
+      lastSave = performance.now();
+      model.save_changes();
+      return;
+    }
     if (saveTimer) return;
     saveTimer = setTimeout(() => {
       saveTimer = null;
+      lastSave = performance.now();
       model.save_changes();
-    }, 35);
+    }, Math.max(8, 28 - (performance.now() - lastSave)));
   }"""
+    _tangle_flush = """  function flushSave() {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    model.save_changes();
+  }"""
+    # Traitlets applies dragging and values together before notifying _follow_values.
+    _tangle_drag = '      model.set("dragging", true);'
+    _tangle_saves = (
+        (_tangle_old, _tangle_new),
+        (_tangle_flush, _tangle_flush.replace('    model.save_changes();', '    lastSave = performance.now();\n    model.save_changes();')),
+        (_tangle_drag + '\n      flushSave();', _tangle_drag),
+    )
+    if all(_tangle_esm.count(_old) == 1 for _old, _new in _tangle_saves):
+        for _old, _new in _tangle_saves:
+            _tangle_esm = _tangle_esm.replace(_old, _new)
+    else:
+        sys.stderr.write('[lh-marimo] TangleLatex save patch did not match\n')
     # Show "a - 6b" when b is negative, not "a + -6b". A squared number keeps its own sign.
     _tangle_sign = """          parameterTex(name),
         )"""
     _tangle_signed = _tangle_sign + r"""
         .replace(/([\w)}\]]\s*)([+-])(\s*(?:\\[,;:!]\s*)*(?:\\textcolor\{[^{}]*\}\{\s*)?\\htmlData\{tangle-param=[\w-]+\}\{)-([^{}]*\})(?!\s*\}?\s*\^)/g,
           (_, before, sign, open, rest) => before + (sign === "+" ? "-" : "+") + open + rest)"""
-    for _old, _new in ((_tangle_old, _tangle_new), (_tangle_sign, _tangle_signed)):
-        if _tangle_esm.count(_old) == 1:
-            _tangle_esm = _tangle_esm.replace(_old, _new)
-        else:
-            sys.stderr.write('[lh-marimo] TangleLatex patch did not match\n')
+    if _tangle_esm.count(_tangle_sign) == 1:
+        _tangle_esm = _tangle_esm.replace(_tangle_sign, _tangle_signed)
+    else:
+        sys.stderr.write('[lh-marimo] TangleLatex sign patch did not match\n')
     _LHTangleLatex._esm = _tangle_esm
 except Exception:
     pass

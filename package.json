@@ -12,7 +12,8 @@
     "test": "node --import tsx --test tests/*.test.ts",
     "install:local": "pnpm run build && node scripts/install-plugin-local.mjs",
     "pack:release": "pnpm run build && node scripts/pack-release.mjs",
-    "verify:iframe": "pnpm exec tsx scripts/verify-iframe-invariants.mjs"
+    "verify:iframe": "pnpm exec tsx scripts/verify-iframe-invariants.mjs",
+    "verify:drag": "pnpm exec tsx scripts/verify-drag-performance.mjs"
   },
   "devDependencies": {
     "@earendil-works/pi-agent-core": "1.10.0",
