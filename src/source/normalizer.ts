@@ -161,7 +161,8 @@ const helpers = {
         fig = Figure(figsize=figsize, dpi=135, layout="constrained")
         FigureCanvasAgg(fig)
         ax = fig.subplots()
-        p = _lh_colors(lh_dark())
+        dark = lh_dark()
+        p = _lh_colors(dark)
         fig.patch.set_alpha(0)
         ax.patch.set_alpha(0)
         ax.set_prop_cycle(color=p["series"])
@@ -172,6 +173,16 @@ const helpers = {
             ax.spines[side].set_visible(False)
         for side in ("bottom", "left"):
             ax.spines[side].set_color(p["outline"])
+        _orig_legend = ax.legend
+        def _lh_legend(*args, **kwargs):
+            kwargs.setdefault("frameon", False)
+            kwargs.setdefault("fontsize", 8.5)
+            kwargs.setdefault("markerscale", 0.72)
+            kwargs.setdefault("facecolor", (0.11, 0.12, 0.15, 0.84) if dark else (0.99, 0.99, 0.98, 0.88))
+            kwargs.setdefault("edgecolor", p["border"])
+            kwargs.setdefault("labelcolor", p["fg"])
+            return _orig_legend(*args, **kwargs)
+        ax.legend = _lh_legend
         return fig, ax`,
   lh_altair: `    def lh_altair(chart):
         from altair import Undefined

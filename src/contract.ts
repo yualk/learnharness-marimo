@@ -20,6 +20,7 @@ export const RPC_OPS = {
   getSource: "get-source",
   runLearnerFork: "run-learner-fork",
   exportVisualizer: "export-visualizer",
+  restoreVisualizer: "restore-visualizer",
   deleteVisualizer: "delete-visualizer",
   pruneRevisions: "prune-revisions",
   ensureReady: "ensure-ready",
@@ -131,6 +132,13 @@ export interface PluginStateSnapshot {
   settings: PluginSettings;
   runtime: RuntimeStatus;
   visualizers: VisualizerRecord[];
+  /** Visualizer IDs explicitly deleted on this device (must never auto-restore from chat transcripts). */
+  deletedIds?: string[];
+}
+
+export interface RestoreVisualizerResult {
+  status: "restored" | "deleted" | "not-found";
+  record?: VisualizerRecord;
 }
 
 export interface MarimoToolDetails {

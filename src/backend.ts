@@ -2,12 +2,14 @@ import type { PluginBackendContext, PluginTools } from "learnharness-plugin-api"
 import type { TSchema } from "typebox";
 import { DEFAULT_PACKAGES, KEPT_REVISIONS, MAX_CODE_BYTES, MAX_PACKAGES_PER_CALL, MAX_SUMMARY_LENGTH, MAX_TITLE_LENGTH,
   RPC_OPS, TOOL_NAMES, TOPICS, isValidVisualizerId, normalizePackageList,
-  type ExportResult, type LearnerForkResult, type MarimoToolDetails, type PluginSettings, type PluginStateSnapshot } from "./contract.ts";
+  type ExportResult, type LearnerForkResult, type MarimoToolDetails, type PluginSettings, type PluginStateSnapshot,
+  type RestoreVisualizerResult, type VisualizerRecord } from "./contract.ts";
 import { exportFilename, marimoToIpynb } from "./export.ts";
 import { applyExactEdit, lineWindow, positive, withoutHelpers } from "./edits.ts";
 import { buildTeacherInstructions, failureHelp, getWidgetHelp } from "./instructions.ts";
 import { MarimoRuntime } from "./marimo-server.ts";
 import { compactStoredHelpers, expandStoredHelpers } from "./source/normalizer.ts";
+import { extractVisualizerStepsFromChat, type TranscriptRevisionStep } from "./source/transcript-restore.ts";
 import { Store } from "./store.ts";
 
 const objSchema = (properties: Record<string, unknown>, required: string[] = []): TSchema =>
@@ -233,14 +235,146 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
     ];
   } }));
 
+  const defaultPackageKeys = new Set(DEFAULT_PACKAGES.map(pkgKey));
+  const restoring = new Map<string, Promise<RestoreVisualizerResult>>();
+
+  function findTranscriptSteps(targetId: string, sessionHint?: string): TranscriptRevisionStep[] {
+    const learning = ctx.learning;
+    if (!learning) return [];
+    const tried = new Set<string>();
+    const inspect = (sessionId: string): TranscriptRevisionStep[] => {
+      if (!sessionId || tried.has(sessionId)) return [];
+      tried.add(sessionId);
+      try {
+        const chat = learning.getSession(sessionId);
+        return extractVisualizerStepsFromChat(chat, targetId);
+      } catch {
+        return [];
+      }
+    };
+    if (sessionHint) {
+      const direct = inspect(sessionHint);
+      if (direct.length) return direct;
+    }
+    try {
+      for (const session of learning.listSessions()) {
+        const found = inspect(session.id);
+        if (found.length) return found;
+      }
+    } catch { /* ignore unavailable session list */ }
+    return [];
+  }
+
+  async function restoreFromTranscript(key: string, requestedRevision: number, sessionHint: string | undefined, signal: AbortSignal): Promise<RestoreVisualizerResult> {
+    if (store.isDeleted(key)) return { status: "deleted" };
+    const existing = store.listVisualizers().find(item => item.id === key);
+    if (existing && existing.revision >= requestedRevision) {
+      try {
+        store.readRevisionSource(key, requestedRevision);
+        return { status: "restored", record: existing };
+      } catch { /* historical revision file missing on disk; replay from transcript */ }
+    }
+    const steps = findTranscriptSteps(key, sessionHint);
+    if (!steps.length) return { status: "not-found" };
+    let head: VisualizerRecord | undefined = existing;
+    let prevNormalized: string | undefined;
+    let prevRaw: string | undefined;
+    for (const step of steps) {
+      signal.throwIfAborted();
+      if (store.isDeleted(key)) return { status: "deleted" };
+      const pkgs = allowedPackages(step.packages);
+      let raw: string;
+      if (step.rawCode !== undefined) {
+        raw = step.rawCode;
+      } else if (step.edits?.length) {
+        let baseNormalized = prevNormalized;
+        if (baseNormalized === undefined && step.revision > 1) {
+          try {
+            baseNormalized = expandStoredHelpers(store.readRevisionSource(key, step.revision - 1).code);
+          } catch { /* no prior file on disk */ }
+        }
+        if (baseNormalized === undefined && prevRaw === undefined) {
+          throw new Error(`Cannot reconstruct revision ${step.revision} without its base source.`);
+        }
+        const applyChain = (initial: string) => step.edits!.reduce<string>((src, edit) => applyExactEdit(src, edit), initial);
+        try {
+          raw = applyChain(baseNormalized ?? prevRaw!);
+        } catch (firstError) {
+          if (baseNormalized !== undefined && prevRaw !== undefined && prevRaw !== baseNormalized) {
+            raw = applyChain(prevRaw);
+          } else {
+            throw firstError;
+          }
+        }
+      } else {
+        continue;
+      }
+      checkedCode(raw);
+      const { code: normalized } = await runtime.normalizeCode(raw, signal);
+      signal.throwIfAborted();
+      checkedCode(normalized);
+      const stored = /^\s*def lh_/m.test(raw) ? normalized : compactStoredHelpers(normalized);
+      const extraPkgs = pkgs.filter(name => !defaultPackageKeys.has(pkgKey(name)));
+      if (extraPkgs.length) {
+        const status = await runtime.installPackages(extraPkgs, signal);
+        signal.throwIfAborted();
+        const activePackages = new Set(status.installedPackages.map(pkgKey));
+        if (extraPkgs.some(name => !activePackages.has(pkgKey(name)))) {
+          throw new Error("Package not active. Check staged packages, restart explicitly in settings, then retry.");
+        }
+      }
+      if (store.isDeleted(key)) return { status: "deleted" };
+      head = store.restoreVisualizer({
+        id: step.id,
+        revision: step.revision,
+        slug: step.slug,
+        title: step.title,
+        summary: step.summary,
+        packages: pkgs,
+        sessionId: step.sessionId || sessionHint || null,
+        routeSlug: step.routeSlug,
+        file: step.file,
+        code: stored,
+      });
+      prevNormalized = normalized;
+      prevRaw = raw;
+    }
+    if (!head) return { status: "not-found" };
+    if (!existing) {
+      ctx.events.emit(TOPICS.visualizerCreated, head);
+    } else if (head.revision > existing.revision) {
+      ctx.events.emit(TOPICS.visualizerUpdated, head);
+    }
+    return { status: "restored", record: head };
+  }
+
   const handlers: Record<typeof RPC_OPS[keyof typeof RPC_OPS], (input: unknown) => unknown> = {
-    [RPC_OPS.getState]: (): PluginStateSnapshot => ({ settings, runtime: runtime.status, visualizers: store.listVisualizers() }),
+    [RPC_OPS.getState]: (): PluginStateSnapshot => ({
+      settings,
+      runtime: runtime.status,
+      visualizers: store.listVisualizers(),
+      deletedIds: store.listDeletedIds(),
+    }),
     // SDK v1 gives UI handlers no authenticated chat context. This local library
     // is for its owner; notebook frames do not receive the host bridge.
     [RPC_OPS.getSource]: input => {
       const args = object(input), key = id(args.id);
       return args.expectedRevision === undefined ? store.getVisualizerWithSource(key)
         : store.readRevisionSource(key, positive(args.expectedRevision, "expectedRevision"));
+    },
+    [RPC_OPS.restoreVisualizer]: async (input): Promise<RestoreVisualizerResult> => {
+      const signal = trustedSignal(active);
+      const args = object(input), key = id(args.id);
+      const requestedRevision = args.revision === undefined ? 1 : positive(args.revision, "revision");
+      const sessionHint = typeof args.sessionId === "string" && args.sessionId.trim() ? args.sessionId.trim() : undefined;
+      if (store.isDeleted(key)) return { status: "deleted" };
+      const pending = restoring.get(key);
+      if (pending) return pending;
+      const task = restoreFromTranscript(key, requestedRevision, sessionHint, signal).finally(() => {
+        if (restoring.get(key) === task) restoring.delete(key);
+      });
+      restoring.set(key, task);
+      return task;
     },
     [RPC_OPS.runLearnerFork]: async (input): Promise<LearnerForkResult> => {
       const signal = trustedSignal(active);

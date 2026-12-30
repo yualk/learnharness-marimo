@@ -5,6 +5,8 @@
 type Movable = ParentNode & { moveBefore?(node: Node, child: Node | null): void };
 
 const MAX_PARKED = 2;
+const MAX_BURST = 8;
+const TRIM_DELAY_MS = 500;
 const MAX_OPENING = 2;
 
 /** Move a live frame; returns false when this browser would have to reload it. */
@@ -58,17 +60,37 @@ export function beforeRemoval(root: HTMLElement, signal: AbortSignal, park: () =
 interface Parked { key: string; frame: HTMLIFrameElement; height: number; stop(): void }
 const parked: Parked[] = [];
 let lot: HTMLElement | undefined;
+let trimTimer: number | undefined;
+let trimWin: Window | undefined;
+
+function cancelTrim() {
+  if (trimTimer !== undefined) trimWin?.clearTimeout(trimTimer);
+  trimTimer = undefined;
+  trimWin = undefined;
+}
+
+function scheduleTrim(win: Window) {
+  if (parked.length <= MAX_PARKED) { cancelTrim(); return; }
+  if (trimTimer !== undefined) return;
+  trimWin = win;
+  trimTimer = win.setTimeout(() => {
+    trimTimer = undefined;
+    trimWin = undefined;
+    while (parked.length > MAX_PARKED) drop(parked[0]!);
+  }, TRIM_DELAY_MS);
+}
 
 function release(entry: Parked) {
   const index = parked.indexOf(entry);
   if (index < 0) return false;
   parked.splice(index, 1);
   entry.stop();
+  if (parked.length <= MAX_PARKED) cancelTrim();
   return true;
 }
 
 function removeEmptyLot() {
-  if (!parked.length) { lot?.remove(); lot = undefined; }
+  if (!parked.length) { cancelTrim(); lot?.remove(); lot = undefined; }
 }
 
 function drop(entry: Parked) {
@@ -76,7 +98,7 @@ function drop(entry: Parked) {
   removeEmptyLot();
 }
 
-export function dropParked() { for (const entry of [...parked]) drop(entry); }
+export function dropParked() { cancelTrim(); for (const entry of [...parked]) drop(entry); }
 
 /** Keep a finished notebook running off screen for `ttlSeconds`. */
 export function parkFrame(key: string, frame: HTMLIFrameElement, origin: string, height: number, ttlSeconds: number) {
@@ -91,9 +113,9 @@ export function parkFrame(key: string, frame: HTMLIFrameElement, origin: string,
   }
   // Keep the exact size so nothing inside lays out or redraws while it is away.
   const { width, height: tall } = frame.getBoundingClientRect();
-  if (!width || !moveFrame(lot, frame)) { removeEmptyLot(); return false; }
-  frame.style.width = `${width}px`;
-  frame.style.height = `${tall}px`;
+  if (!moveFrame(lot, frame)) { removeEmptyLot(); return false; }
+  if (width > 0) frame.style.width = `${width}px`;
+  if (tall > 0 || height > 0) frame.style.height = `${tall || height}px`;
   frame.style.maxWidth = "none";
   frame.contentWindow?.postMessage({ type: "lh-marimo-parked" }, origin);
   const events = new AbortController();
@@ -104,7 +126,8 @@ export function parkFrame(key: string, frame: HTMLIFrameElement, origin: string,
         (event.data?.type === "lh-marimo-disconnected" || event.data?.type === "lh-marimo-error")) drop(entry);
   }, { signal: events.signal });
   parked.push(entry);
-  while (parked.length > MAX_PARKED) drop(parked[0]!);
+  while (parked.length > MAX_BURST) drop(parked[0]!);
+  scheduleTrim(win);
   return true;
 }
 

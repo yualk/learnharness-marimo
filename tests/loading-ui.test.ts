@@ -3,7 +3,55 @@ import test from "node:test";
 import { setImmediate as flush } from "node:timers/promises";
 import { DEFAULT_SETTINGS, RPC_OPS, TOPICS } from "../src/contract.ts";
 import { mountedCard, first } from "./loading-ui-fixture.ts";
+import { toolRenderer } from "../src/ui-card.ts";
 import { dropParked, parkFrame } from "../src/ui-keepalive.ts";
+
+test("host tool replacement aborts without flickering or reloading settled notebooks", async t => {
+  const c = await mountedCard();
+  t.after(() => { c.activation.abort(); dropParked(); });
+  // Simulate a live host card mounted with its own per-mount signal (separate from plugin activation).
+  const firstMount = new AbortController();
+  const slotA = c.doc.createElement("div");
+  c.doc.body.append(slotA);
+  const renderer = toolRenderer("marimo_visualize", c.store);
+  const toolResult = {
+    content: [],
+    isError: false,
+    details: { visualizerId: first.id, revision: first.revision, title: first.title, routeSlug: first.routeSlug, file: first.file },
+  };
+  renderer.mount(slotA as unknown as HTMLElement, {
+    toolName: "marimo_visualize", toolCallId: "call-1", input: {}, state: "output-available",
+    result: toolResult,
+    signal: firstMount.signal,
+  });
+  const liveFrame = c.frames.at(-1)!;
+  liveFrame.send("lh-marimo-ready");
+  liveFrame.send("lh-marimo-settled");
+  const initialFrameCount = c.frames.length;
+
+  // Host re-renders/replaces the tool mount during chat streaming: aborts old signal, mounts again.
+  firstMount.abort();
+  assert.equal(liveFrame.removed, false, "settled frame is parked instead of destroyed on host replacement");
+
+  const secondMount = new AbortController();
+  t.after(() => secondMount.abort());
+  const slotB = c.doc.createElement("div") as unknown as { children: any[]; append(n: unknown): void };
+  c.doc.body.append(slotB as unknown as Node);
+  renderer.mount(slotB as unknown as HTMLElement, {
+    toolName: "marimo_visualize", toolCallId: "call-1", input: {}, state: "output-available",
+    result: toolResult,
+    signal: secondMount.signal,
+  });
+  assert.equal(c.frames.length, initialFrameCount, "no replacement iframe navigation created");
+  const cardB = slotB.children[0]!;
+  const dotB = cardB.children[0]!.children[0]!;
+  const frameWrapB = cardB.children.find((n: any) => n.className === "lh-marimo-frame")!;
+  const stageB = frameWrapB.children.find((n: any) => n.className === "lh-marimo-stage")!;
+  const statusB = stageB.children.find((n: any) => n.className === "lh-marimo-status")!;
+  assert.equal(dotB.dataset.state, "ready", "header dot stays ready without flashing loading");
+  assert.equal(statusB.hidden, true, "loading shimmer stays hidden on resumed frame");
+  assert.equal(stageB.children.at(-1), liveFrame, "exact same live iframe moved into remounted stage");
+});
 
 test("a pre-settlement disconnect immediately hands off one slot, even if later aborted", async t => {
   const a = await mountedCard(), b = await mountedCard(), c = await mountedCard();

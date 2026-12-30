@@ -292,7 +292,7 @@ function addExportMenu(controls: HTMLElement, feedback: HTMLElement, store: Plug
 
 let drawerId = 0;
 
-function mountNotebook(body: HTMLElement, bar: HTMLElement, dot: HTMLElement, store: PluginStore, signal: AbortSignal, record: Notebook, ui?: HighlightUi, openSettings?: () => void) {
+function mountNotebook(body: HTMLElement, bar: HTMLElement, dot: HTMLElement, store: PluginStore, signal: AbortSignal, record: Notebook, ui?: HighlightUi, openSettings?: () => void, shouldPark?: () => boolean) {
   const controls = element(bar, "div", "controls");
   const feedback = element(body, "div", "error");
   feedback.setAttribute("role", "status");
@@ -443,7 +443,7 @@ function mountNotebook(body: HTMLElement, bar: HTMLElement, dot: HTMLElement, st
     frameController = new AbortController();
     const mounted = mountMarimoFrame(body, {
       routeSlug: (fork ?? record).routeSlug, title: record.title, store,
-      signal: AbortSignal.any([signal, frameController.signal]), openSettings,
+      signal: AbortSignal.any([signal, frameController.signal]), openSettings, shouldPark,
       onEscape: () => expand.exit(), onStep: by => expand.step(by), onState(state) {
         dot.dataset.state = state;
         dot.title = `Notebook: ${state}`;
@@ -503,6 +503,7 @@ export function toolRenderer(toolName: string, store: PluginStore, ui?: Highligh
     const title = element(bar, "strong", "title");
     const diagnostic = extractToolDiagnostic(tool);
     const details = extractToolDetails(tool, diagnostic);
+    let active: AbortController | undefined;
     if (!details) {
       const input = tool.input;
       if (input && typeof input === "object" && "title" in input && typeof input.title === "string") title.textContent = input.title;
@@ -533,30 +534,153 @@ export function toolRenderer(toolName: string, store: PluginStore, ui?: Highligh
         });
       }
     } else {
-      let active: AbortController | undefined;
+      const info = details;
       let revision: number | undefined;
       let confirmedDeleted = false;
+      let restoreState: "idle" | "running" | "failed" = "idle";
+      let restoreError = "";
+      let restoreController: AbortController | undefined;
+      let trustController: AbortController | undefined;
+      let trustBox: HTMLElement | undefined;
+      let retryButton: HTMLButtonElement | undefined;
       const missing = element(root, "div", "notice", "This visualizer was deleted.");
-      store.subscribe(tool.signal, state => {
-        const saved = state.visualizers.find(item => item.id === details.visualizerId);
+      missing.setAttribute("role", "status");
+      function clearMissingControls() {
+        trustController?.abort();
+        trustController = undefined;
+        trustBox?.remove();
+        trustBox = undefined;
+        retryButton?.remove();
+        retryButton = undefined;
+      }
+      function unmountActive() {
+        active?.abort();
+        active = undefined;
+        revision = undefined;
+      }
+      function showDeleted() {
+        confirmedDeleted = true;
+        restoreState = "idle";
+        restoreError = "";
+        restoreController?.abort();
+        restoreController = undefined;
+        clearMissingControls();
+        unmountActive();
+        missing.textContent = "This visualizer was deleted.";
+        missing.hidden = false;
+        dot.dataset.state = "idle";
+        dot.title = "";
+      }
+      function startRestore() {
+        if (restoreState === "running") return;
+        restoreState = "running";
+        restoreError = "";
+        clearMissingControls();
+        restoreController?.abort();
+        restoreController = new AbortController();
+        const request = AbortSignal.any([tool.signal, restoreController.signal]);
+        missing.textContent = "Restoring visualizer from chat…";
+        missing.hidden = false;
+        dot.dataset.state = "loading";
+        dot.title = "Restoring visualizer from chat";
+        void store.restoreVisualizer({
+          id: info.visualizerId,
+          revision: info.revision,
+          ...(info.sessionId ? { sessionId: info.sessionId } : {}),
+        }, request).then(outcome => {
+          if (request.aborted) return;
+          restoreController = undefined;
+          if (outcome.status === "restored") {
+            restoreState = "idle";
+          } else {
+            showDeleted();
+          }
+        }, reason => {
+          if (request.aborted) return;
+          restoreController = undefined;
+          restoreState = "failed";
+          restoreError = message(reason);
+          syncCard(store.state);
+        });
+      }
+      function syncCard(state: typeof store.state) {
+        const saved = state.visualizers.find(item => item.id === info.visualizerId);
+        const explicitlyDeleted = state.deletedIds.includes(info.visualizerId);
         if (confirmedDeleted && !saved) return;
         // Keep the version this message describes. Older ones may have been pruned, so those show the newest.
-        const record = saved && saved.revision - details.revision >= KEPT_REVISIONS ? saved : { ...details, id: details.visualizerId };
+        const record = saved && saved.revision - info.revision >= KEPT_REVISIONS ? saved : { ...info, id: info.visualizerId };
         title.textContent = title.title = record.title;
-        confirmedDeleted = !saved && state.loaded && !state.loading && !state.error;
-        missing.hidden = !confirmedDeleted;
-        if (confirmedDeleted) {
-          active?.abort();
-          active = undefined;
-          revision = undefined;
+        if (saved) {
+          confirmedDeleted = false;
+          restoreState = "idle";
+          restoreError = "";
+          restoreController?.abort();
+          restoreController = undefined;
+          clearMissingControls();
+          missing.hidden = true;
+          if (revision !== record.revision) {
+            active?.abort(); active = new AbortController(); revision = record.revision;
+            mountNotebook(root, bar, dot, store, AbortSignal.any([tool.signal, active.signal]), record, ui, openSettings,
+              () => tool.signal.aborted && !store.disposed);
+          }
+          return;
+        }
+        if (explicitlyDeleted) {
+          showDeleted();
+          return;
+        }
+        const missingLocally = state.loaded && !state.loading && !state.error;
+        if (!missingLocally) {
+          missing.hidden = true;
+          if (revision !== record.revision) {
+            active?.abort(); active = new AbortController(); revision = record.revision;
+            mountNotebook(root, bar, dot, store, AbortSignal.any([tool.signal, active.signal]), record, ui, openSettings,
+              () => tool.signal.aborted && !store.disposed);
+          }
+          return;
+        }
+        unmountActive();
+        if (!state.settings.trustLocalPython) {
+          restoreController?.abort();
+          restoreController = undefined;
+          restoreState = "idle";
+          restoreError = "";
+          retryButton?.remove();
+          retryButton = undefined;
+          missing.textContent = "This visualizer isn’t stored on this device yet. Allow local Python below to restore and run it from this chat.";
+          missing.hidden = false;
           dot.dataset.state = "idle";
           dot.title = "";
-        } else if (revision !== record.revision) {
-          active?.abort(); active = new AbortController(); revision = record.revision;
-          mountNotebook(root, bar, dot, store, AbortSignal.any([tool.signal, active.signal]), record, ui, openSettings);
+          if (!trustBox) {
+            trustController = new AbortController();
+            trustBox = element(root, "div", "missing-trust");
+            localExecutionChoice(trustBox, store, AbortSignal.any([tool.signal, trustController.signal]), openSettings);
+          }
+          return;
         }
-      });
+        if (restoreState === "failed") {
+          trustController?.abort();
+          trustController = undefined;
+          trustBox?.remove();
+          trustBox = undefined;
+          missing.textContent = `Could not restore this visualizer from chat: ${restoreError}`;
+          missing.hidden = false;
+          dot.dataset.state = "error";
+          dot.title = "Restore failed";
+          if (!retryButton) {
+            retryButton = button(root, "Retry", tool.signal, () => {
+              restoreState = "idle";
+              restoreError = "";
+              syncCard(store.state);
+            });
+          }
+          return;
+        }
+        startRestore();
+      }
+      store.subscribe(tool.signal, syncCard);
+      tool.signal.addEventListener("abort", () => { restoreController?.abort(); clearMissingControls(); }, { once: true });
     }
-    tool.signal.addEventListener("abort", () => root.remove(), { once: true });
+    tool.signal.addEventListener("abort", () => { active?.abort(); root.remove(); }, { once: true });
   } };
 }

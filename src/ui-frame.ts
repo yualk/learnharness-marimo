@@ -248,6 +248,7 @@ interface FrameOptions extends Notebook {
   store: PluginStore;
   signal: AbortSignal;
   openSettings?: () => void;
+  shouldPark?: () => boolean;
   onEscape: () => void;
   onStep?: (step: number) => void;
   onState: (state: "loading" | "ready" | "error" | "idle") => void;
@@ -463,6 +464,10 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
       return;
     }
     if (queued) return;
+    if (isParked(routeKey) && !stage.isConnected) {
+      queueMicrotask(() => { if (!signal.aborted) render(); });
+      return;
+    }
     const kept = takeParked(routeKey, stage);
     if (!kept && !admitted) {
       clearFrame();
@@ -481,8 +486,14 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     visible = true;
     io?.disconnect();
     io = undefined;
-    clearFrame();
-    progress.textContent = "Opening notebook…";
+    if (!kept) {
+      clearFrame();
+      progress.textContent = "Opening notebook…";
+    } else {
+      navigation?.abort();
+      frame?.remove();
+      banner.hidden = true;
+    }
     const url = buildNotebookUrl(runtime.baseUrl, options.routeSlug, true, theme, true);
     const origin = new URL(url).origin;
     navigation = new AbortController();
@@ -490,9 +501,11 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     const child = frame = kept?.frame ?? doc.createElement("iframe");
     loadedRoute = routeKey;
     child.title = options.title;
-    child.inert = true;
-    child.referrerPolicy = "no-referrer";
-    child.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-downloads");
+    if (!kept) {
+      child.inert = true;
+      child.referrerPolicy = "no-referrer";
+      child.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-downloads");
+    }
     applyTheme(child);
     let ready = !!kept;
     let revealed = !!kept;
@@ -658,7 +671,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
       }
     }, { signal: nav });
     keep = () => {
-      if (!settled || renderFailed || connection !== "complete") return;
+      if (!frame || frame !== child || !settled || renderFailed || connection !== "complete") return;
       if (parkFrame(routeKey, child, origin, nextHeight ?? 0, store.state.settings.sessionTtlSeconds)) frame = undefined;
     };
     if (kept) {
@@ -704,6 +717,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     else render();
   }
   signal.addEventListener("abort", () => {
+    if (options.shouldPark?.()) keep?.();
     clearSettingsWait(); endStartupWait(); win.clearTimeout(settling); io?.disconnect(); dropPrevious(); clearFrame(); root.remove();
   }, { once: true });
   beforeRemoval(root, signal, () => keep?.());

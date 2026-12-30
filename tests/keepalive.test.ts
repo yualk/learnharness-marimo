@@ -18,15 +18,17 @@ class El extends EventTarget {
 
 function page() {
   const timers = new Map<number, () => void>(); let id = 0;
+  const delays = new Map<number, number>();
   const saved = new Map<string, string>();
   const win = Object.assign(new EventTarget(), {
-    setTimeout(run: () => void) { timers.set(++id, run); return id; }, clearTimeout(key: number) { timers.delete(key); },
+    setTimeout(run: () => void, ms = 0) { timers.set(++id, run); delays.set(id, ms); return id; },
+    clearTimeout(key: number) { timers.delete(key); delays.delete(key); },
     localStorage: { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => saved.set(key, value) },
   });
   const doc: any = { defaultView: win, createElement: () => new El(doc) };
   const body = doc.body = new El(doc, true);
   const add = (parent: El) => { const node = new El(doc); parent.append(node); return node; };
-  return { win: win as any, body, add, timers, saved };
+  return { win: win as any, body, add, timers, delays, saved };
 }
 const origin = "http://127.0.0.1:1";
 const park = (key: string, frame: El, ttl = 60) => parkFrame(key, frame as any, origin, 400, ttl);
@@ -77,6 +79,32 @@ test("kept notebooks expire, stay within the limit and are dropped after a disco
   assert.equal(isParked("k2"), false);
   dropParked();
   assert.equal(p.body.children.length, 0);
+  assert.equal(p.timers.size, 0);
+});
+
+test("burst remounts keep up to 8 cards alive, then trim idle parked cards down to 2", () => {
+  const p = page();
+  const frames = Array.from({ length: 4 }, (_, i) => { const frame = p.add(p.body); park(`b${i}`, frame); return frame; });
+  assert.equal(frames.every((_, i) => isParked(`b${i}`)), true, "all 4 cards survive a synchronous remount burst");
+  const next = p.add(p.body);
+  assert.equal(takeParked("b0", next as any)?.frame, frames[0]);
+  assert.equal(takeParked("b1", next as any)?.frame, frames[1]);
+  assert.equal(isParked("b2"), true);
+  assert.equal(isParked("b3"), true);
+  // Park 2 more to trigger deferred trim back down to MAX_PARKED = 2 once idle.
+  park("b4", p.add(p.body));
+  park("b5", p.add(p.body));
+  assert.equal(isParked("b2"), true);
+  assert.equal(isParked("b5"), true);
+  const trimId = [...p.delays.entries()].find(([, ms]) => ms === 500)![0];
+  const runTrim = p.timers.get(trimId)!;
+  p.timers.delete(trimId);
+  runTrim();
+  assert.equal(isParked("b2"), false);
+  assert.equal(isParked("b3"), false);
+  assert.equal(isParked("b4"), true);
+  assert.equal(isParked("b5"), true);
+  dropParked();
   assert.equal(p.timers.size, 0);
 });
 

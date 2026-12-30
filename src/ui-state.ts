@@ -1,9 +1,10 @@
 import type { PluginFrontendContext, PluginNotification } from "learnharness-plugin-api";
 import { DEFAULT_SETTINGS, RPC_OPS, TOPICS, type PluginSettings, type PluginStateSnapshot,
   type RuntimeStatus, type VisualizerRecord, type RevisionSource, type ExportFormat,
-  type ExportResult, type LearnerForkResult } from "./contract.ts";
+  type ExportResult, type LearnerForkResult, type RestoreVisualizerResult } from "./contract.ts";
 
 export interface UiState extends PluginStateSnapshot {
+  deletedIds: string[];
   loaded: boolean;
   loading: boolean;
   error: string | null;
@@ -11,7 +12,7 @@ export interface UiState extends PluginStateSnapshot {
 
 export function initialState(): UiState {
   return {
-    settings: DEFAULT_SETTINGS, visualizers: [], loaded: false, loading: true, error: null,
+    settings: DEFAULT_SETTINGS, visualizers: [], deletedIds: [], loaded: false, loading: true, error: null,
     runtime: { phase: "idle", port: null, baseUrl: null, venvReady: false, marimoVersion: null,
       installedPackages: [], progressMessage: null, error: null },
   };
@@ -29,19 +30,32 @@ export function reduceNotification(state: UiState, { topic, data }: Notice): UiS
     case TOPICS.visualizerUpdated: {
       const record = data as VisualizerRecord;
       const previous = state.visualizers.find(item => item.id === record.id);
-      if (previous && previous.revision >= record.revision) return state;
-      return { ...state, visualizers: [record, ...state.visualizers.filter(item => item !== previous)] };
+      const deletedIds = state.deletedIds.includes(record.id)
+        ? state.deletedIds.filter(id => id !== record.id)
+        : state.deletedIds;
+      if (previous && previous.revision >= record.revision) {
+        return deletedIds === state.deletedIds ? state : { ...state, deletedIds };
+      }
+      return { ...state, deletedIds, visualizers: [record, ...state.visualizers.filter(item => item !== previous)] };
     }
     case TOPICS.visualizerDeleted: {
       const { id } = data as { id: string };
-      return { ...state, visualizers: state.visualizers.filter(item => item.id !== id) };
+      const deletedIds = state.deletedIds.includes(id) ? state.deletedIds : [...state.deletedIds, id];
+      return { ...state, deletedIds, visualizers: state.visualizers.filter(item => item.id !== id) };
     }
     default: return state;
   }
 }
 
 export function hydrate(state: UiState, snapshot: PluginStateSnapshot, pending: Notice[]): UiState {
-  return pending.reduce<UiState>(reduceNotification, { ...state, ...snapshot, loaded: true, loading: false, error: null });
+  return pending.reduce<UiState>(reduceNotification, {
+    ...state,
+    ...snapshot,
+    deletedIds: snapshot.deletedIds ?? [],
+    loaded: true,
+    loading: false,
+    error: null,
+  });
 }
 
 export function message(error: unknown) {
@@ -74,6 +88,7 @@ export class PluginStore {
   }
 
   get state() { return this.current; }
+  get disposed() { return this.ctx.signal.aborted; }
 
   subscribe(signal: AbortSignal, listener: Listener) {
     if (signal.aborted || this.ctx.signal.aborted) return;
@@ -141,6 +156,15 @@ export class PluginStore {
   }
   exportVisualizer(id: string, format: ExportFormat, signal?: AbortSignal, expectedRevision?: number) {
     return this.request<ExportResult>(RPC_OPS.exportVisualizer, { id, format, expectedRevision }, signal);
+  }
+  async restoreVisualizer(input: { id: string; revision: number; sessionId?: string }, signal?: AbortSignal) {
+    const result = await this.request<RestoreVisualizerResult>(RPC_OPS.restoreVisualizer, input, signal);
+    if (result.status === "restored" && result.record) {
+      this.receive({ topic: TOPICS.visualizerCreated, data: result.record });
+    } else if (result.status === "deleted") {
+      this.receive({ topic: TOPICS.visualizerDeleted, data: { id: input.id } });
+    }
+    return result;
   }
   deleteVisualizer(id: string, expectedRevision: number, signal?: AbortSignal) {
     return this.request<{errors:number}>(RPC_OPS.deleteVisualizer, { id, expectedRevision }, signal);

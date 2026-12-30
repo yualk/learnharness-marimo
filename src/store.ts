@@ -11,6 +11,15 @@ import { renameWithRetry } from "./runtime/environment.ts";
 import { activation, writer, lease, liveLeases, type ActivationLease } from "./storage/claims.ts";
 
 type Draft = Pick<VisualizerWithSource, "title" | "summary" | "code" | "packages" | "sessionId" | "forkOf">;
+type RestoreRecord = Pick<VisualizerWithSource, "id" | "revision" | "slug" | "title" | "summary" | "packages" | "sessionId" | "routeSlug" | "file" | "code">;
+
+const MAX_DELETED_IDS = 256;
+
+interface StoreIndex {
+  version: number;
+  items: VisualizerRecord[];
+  deletedIds?: string[];
+}
 
 function checkProvenance({ id, sessionId, forkOf }: VisualizerRecord) {
   if (forkOf !== undefined && (sessionId !== null || !isValidVisualizerId(forkOf?.id) || forkOf.id === id ||
@@ -86,9 +95,9 @@ export class Store {
     });
   }
 
-  listVisualizers(): VisualizerRecord[] {
-    if (!fs.existsSync(this.indexFile)) return [];
-    const index = readJson(this.indexFile) as { version: number; items: VisualizerRecord[] };
+  private readIndex(): { items: VisualizerRecord[]; deletedIds: string[] } {
+    if (!fs.existsSync(this.indexFile)) return { items: [], deletedIds: [] };
+    const index = readJson(this.indexFile) as StoreIndex;
     if (index?.version !== VISUALIZER_STORE_VERSION || !Array.isArray(index.items)) {
       throw new Error("Invalid or unsupported visualizer store");
     }
@@ -104,7 +113,39 @@ export class Store {
       normalizePackageList(item.packages);
       ids.add(item.id);
     }
-    return index.items;
+    const deletedIds: string[] = [];
+    if (index.deletedIds !== undefined) {
+      if (!Array.isArray(index.deletedIds)) throw new Error("Invalid or unsupported visualizer store");
+      const seen = new Set<string>();
+      for (const rawId of index.deletedIds) {
+        if (!isValidVisualizerId(rawId)) throw new Error("Invalid or unsupported visualizer store");
+        if (!seen.has(rawId) && !ids.has(rawId)) {
+          seen.add(rawId);
+          deletedIds.push(rawId);
+        }
+      }
+    }
+    return { items: index.items, deletedIds: deletedIds.slice(-MAX_DELETED_IDS) };
+  }
+
+  private writeIndex(items: VisualizerRecord[], deletedIds: string[]) {
+    const cleanDeleted = deletedIds.slice(-MAX_DELETED_IDS);
+    const payload: StoreIndex = cleanDeleted.length
+      ? { version: VISUALIZER_STORE_VERSION, items, deletedIds: cleanDeleted }
+      : { version: VISUALIZER_STORE_VERSION, items };
+    writeJson(this.indexFile, payload);
+  }
+
+  listVisualizers(): VisualizerRecord[] {
+    return this.readIndex().items;
+  }
+
+  listDeletedIds(): string[] {
+    return this.readIndex().deletedIds;
+  }
+
+  isDeleted(id: string): boolean {
+    return isValidVisualizerId(id) && this.readIndex().deletedIds.includes(id);
   }
 
   getVisualizer(id: string, items = this.listVisualizers()): VisualizerRecord {
@@ -149,14 +190,71 @@ export class Store {
   }
 
   createVisualizer(draft: Draft) {
-    return writer(this.dataDirectory, () => this.persist(this.listVisualizers(), draft));
+    return writer(this.dataDirectory, () => {
+      const { items, deletedIds } = this.readIndex();
+      return this.persist(items, deletedIds, draft);
+    });
   }
 
   updateVisualizer(id: string, patch: Partial<Omit<Draft, "sessionId" | "forkOf">> & { code: string }, expectedRevision?: number) {
     return writer(this.dataDirectory, () => {
-      const items = this.listVisualizers(), old = this.getVisualizer(id, items);
+      const { items, deletedIds } = this.readIndex(), old = this.getVisualizer(id, items);
       this.checkBase(old, expectedRevision);
-      return this.persist(items, { ...old, ...patch, sessionId: old.sessionId, forkOf: old.forkOf }, old);
+      return this.persist(items, deletedIds, { ...old, ...patch, sessionId: old.sessionId, forkOf: old.forkOf }, old);
+    });
+  }
+
+  /**
+   * Restores a visualizer revision reconstructed from a synced chat transcript while preserving its
+   * exact original ID, slug, revision, and routeSlug. Refuses locally deleted IDs and never downgrades
+   * an already-stored newer head revision.
+   */
+  restoreVisualizer(restored: RestoreRecord): VisualizerRecord {
+    return writer(this.dataDirectory, () => {
+      const { items, deletedIds } = this.readIndex();
+      if (!isValidVisualizerId(restored.id) || !Number.isSafeInteger(restored.revision) || restored.revision < 1 ||
+          typeof restored.slug !== "string" || !restored.slug ||
+          !isValidRouteSlug(restored.routeSlug) ||
+          restored.routeSlug !== `${restored.slug}-${restored.id}-v${restored.revision}` ||
+          restored.file !== `${restored.routeSlug}.py`) {
+        throw new Error("Invalid visualizer record or unsafe notebook path");
+      }
+      if (deletedIds.includes(restored.id)) {
+        throw new Error(`Visualizer was explicitly deleted: ${restored.id}`);
+      }
+      const existing = items.find(item => item.id === restored.id);
+      if (existing && existing.slug !== restored.slug) {
+        throw new Error("Restored visualizer slug does not match existing record");
+      }
+      const file = this.notebookPath(restored.file);
+      const packages = normalizePackageList(restored.packages);
+      const now = new Date().toISOString();
+      const record: VisualizerRecord = {
+        id: restored.id,
+        revision: restored.revision,
+        slug: restored.slug,
+        title: restored.title,
+        summary: restored.summary,
+        sessionId: restored.sessionId,
+        packages,
+        routeSlug: restored.routeSlug,
+        file: restored.file,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+      // Write the revision notebook file atomically (safe if missing or recovering an older revision).
+      writeAtomic(file, stripBom(restored.code));
+      // Keep an existing higher revision as head; otherwise promote this restored revision.
+      if (existing && existing.revision >= record.revision) {
+        return existing;
+      }
+      try {
+        this.writeIndex([record, ...items.filter(item => item !== existing)], deletedIds);
+      } catch (error) {
+        rollback(file);
+        throw error;
+      }
+      return record;
     });
   }
 
@@ -186,7 +284,7 @@ export class Store {
     });
   }
 
-  private persist(items: VisualizerRecord[], draft: Draft, old?: VisualizerRecord) {
+  private persist(items: VisualizerRecord[], deletedIds: string[], draft: Draft, old?: VisualizerRecord) {
     const id = old?.id ?? randomUUID().replaceAll("-", "").slice(0, 16);
     const revision = (old?.revision ?? 0) + 1;
     const slug = old?.slug ?? slugifyTitle(draft.title);
@@ -207,7 +305,7 @@ export class Store {
     // Only the index commits a revision; rename replaces an orphan from a crashed write.
     writeAtomic(file, stripBom(draft.code));
     try {
-      writeJson(this.indexFile, { version: VISUALIZER_STORE_VERSION, items: [record, ...items.filter(item => item !== old)] });
+      this.writeIndex([record, ...items.filter(item => item !== old)], deletedIds.filter(deleted => deleted !== id));
     } catch (error) {
       rollback(file);
       throw error;
@@ -220,7 +318,7 @@ export class Store {
   }
 
   private deleteUnlocked(id: string, expectedRevision?: number) {
-    const items = this.listVisualizers();
+    const { items, deletedIds } = this.readIndex();
     const item = this.getVisualizer(id, items);
     this.checkBase(item, expectedRevision);
     if ([...liveLeases(this.dataDirectory)].some(key => key.startsWith(id + ":")))
@@ -230,7 +328,8 @@ export class Store {
     const paths = fs.readdirSync(this.notebooks)
       .filter(file => file.startsWith(prefix) && /^[1-9]\d*\.py$/.test(file.slice(prefix.length)))
       .map(file => this.notebookPath(file));
-    writeJson(this.indexFile, { version: VISUALIZER_STORE_VERSION, items: items.filter(record => record !== item) });
+    const nextDeleted = [...deletedIds.filter(existing => existing !== id), id];
+    this.writeIndex(items.filter(record => record !== item), nextDeleted);
     let errors = 0;
     for (const file of paths) {
       try { fs.unlinkSync(file); }

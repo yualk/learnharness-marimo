@@ -237,7 +237,8 @@
 }
 .lh-marimo-banner .lh-marimo-info { flex-basis: 15rem; }
 .lh-marimo-banner .lh-marimo-title { margin-bottom: .125rem; }
-.lh-marimo-card > :is(.lh-marimo-consent, .lh-marimo-error) { margin: 0 .875rem .875rem; }
+.lh-marimo-card > :is(.lh-marimo-consent, .lh-marimo-error, .lh-marimo-missing-trust) { margin: 0 .875rem .875rem; }
+.lh-marimo-missing-trust { display: flex; flex-direction: column; gap: .5rem; align-items: start; }
 .lh-marimo-consent p { margin-block: .5rem; }
 .lh-marimo-consent summary, .lh-marimo-details summary { cursor: pointer; font-size: .8125rem; }
 .lh-marimo-banner .lh-marimo-details, .lh-marimo-details .lh-marimo-packages { margin-top: .5rem; }

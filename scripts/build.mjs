@@ -67,50 +67,49 @@ function stripPythonComments(py, compactIndent = false) {
   let inTriple = "";
   for (const raw of py.split("\n")) {
     let line = raw;
-    if (!inTriple) {
-      let quote = "";
-      let commentAt = -1;
-      for (let i = 0; i < line.length; i++) {
-        const ch = line[i];
-        if (inTriple) {
-          if (line.startsWith(inTriple, i)) { i += 2; inTriple = ""; }
-          continue;
-        }
-        if (quote) {
-          if (ch === "\\") { i++; continue; }
-          if (ch === quote) quote = "";
-          continue;
-        }
-        if (line.startsWith("'''", i) || line.startsWith('"""', i)) {
-          inTriple = line.slice(i, i + 3);
-          i += 2;
-          continue;
-        }
-        if (ch === "'" || ch === '"') { quote = ch; continue; }
-        if (ch === "#") { commentAt = i; break; }
+    const startedInTriple = Boolean(inTriple);
+    let quote = "";
+    let commentAt = -1;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (inTriple) {
+        if (ch === "\\") { i++; continue; }
+        if (line.startsWith(inTriple, i)) { i += 2; inTriple = ""; }
+        continue;
       }
-      if (commentAt >= 0) {
-        const comment = line.slice(commentAt);
-        const keep = /^#\s*(?:%%|LearnHarness plugin helpers|Plugin helper cell)/.test(comment);
-        if (!keep) line = line.slice(0, commentAt).replace(/[ \t]+$/, "");
+      if (quote) {
+        if (ch === "\\") { i++; continue; }
+        if (ch === quote) quote = "";
+        continue;
       }
-      if (!line.trim()) continue;
-      if (compactIndent) {
-        const m = /^( +)/.exec(line);
-        if (m) {
-          const n = m[1].length;
-          line = " ".repeat(Math.floor(n / 4) + (n % 4)) + line.slice(n);
-        }
+      if (line.startsWith("'''", i) || line.startsWith('"""', i)) {
+        inTriple = line.slice(i, i + 3);
+        i += 2;
+        continue;
       }
-      out.push(line);
-    } else {
-      for (let i = 0; i < line.length; i++) {
-        if (line[i] === "\\") { i++; continue; }
-        if (line.startsWith(inTriple, i)) { i += 2; inTriple = ""; break; }
-      }
-      out.push(line);
+      if (ch === "'" || ch === '"') { quote = ch; continue; }
+      if (ch === "#") { commentAt = i; break; }
     }
+    if (startedInTriple) {
+      out.push(line);
+      continue;
+    }
+    if (commentAt >= 0) {
+      const comment = line.slice(commentAt);
+      const keep = /^#\s*(?:%%|LearnHarness plugin helpers|Plugin helper cell)/.test(comment);
+      if (!keep) line = line.slice(0, commentAt).replace(/[ \t]+$/, "");
+    }
+    if (!line.trim()) continue;
+    if (compactIndent) {
+      const m = /^( +)/.exec(line);
+      if (m) {
+        const n = m[1].length;
+        line = " ".repeat(Math.floor(n / 4) + (n % 4)) + line.slice(n);
+      }
+    }
+    out.push(line);
   }
+  if (inTriple) throw new Error(`stripPythonComments ended inside unclosed ${inTriple}`);
   const lead = /^\r?\n/.test(py) ? "\n" : "";
   const trail = /\r?\n$/.test(py) ? "\n" : "";
   return lead + out.join("\n") + trail;

@@ -188,6 +188,38 @@ try:
         ('    window.removeEventListener("mouseup", handleUp);', """    window.removeEventListener("mouseup", handleUp);
     window.removeEventListener("resize", refit);
     mounted.disconnect();"""),
+        ("""  function throttledSync() {
+    const throttle = model.get("throttle");
+    if (throttle === "dragend") return;
+    if (throttle === 0) {
+      syncToModel();
+      return;
+    }
+    if (throttleTimer === null) {
+      throttleTimer = setTimeout(() => {
+        throttleTimer = null;
+        syncToModel();
+      }, throttle);
+    }
+  }""", """  let lastSync = 0;
+  function throttledSync() {
+    const throttle = model.get("throttle");
+    if (throttle === "dragend") return;
+    const gap = throttle === 0 ? 0 : Math.min(Number(throttle) || 28, 28);
+    const now = performance.now();
+    if (throttleTimer === null && now - lastSync >= gap) {
+      lastSync = now;
+      syncToModel();
+      return;
+    }
+    if (throttleTimer === null) {
+      throttleTimer = setTimeout(() => {
+        throttleTimer = null;
+        lastSync = performance.now();
+        syncToModel();
+      }, Math.max(8, gap - (now - lastSync)));
+    }
+  }"""),
     )
     if all(_hm_esm.count(old) == 1 for old, _ in _hm_edits):
         _hm_esm = re.sub(r'model\.get\("(cell_(?:width|height))"\)', r'cellSize("\1")', _hm_esm)
@@ -216,23 +248,110 @@ try:
     from wigglystuff import ChartPuck as _LHChartPuck
     _puck_make = _LHChartPuck.from_callback.__func__
 
+    def _lh_lift_dark(color, neutral='#CBD5E1'):
+        import colorsys
+        from matplotlib import colors as _mc
+        try:
+            r, g, b, a = _mc.to_rgba(color)
+        except Exception:
+            return None
+        lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        if lum >= 0.42:
+            return None
+        h, l, s = colorsys.rgb_to_hls(r, g, b)
+        if s < 0.12 or max(r, g, b) - min(r, g, b) < 0.08:
+            nr, ng, nb, _ = _mc.to_rgba(neutral)
+            return (nr, ng, nb, a)
+        nr, ng, nb = colorsys.hls_to_rgb(h, max(0.66, 1.0 - l * 0.75), min(0.88, max(s, 0.55)))
+        return (nr, ng, nb, a)
+
     def _lh_puck(cls, draw_fn, *args, **kwargs):
         """Draw on the card in its own theme instead of on a white sheet."""
         import marimo as mo
+        from matplotlib import colors as _mc
         dark = (mo.query_params().get('theme') or mo.app_meta().theme) == 'dark'
-        ink, axis, line, pink = ('#F1F5F9', '#B4BAC4', '#94A3B8', '#F472B6') if dark else ('#18181B', '#52525B', '#626A73', '#BE185D')
+        ink, axis, spine_c, pink = ('#E8EAED', '#B4BAC4', '#3B3F47', '#F472B6') if dark else ('#18181B', '#52525B', '#CBD5E1', '#BE185D')
         kwargs.setdefault('puck_color', pink)
 
         def draw(ax, puck):
             ax.figure.set_facecolor('none')
             ax.set_facecolor('none')
-            ax.tick_params(colors=axis)
-            for spine in ax.spines.values():
-                spine.set_color(line)
-            draw_fn(ax, puck)
-            for text in (ax.title, ax.xaxis.label, ax.yaxis.label, *ax.texts):
-                if text.get_color() in ('black', 'k'):
+            ax.tick_params(colors=axis, labelsize=9)
+            for side in ('top', 'right'):
+                ax.spines[side].set_visible(False)
+            for side in ('bottom', 'left'):
+                ax.spines[side].set_color(spine_c)
+            _orig_legend = ax.legend
+            def _themed_legend(*largs, **lkwargs):
+                lkwargs.setdefault('frameon', True)
+                lkwargs.setdefault('borderpad', 0.35)
+                lkwargs.setdefault('labelspacing', 0.28)
+                lkwargs.setdefault('handlelength', 1.35)
+                lkwargs.setdefault('handletextpad', 0.45)
+                lkwargs.setdefault('borderaxespad', 0.35)
+                lkwargs.setdefault('markerscale', 0.68)
+                if 'fontsize' in lkwargs and isinstance(lkwargs['fontsize'], (int, float)):
+                    lkwargs['fontsize'] = min(lkwargs['fontsize'], 7.5)
+                else:
+                    lkwargs.setdefault('fontsize', 7.5)
+                if dark:
+                    lkwargs.setdefault('facecolor', (0.11, 0.12, 0.15, 0.84))
+                    lkwargs.setdefault('edgecolor', '#3F444D')
+                    lkwargs.setdefault('labelcolor', ink)
+                else:
+                    lkwargs.setdefault('facecolor', (0.99, 0.99, 0.98, 0.88))
+                    lkwargs.setdefault('edgecolor', '#D8DADD')
+                    lkwargs.setdefault('labelcolor', ink)
+                leg = _orig_legend(*largs, **lkwargs)
+                if leg is not None:
+                    frame = leg.get_frame()
+                    frame.set_linewidth(0.75)
+                    if hasattr(frame, 'set_boxstyle'):
+                        frame.set_boxstyle('round,pad=0.28,rounding_size=0.18')
+                return leg
+            ax.legend = _themed_legend
+            try:
+                draw_fn(ax, puck)
+            finally:
+                ax.legend = _orig_legend
+            for text in (ax.title, ax.xaxis.label, ax.yaxis.label):
+                if text.get_color() in ('black', 'k') or (dark and _lh_lift_dark(text.get_color(), ink) is not None):
                     text.set_color(ink)
+            if dark:
+                # Remap hardcoded light-mode backdrop fills (e.g. #f1f5f9, white) to a sleek dark surface.
+                for patch in ax.patches:
+                    try:
+                        fc = _mc.to_rgba(patch.get_facecolor())
+                    except Exception:
+                        continue
+                    lum = 0.2126 * fc[0] + 0.7152 * fc[1] + 0.0722 * fc[2]
+                    chroma = max(fc[:3]) - min(fc[:3])
+                    if fc[3] >= 0.35 and lum > 0.72 and chroma < 0.14:
+                        patch.set_facecolor((0.14, 0.17, 0.22, 0.72))
+                        try:
+                            ec = _mc.to_rgba(patch.get_edgecolor())
+                            if ec[3] > 0 and (0.2126 * ec[0] + 0.7152 * ec[1] + 0.0722 * ec[2]) < 0.35:
+                                patch.set_edgecolor((0.39, 0.45, 0.55, 0.75))
+                        except Exception:
+                            pass
+                # Lift unreadable dark hardcoded annotations/labels while preserving their hue.
+                for text in ax.texts:
+                    lifted = _lh_lift_dark(text.get_color(), '#CBD5E1')
+                    if lifted is not None:
+                        text.set_color(lifted)
+                # Ensure any legend created via direct figure/axes API also matches dark theme.
+                leg = ax.get_legend()
+                if leg is not None:
+                    frame = leg.get_frame()
+                    fc = _mc.to_rgba(frame.get_facecolor())
+                    if (0.2126 * fc[0] + 0.7152 * fc[1] + 0.0722 * fc[2]) > 0.5:
+                        frame.set_facecolor((0.11, 0.12, 0.15, 0.84))
+                        frame.set_edgecolor('#3F444D')
+                        frame.set_linewidth(0.75)
+                    for t in (*leg.get_texts(), leg.get_title()):
+                        lifted = _lh_lift_dark(t.get_color(), ink)
+                        if lifted is not None:
+                            t.set_color(lifted)
         return _puck_make(cls, draw, *args, **kwargs)
 
     _LHChartPuck.from_callback = classmethod(_lh_puck)
@@ -247,6 +366,68 @@ try:
         ('ctx.drawImage(chartImage, 0, 0);', 'ctx.drawImage(chartImage, 0, 0, W, H);'),
         ('x: event.clientX - rect.left,', 'x: (event.clientX - rect.left) * W / rect.width,'),
         ('y: event.clientY - rect.top,', 'y: (event.clientY - rect.top) * W / rect.width,'),
+        ("""  // Throttle state for save_changes
+  let throttleTimer = null;
+
+  function syncToModel() {
+    model.save_changes();
+  }
+
+  function throttledSync() {
+    const throttle = model.get("throttle");
+    if (throttle === "dragend") return;
+    if (throttle === 0) {
+      syncToModel();
+    } else {
+      if (throttleTimer === null) {
+        throttleTimer = setTimeout(() => {
+          throttleTimer = null;
+          syncToModel();
+        }, throttle);
+      }
+    }
+  }""", """  // Leading + closed-loop sync: instant frame-0 response and 60fps canvas puck tracking.
+  let throttleTimer = null, syncBusy = false, syncDirty = false, lastSync = 0, drawFrame = 0;
+
+  function scheduleDraw() {
+    if (!drawFrame) drawFrame = requestAnimationFrame(() => { drawFrame = 0; draw(); });
+  }
+
+  function syncToModel() {
+    if (throttleTimer !== null) { clearTimeout(throttleTimer); throttleTimer = null; }
+    syncDirty = false;
+    syncBusy = true;
+    lastSync = performance.now();
+    model.save_changes();
+  }
+
+  function throttledSync() {
+    const throttle = model.get("throttle");
+    if (throttle === "dragend") return;
+    const gap = throttle === 0 ? 0 : Math.min(Number(throttle) || 28, 28);
+    const now = performance.now();
+    if (!syncBusy && now - lastSync >= gap) {
+      syncToModel();
+      return;
+    }
+    syncDirty = true;
+    if (throttleTimer === null) {
+      throttleTimer = setTimeout(() => {
+        throttleTimer = null;
+        if (syncDirty) syncToModel();
+      }, Math.max(12, gap - (now - lastSync)));
+    }
+  }"""),
+        ('    throttledSync();\n    draw();', '    throttledSync();\n    scheduleDraw();'),
+        ('  canvas.addEventListener("mousemove", handleMove);', '  document.addEventListener("mousemove", handleMove);'),
+        ('  canvas.addEventListener("touchmove", handleMove);', '  document.addEventListener("touchmove", handleMove, { passive: false });'),
+        ("""  model.on("change:chart_base64", function () {
+    chartImage.src = model.get("chart_base64");
+  });""", """  model.on("change:chart_base64", function () {
+    syncBusy = false;
+    chartImage.src = model.get("chart_base64");
+    if (syncDirty && isDragging) throttledSync();
+  });"""),
     )
     _pk_touch = re.compile(r'coords = \{\s*x: event\.touches\[0\]\.clientX[^}]*\};')
     if all(_pk_esm.count(old) == 1 for old, _ in _pk_edits) and len(_pk_touch.findall(_pk_esm)) == 2:
@@ -257,7 +438,7 @@ try:
         def _sharp_png(fig):
             import base64, io
             buf = io.BytesIO()
-            fig.savefig(buf, format='png', dpi=fig.dpi * 2, pil_kwargs={'compress_level': 1})
+            fig.savefig(buf, format='png', dpi=fig.dpi * 1.5, pil_kwargs={'compress_level': 1})
             return 'data:image/png;base64,' + base64.b64encode(buf.getvalue()).decode()
         _puck_module.fig_to_base64 = _sharp_png
     else:
@@ -319,7 +500,7 @@ try:
       return;
     }
     const now = performance.now();
-    const wait = 55 - (now - lastSave);
+    const wait = 28 - (now - lastSave);
     if (wait <= 0) {
       if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
       pendingSave = false;
@@ -384,6 +565,35 @@ try:
                 )
             )
             _cs_cls._esm = _cs_patched
+except Exception:
+    pass
+
+try:
+    from wigglystuff import TangleSlider as _LHTangleSlider
+    _ts_raw = getattr(_LHTangleSlider, '_esm', '')
+    _ts_esm = _ts_raw.read_text(encoding='utf-8') if isinstance(_ts_raw, Path) else str(_ts_raw)
+    _ts_old = """    let updateTimeout;
+    function debouncedUpdateModel() {
+        clearTimeout(updateTimeout);
+        updateTimeout = setTimeout(updateModel, 50); // Debounce for 100ms
+    }"""
+    _ts_new = """    let updateTimeout = null, lastUpdate = 0;
+    function debouncedUpdateModel() {
+        const now = performance.now();
+        if (!updateTimeout && now - lastUpdate >= 24) {
+            lastUpdate = now;
+            updateModel();
+            return;
+        }
+        if (updateTimeout) return;
+        updateTimeout = setTimeout(() => {
+            updateTimeout = null;
+            lastUpdate = performance.now();
+            updateModel();
+        }, Math.max(8, 28 - (now - lastUpdate)));
+    }"""
+    if _ts_esm.count(_ts_old) == 1:
+        _LHTangleSlider._esm = _ts_esm.replace(_ts_old, _ts_new, 1)
 except Exception:
     pass
 
