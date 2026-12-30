@@ -2,20 +2,15 @@ import type { PluginSettings } from "./contract.ts";
 
 export function buildTeacherInstructions(settings: PluginSettings): string {
   const routing = settings.preferOverDemo
-    ? "ALWAYS call `marimo_visualize` instead of the built-in `demo` (not 60fps)."
-    : "Prefer marimo_visualize when reactive Python beats demo.";
-  return `${routing} Use plain Python cells split by "# %%".
-Build an instrument to play with, not a page to read. Vary layout: split, rail + hero, transform bench.
-lh_title: color only terms with a matching trace. One hands-on control. Two linked views of a real model. Fixed axis ranges. lh_metrics: live readings. One sentence with live numbers. Never rely on color alone. Local data only.
-marimo_widget_help(["example"]); ask for each CamelCase widget or lh_board you use.
-coefficient: lh_formula; angle: CircularSlider; matrix: mo.ui.matrix; else mo.ui.slider
-map, geometry: lh_board; point on a chart: ChartPuck; maze: GridDraw; graph: EdgeDraw
-clusters, classifier: ScatterWidget; field, kernel: HeatmapSelect; curve: SplineDraw, BezierCurve
-spatial motion: Plotly 3D or ThreeWidget; one step slider drives both views; lh_steps beside a chart
-images: lh_compare; sound: mo.audio; derivation: FormulaAnimation; prior: TangleDistribution
-code/SQL: lh_code_lab; multi-angle views: lh_lenses
-subgroups: mo.ui.altair_chart; many features: ParallelCoordinates; order: SortableList
-lh_plotly, lh_line, lh_table, lh_altair, lh_palette`;
+    ? "ALWAYS call `marimo_visualize` instead of the built-in `demo`"
+    : "Prefer marimo_visualize when reactive Python beats demo";
+  return `${routing} (plain Python cells split by "# %%"): an instrument to play with, not a page to read.
+One hands-on control, Two linked views of a real model, live readings lh_metrics((k,v)), One sentence with live numbers.
+Never rely on color alone; color only terms with a matching trace.
+Fixed axis ranges: lh_plotly([lh_line(k,x=x,y=y)],xaxis=(l,h),yaxis=(l,h)); lh_table; lh_altair.
+If unfamiliar, ask for each CamelCase widget or lh_board you use once (skip shown); marimo_widget_help(["example"]).
+Controls: coefficient: lh_formula; angle: CircularSlider; matrix: mo.ui.matrix; else mo.ui.slider.
+Visuals: map, geometry: lh_board; point on a chart: ChartPuck; maze: GridDraw; graph: EdgeDraw; clusters, classifier: ScatterWidget; field, kernel: HeatmapSelect; curve: SplineDraw, BezierCurve; spatial motion: Plotly 3D or ThreeWidget; one step slider drives both views or lh_steps beside a chart; images: lh_compare; sound: mo.audio; derivation: FormulaAnimation; prior: TangleDistribution; code/SQL: lh_code_lab; multi-angle views: lh_lenses; subgroups: mo.ui.altair_chart; many features: ParallelCoordinates; order: SortableList.`;
 }
 
 const comparisonTable = `Show 4–8 summary rows beside or below the brush: lh_table(rows, text_justify_columns={"n": "right", "Slope": "right"}, format_mapping={"Slope": lambda s: f"↗ +{s:.2f}" if s > 0 else f"↘ −{abs(s):.2f}" if s < 0 else "→ 0.00"}). Use signed cues (↗ +0.68, ↘ −0.50), not color alone. Collapse only raw observations: mo.accordion({"Inspect rows":lh_table(rows)}).`;
@@ -94,7 +89,7 @@ done, cut, hide, tag, label, vars, lists and grids stay until changed; on, path,
   inputs: `w=mo.ui.range_slider(start=0,stop=10,step=0.5,value=[2,7],show_value=True); lo,hi=w.value. mo.ui.number(start=1,stop=100,step=1,value=10): guard None before int. mo.ui.slider(0.,1.,step=0.01,show_value=True). mo.ui.data_editor(df,editable_columns=["score"]): read .value.`,
   altair: `chart=mo.ui.altair_chart(lh_altair(alt.Chart(df).mark_point().encode(x="x:Q",y="y:Q",shape="group:N",color="group:N").properties(width="container")),chart_selection="interval",legend_selection=False). Style final chart only. Downstream, compare chart.value with chart.dataframe by group; guard empty selections and undefined slopes. Range inputs can mirror a brush. ${comparisonTable}`,
   table: `lh_table(rows, label="Measurements") returns a quiet mo.ui.table: no dtype badges, summaries, search, download or selection by default. Pass selection="single" only if the lesson uses the selected row. ${comparisonTable} Keep units and meaningful IDs/dates. For a filtered pandas frame only, reset_index(drop=True) if its index is merely row positions. Never truncate data silently.`,
-  plotly: `lh_plotly(fig, height=360) returns mo.ui.plotly; don't rewrap. selectable=True: chart.value is point dicts or []. Prefer go.Contour/Heatmap to WebGL Streamtube. 3D scenes turn, zoom and reset on their own: set scene_camera to a clear first view and keep axis ranges fixed. Fix both axis ranges while scrubbing (fig.update_xaxes(range=[xmin,xmax],automargin=True); fig.update_yaxes(range=[ymin,ymax])); flag clipping. For equal units in phase portraits or 2D geometry use fig.update_xaxes(constrain="domain") and fig.update_yaxes(scaleanchor="x", scaleratio=1, constrain="domain"). Pair linked views side by side with mo.hstack([left, right], widths="equal", wrap=True).`,
+  plotly: `lh_plotly(fig, height=360, title=..., xaxis=("x",0,10), yaxis=("y",0,1)) returns mo.ui.plotly; don't rewrap. Pass a trace list instead of fig: [lh_line("Current",x=x,y=y),lh_line("Base",True,x=x,y=y0)]. Without x,y use **lh_line("Current") for styling. For custom layout use lh_figure(*traces, barmode="group"). Each axis also accepts a label or (lo,hi). selectable=True: chart.value is point dicts or []. Prefer go.Contour/Heatmap to WebGL Streamtube. 3D scenes turn, zoom and reset on their own: set scene_camera to a clear first view and keep axis ranges fixed. Fix both axis ranges while scrubbing; flag clipping. For equal units in phase portraits or 2D geometry use fig.update_xaxes(constrain="domain") and fig.update_yaxes(scaleanchor="x", scaleratio=1, constrain="domain"). Pair linked views side by side with mo.hstack([left, right], widths="equal", wrap=True).`,
   matplotlib: `fig,ax=lh_mpl(figsize=(5.5,3.6)); ax.plot(x,y); display fig. Fix ax.set(xlim=(xmin,xmax),ylim=(ymin,ymax)) to compare. Figure + FigureCanvasAgg, 135dpi, constrained. No global pyplot/close("all").`,
   mermaid: `mo.mermaid("flowchart LR\\n A[Input] --> B[Output]") auto-themes; no fences; simple IDs; quote punctuation.`,
   layout: `Fit the studio to the action. Balance column heights; tuck lh_metrics(...) and a one-line live cue under the result they explain. A canvas and its chart are two views. Reuse controls. Use mo.hstack([left, right], widths="equal", wrap=True) for responsive charts side by side; stack at 320px. Display persistent widgets once in a parameter-independent cell; for HeatmapSelect call set_image downstream. Keep derivations open and only raw tables in mo.accordion. Lock axes while scrubbing; for equal units set scaleanchor="x", scaleratio=1, constrain="domain".
@@ -158,7 +153,7 @@ const aliases: Record<string, Recipe> = {
   mpl: "matplotlib", tabs: "layout", accordion: "layout",
   equation: "formula", latex: "formula",
   derivation: "formulaanimation",
-  lhtitle: "formula", lhformula: "formula", lhpalette: "formula", lhline: "formula", showcase: "example", lesson: "example", standard: "example",
+  lhtitle: "formula", lhformula: "formula", lhpalette: "formula", lhline: "plotly", lhfigure: "plotly", showcase: "example", lesson: "example", standard: "example",
   lhsteps: "steps", trace: "steps", stepper: "steps", algorithm: "steps", tree: "steps", stack: "steps", backprop: "steps", search: "steps",
   angle: "circularslider", dial: "circularslider", circular: "circularslider", circularrangeslider: "circularslider",
   spline: "splinedraw", curve: "splinedraw", bezier: "splinedraw", beziercurve: "splinedraw",
@@ -180,6 +175,8 @@ const WIDGETS = /^(board|steps|lenses|codelab|formula|chartpuck|griddraw|edgedra
 /** Recipes for what a failed lesson used, so fixing it does not need another help call. */
 export function failureHelp(error: string, code: string): string {
   if (!/TypeError|AttributeError|TraitError|KeyError/.test(error) || error.includes("Did you mean")) return "";
+  if (error.includes("KeyError") && /\blh_palette\b/.test(code))
+    return "\nPalette keys: fg, axis, muted, grid, surface, blue, orange, teal, pink, green, gold, purple, lime, red, active, reference, outline, series, scalar.";
   const source = code.replace(/\blh_code_lab\b/gi, "lh_codelab");
   const message = error.replace(/code_lab/gi, "codelab");
   const used = Object.keys(WIDGET_RECIPES).filter(key => WIDGETS.test(key) && new RegExp(`\\b(?:lh_)?${key}\\s*[(.]`, "i").test(source));
@@ -189,7 +186,7 @@ export function failureHelp(error: string, code: string): string {
 }
 
 const COMPACT_OVERVIEW = `Available widgets: formula, example, choose, chartpuck… ["all"] lists all; ["example"] full lesson; ["layout"] pane code.
-Fit question, not chart count. Canvas counts. Readings by result, not footer.
+Fit the question. Canvas counts. Readings by result, not footer.
 Forces: Q+lh_formula+lh_board | 3D+lh_metrics+cue
 Rail: Q+lh_formula+cue+readings | tall annotated chart/lh_lenses
 Transform: input→edit mo.ui.matrix+det/eigenvalues→output

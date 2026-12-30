@@ -9,6 +9,20 @@ knob
 t = float(knob.values["t"])
 `;
 const notebooks = {
+  board: `
+board = lh_board(points={"A": (2, 5)}, xlim=(0, 10), ylim=(0, 10))
+board
+# %%
+x, y = board.points["A"]
+board.draw([dict(x=[0, x], y=[0, y], color="#22d3ee", width=3)])
+`,
+  puck: `
+def draw_puck(ax, puck):
+    ax.axvline(puck.x[0], color="#22d3ee", linewidth=4)
+puck = ChartPuck.from_callback(draw_fn=draw_puck, x_bounds=(-3, 3), y_bounds=(-2, 2),
+    figsize=(5.5, 4), x=-1., y=0., throttle=80, puck_color="#f472b6")
+puck
+`,
   mass: control + `
 def mass_at(u):
     return [0.2 + 0.05*u, 0.5 - 0.03*u, 0.3 - 0.02*u]
@@ -289,6 +303,113 @@ async function benchmark(cdp, open) {
   for (const args of [['rawJump','mass',true,false],['smoothJump','mass',false,false],['rawReverse','mass',true,true],['smoothReverse','mass',false,true],['native','native',false,true],['compatibility','compatibility',false,false],['park','mass',false,false,true]]) {
     try { await run(...args); }
     catch (error) { violations.push(args[0]+': '+error.message); }
+  }
+  // Compare the local handle with the pointer, and the independently rendered
+  // Python line with the handle. Neither model writes nor POSTs prove a paint.
+  for (const name of ['board', 'puck']) {
+    try {
+      errors.length = 0;
+      const ctx = await open(name, 1280, 'dark', {main:true});
+      const board = name === 'board', steps = board ? 15 : 12;
+      const evaluate = expr => cdp.eval(expr, ctx);
+      const initial = await evaluate(`(async () => {
+        ${probe}
+        const board = ${board};
+        const surface = await waitFor(() => deep(board ? '.lh-board svg' : 'canvas').find(visible));
+        const rect = surface.getBoundingClientRect();
+        const samples = [];
+        let start, target, pressed, job, decodes = 0;
+        let read;
+        if (board) {
+          const pin = surface.querySelector('.pin');
+          read = () => {
+            const line = surface.querySelector('polyline');
+            const end = line?.points.getItem(1);
+            // The hover radius animates; measure the SVG origin, not its bounding box.
+            const {e:x,f:y} = pin.getScreenCTM();
+            return {x,y,backend:end && end.matrixTransform(surface.getScreenCTM()).x};
+          };
+        } else {
+          const decode = HTMLImageElement.prototype.decode;
+          HTMLImageElement.prototype.decode = function() {
+            if (!this.isConnected && this.src.startsWith('data:image/png')) decodes++;
+            return decode.call(this);
+          };
+          const g = surface.getContext('2d'), {width:w, height:h} = surface;
+          // Only read two scanlines per frame. Pink is the live puck, cyan the
+          // Matplotlib raster; an empty cyan strip means a blank background.
+          const locate = (y, pink) => {
+            const {data} = g.getImageData(0, y, w, 1);
+            let first, last;
+            for (let i=0; i<w; i++) {
+              const j=i*4;
+              if (data[j+3]<200 || data[j+2]<140) continue;
+              if (pink ? data[j]>220 && data[j+1]<150 : data[j]<80 && data[j+1]>180) {
+                first ??= i;
+                last = i;
+              }
+            }
+            return first == null ? null : rect.left+(first+last+1)*rect.width/(2*w);
+          };
+          let y=0;
+          while (y<h && locate(y,true)==null) y+=4;
+          if (y>=h) throw Error('No pink puck in canvas');
+          y+=8;
+          read = () => ({x:locate(y,true), y:rect.top+y*rect.height/h, backend:locate(Math.floor(h/3),false)});
+        }
+        start = await waitFor(() => {const s=read(); return s.backend!=null && s.x!=null && s});
+        if (!start) throw Error('Missing initial backend raster or board path');
+        target=start.x;
+        let downX;
+        surface.addEventListener('pointerdown',e=>{pressed=performance.now();downX=e.clientX},true);
+        addEventListener('pointermove',e=>{if(e.buttons && pressed)target=start.x+e.clientX-downX},true);
+        const tick=()=>{
+          if (pressed) samples.push({...read(),target});
+          job=requestAnimationFrame(tick);
+        };
+        tick();
+        window.__instrument = {start, stop:()=>{
+          cancelAnimationFrame(job);
+          return {samples,pressed,decodes};
+        }};
+        // One eighth of a board unit is exactly representable at its 0.001 precision.
+        return {start,origin:performance.timeOrigin,stride:board ? rect.width/80 : 8};
+      })()`);
+      posts.length = sockets.length = 0;
+      const drag = await press(cdp, ctx, '__instrument.start');
+      for (let i=1; i<=steps; i++) {
+        await drag.move(i*initial.stride);
+        await delay(16);
+      }
+      await drag.release(steps*initial.stride);
+      await delay(900);
+      const {samples,pressed,decodes} = await evaluate('__instrument.stop()');
+      const last = samples.at(-1);
+      const updates = samples.filter(s=>s.backend!=null).map(s=>s.backend);
+      const input = posts.find(p=>board ? /"points"\s*:/.test(p.body) : /"x"\s*:\s*\[/.test(p.body));
+      const result = runs[name] = {
+        steps, frames:samples.length, decodes, errors:[...errors],
+        postMs:input ? input.wall-initial.origin-pressed : null,
+        backendPositions:new Set(updates).size,
+        blankFrames:samples.filter(s=>s.x==null || s.backend==null).length,
+        maxLagPx:Math.max(...samples.map(s=>Math.round(Math.abs(s.x-s.target)))),
+        bouncePx:Math.max(0,...samples.slice(1).map((s,i)=>samples[i].x-s.x)),
+        settlePx:Math.abs(last.x-initial.start.x-steps*initial.stride),
+        backendErrorPx:Math.abs(last.x-last.backend),
+      };
+      if (!input) result.postDiagnostics = posts.slice(0,2).map(p=>[p.path,p.body.slice(0,300)]);
+      check(name+': no runtime errors', !errors.length);
+      check(name+': continuous rendering', samples.length>=steps && !result.blankFrames);
+      check(name+': intermediate Python redraws', result.backendPositions>=3 && sockets.length>0 && input);
+      check(name+': exact release', result.settlePx<=0.5 && result.backendErrorPx<=1);
+      if (board) {
+        check('board: first-frame tracking without bounce', result.maxLagPx===0 && result.bouncePx===0 &&
+          new Set(samples.map(s=>s.x)).size>=steps);
+      } else {
+        check('puck: leading edge', result.postMs!=null && result.postMs>=-1 && result.postMs<=30);
+        check('puck: decode before swap', decodes>=2);
+      }
+    } catch (error) { violations.push(name+': '+error.message); }
   }
   for (const [key,limit] of [['reversal',20],['return',34]]) {
     const raw = runs.rawReverse?.[key+'LagMs'], smooth = runs.smoothReverse?.[key+'LagMs'];

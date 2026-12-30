@@ -300,6 +300,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     height => rememberHeight(win, options.routeSlug, rootWidth(), height));
   let frame: HTMLIFrameElement | undefined;
   let queued = false, admitted = false;
+  let attachRetry: number | undefined;
   // The old lesson stays on screen until its reset copy is ready to replace it.
   let previous: HTMLIFrameElement | undefined;
   function dropPrevious() { previous?.remove(); previous = undefined; }
@@ -372,6 +373,10 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
   themes.subscribe(signal, render);
 
   function clearFrame() {
+    dropPrevious();
+    clearNavigation();
+  }
+  function clearNavigation() {
     if (!signal.aborted) onState("loading");
     syncTheme = undefined;
     postLayout = undefined;
@@ -465,12 +470,15 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     }
     if (queued) return;
     if (isParked(routeKey) && !stage.isConnected) {
-      queueMicrotask(() => { if (!signal.aborted) render(); });
+      attachRetry ??= win.requestAnimationFrame(() => {
+        attachRetry = undefined;
+        if (!signal.aborted) render();
+      });
       return;
     }
     const kept = takeParked(routeKey, stage);
     if (!kept && !admitted) {
-      clearFrame();
+      clearNavigation();
       progress.textContent = "Opening notebook…";
       if (!requestOpening(signal, () => {
         queued = false;
@@ -487,7 +495,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     io?.disconnect();
     io = undefined;
     if (!kept) {
-      clearFrame();
+      clearNavigation();
       progress.textContent = "Opening notebook…";
     } else {
       navigation?.abort();
@@ -600,7 +608,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
           win.clearTimeout(timeout);
           watchStage();
           ready = true;
-          // One height change per card: hold early sizes until the output settles, but not forever.
+          // Ignore provisional resizes until paint supplies a measured height or output settles.
           holdTimer = win.setTimeout(applyHeight, 2500);
           progress.textContent = "Waiting for notebook output…";
           if (!painted && !renderFailed && renderWatchdog === undefined) {
@@ -625,6 +633,10 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
           if (painted) return;
           note("paint-hint");
           painted = true;
+          if (!expanded && Number.isFinite(data.height) && data.height > 0) {
+            nextHeight = data.height;
+            sizer.autoResize(data.height);
+          }
           reveal();
           break;
         case "lh-marimo-rendered":
@@ -707,7 +719,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
       previous.inert = true;
       previous.classList.add("lh-marimo-previous");
     }
-    clearFrame();
+    clearNavigation();
     if (stalled) {
       watchStartup();
       void store.resync();
@@ -718,7 +730,8 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
   }
   signal.addEventListener("abort", () => {
     if (options.shouldPark?.()) keep?.();
-    clearSettingsWait(); endStartupWait(); win.clearTimeout(settling); io?.disconnect(); dropPrevious(); clearFrame(); root.remove();
+    if (attachRetry !== undefined) win.cancelAnimationFrame(attachRetry);
+    clearSettingsWait(); endStartupWait(); win.clearTimeout(settling); io?.disconnect(); clearFrame(); root.remove();
   }, { once: true });
   beforeRemoval(root, signal, () => keep?.());
   store.subscribe(signal, render);

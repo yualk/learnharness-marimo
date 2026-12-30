@@ -121,6 +121,10 @@ def audit_layout_quality(tree):
                         has_right_pane = True
                 elif cname == 'lh_plotly':
                     plotly_calls += 1
+                    for kw in node.keywords:
+                        if kw.arg in ('xaxis', 'yaxis') and isinstance(kw.value, (ast.Tuple, ast.List)) and len(kw.value.elts) in (2, 3):
+                            if any(_is_dynamic_bound(bound) for bound in kw.value.elts[-2:]):
+                                errors.append(f"Layout rule [locked-axes]: Dynamic min/max in lh_plotly({kw.arg}=...) causes scrubbing jitter. Lock constant numeric bounds (e.g. {kw.arg}=(0, 10)).")
                 elif cname in ('update_xaxes', 'update_yaxes'):
                     for kw in node.keywords:
                         if kw.arg == 'range' and _is_dynamic_bound(kw.value):

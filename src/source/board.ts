@@ -9,7 +9,7 @@ export function render({ model, el }) {
   box.className = "lh-board";
   box.style.cssText = "width:100%;max-width:min(100%, calc(var(--lh-board-height, 560px) * " + W / H + "));margin-inline:auto";
   const svg = make("svg", { viewBox: "0 0 " + W + " " + H, role: "group", "aria-label": v.label });
-  svg.style.cssText = "display:block;width:100%;height:auto;touch-action:none;user-select:none;border-radius:6px;background:color-mix(in srgb, currentColor 5%, transparent)";
+  svg.style.cssText = "display:block;width:100%;height:auto;user-select:none;border-radius:6px;background:color-mix(in srgb, currentColor 5%, transparent)";
   make("style", {}, svg).textContent = "[role=button]{outline:none}[role=button]:focus-visible>.pin,rect:focus-visible{stroke:var(--lh-tangle,#60a5fa);stroke-width:4;stroke-opacity:1}.pin{transition:r .12s ease-out}g:hover>.pin{r:16px}g:active>.pin{r:17px}.pulse{opacity:0;pointer-events:none}" +
     "@media (prefers-reduced-motion:no-preference){.lh-board:not([data-used]) .pulse{animation:lh-pulse 2.2s ease-out 4}}@keyframes lh-pulse{0%{r:14px;opacity:.7}70%,100%{r:30px;opacity:0}}";
   const heat = make("image", { width: W, height: H, preserveAspectRatio: "none", style: "image-rendering:pixelated" }, svg);
@@ -22,12 +22,28 @@ export function render({ model, el }) {
     box.append(note);
   }
   el.replaceChildren(box);
-  let points = structuredClone(model.get("points")), boxes = structuredClone(model.get("boxes")), timer, active;
+  let points = { ...model.get("points") }, boxes = model.get("boxes").slice(), timer, active;
+  const pending = new Set(), handles = [];
   // Python redraws while you drag: send the next position once the last drawing arrives, or after 60 ms if nothing was drawn.
-  let busy = false, moved = false;
-  const send = () => { clearTimeout(timer); timer = undefined; moved = false; busy = true; model.set("points", structuredClone(points)); model.set("boxes", structuredClone(boxes)); model.save_changes(); };
-  const later = () => { moved = true; busy ? timer ??= setTimeout(send, 60) : send(); };
-  const drawn = () => { layers(); busy = false; if (moved) send(); };
+  let busy = false, sending = false;
+  const send = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    if (!pending.size) return;
+    let pinsChanged = false, boxesChanged = false;
+    for (const item of pending) {
+      item.committed = origin(item);
+      if (item.key !== undefined) pinsChanged = true;
+      else boxesChanged = true;
+    }
+    pending.clear();
+    busy = sending = true;
+    if (pinsChanged) model.set("points", { ...points });
+    if (boxesChanged) model.set("boxes", boxes.slice());
+    sending = false;
+    model.save_changes();
+  };
+  const drawn = () => { layers(); busy = false; if (pending.size) send(); };
   const layers = () => {
     const { heat: src = "", lines = [] } = model.get("layers") || {};
     if (heat.getAttribute("href") !== src) heat.setAttribute("href", src);
@@ -44,46 +60,80 @@ export function render({ model, el }) {
       return p;
     }));
   };
-  const place = () => {
-    for (const n of pins.children) {
-      const [x, y] = points[n.dataset.key];
+  const place = ({ node: n, key, index: i }) => {
+    if (key !== undefined) {
+      const [x, y] = points[key];
       n.setAttribute("transform", "translate(" + X(x) + " " + Y(y) + ")");
       n.setAttribute("aria-label", n.dataset.key + " at " + x + ", " + y);
-    }
-    [...blocks.children].forEach((n, i) => {
+    } else {
       const [l, r, b, t] = boxes[i];
       for (const [k, a] of Object.entries({ x: X(l), y: Y(t), width: (r - l) * S, height: (t - b) * S })) n.setAttribute(k, a);
       n.setAttribute("aria-label", "Obstacle " + (i + 1) + " at " + l + ", " + b);
-    });
+    }
   };
-  const at = e => { const r = svg.getBoundingClientRect(); return [x0 + (e.clientX - r.left) / r.width * (x1 - x0), y1 - (e.clientY - r.top) / r.height * (y1 - y0)]; };
+  let rect, rectFrame;
+  const updateRect = () => {
+    if (!active || rectFrame !== undefined) return;
+    rect = svg.getBoundingClientRect();
+    rectFrame = requestAnimationFrame(() => { rectFrame = undefined; });
+  };
+  const resize = new ResizeObserver(updateRect);
+  resize.observe(svg);
+  const at = e => [x0 + (e.clientX - rect.left) / rect.width * (x1 - x0), y1 - (e.clientY - rect.top) / rect.height * (y1 - y0)];
   const origin = item => item.key !== undefined ? points[item.key] : [boxes[item.index][0], boxes[item.index][2]];
   const move = (item, x, y) => {
-    if (item.key !== undefined) points[item.key] = [snap(fit(x, v.reach[0], v.reach[1])), snap(fit(y, v.reach[2], v.reach[3]))];
-    else {
+    if (item.key !== undefined) {
+      x = snap(fit(x, v.reach[0], v.reach[1]));
+      y = snap(fit(y, v.reach[2], v.reach[3]));
+      if (points[item.key][0] === x && points[item.key][1] === y) return;
+      points[item.key] = [x, y];
+    } else {
       const [l, r, b, t] = boxes[item.index], w = r - l, h = t - b;
       const left = fit(l + snap(x - l), x0, x1 - w), low = fit(b + snap(y - b), y0, y1 - h);
+      if (left === l && low === b) return;
       boxes[item.index] = [left, left + w, low, low + h];
+      x = left; y = low;
     }
-    place();
-    later();
+    place(item);
+    if (item.committed[0] === x && item.committed[1] === y) pending.delete(item);
+    else pending.add(item);
+    if (pending.size) busy ? timer ??= setTimeout(send, 60) : send();
   };
   const grab = (node, item) => {
+    item.node = node;
+    handles.push(item);
+    node.style.touchAction = "none";
     node.style.cursor = "grab";
     node.setAttribute("tabindex", "0");
     node.setAttribute("role", "button");
     node.addEventListener("pointerdown", e => {
-      if (e.button) return;
+      if (active || e.button) return;
       e.preventDefault();
       node.focus({ preventScroll: true });
       node.setPointerCapture(e.pointerId);
+      rect = svg.getBoundingClientRect();
       const [x, y] = at(e), o = origin(item);
-      active = [node, x - o[0], y - o[1]];
+      active = { node, id: e.pointerId, dx: x - o[0], dy: y - o[1] };
+      window.addEventListener("scroll", updateRect, true);
       node.style.cursor = "grabbing";
       box.dataset.used = "";
     });
-    node.addEventListener("pointermove", e => { if (active?.[0] !== node) return; const [x, y] = at(e); move(item, x - active[1], y - active[2]); });
-    const drop = () => { if (active?.[0] !== node) return; active = undefined; node.style.cursor = "grab"; send(); };
+    const owns = e => active?.node === node && active.id === e.pointerId;
+    node.addEventListener("pointermove", e => {
+      if (!owns(e)) return;
+      updateRect();
+      const [x, y] = at(e);
+      move(item, x - active.dx, y - active.dy);
+    });
+    const drop = e => {
+      if (!owns(e)) return;
+      window.removeEventListener("scroll", updateRect, true);
+      if (rectFrame !== undefined) cancelAnimationFrame(rectFrame);
+      rectFrame = active = undefined;
+      node.style.cursor = "grab";
+      send();
+    };
+    node.addEventListener("lostpointercapture", drop);
     node.addEventListener("pointerup", drop);
     node.addEventListener("pointercancel", drop);
     node.addEventListener("keydown", e => {
@@ -109,13 +159,27 @@ export function render({ model, el }) {
     make("text", { "text-anchor": "middle", dy: "0.36em", fill: "#0b0f16", style: "font:700 15px system-ui,sans-serif;pointer-events:none" }, g).textContent = key.slice(0, 2);
     grab(g, { key });
   });
-  const sync = () => { if (active || timer) return; points = structuredClone(model.get("points")); boxes = structuredClone(model.get("boxes")); place(); };
-  place();
+  const refresh = () => { for (const item of handles) { item.committed = origin(item); place(item); } };
+  const sync = () => {
+    if (sending || active || pending.size) return;
+    points = { ...model.get("points") };
+    boxes = model.get("boxes").slice();
+    refresh();
+  };
+  refresh();
   layers();
   model.on("change:layers", drawn);
   model.on("change:points", sync);
   model.on("change:boxes", sync);
-  return () => { clearTimeout(timer); model.off("change:layers", drawn); model.off("change:points", sync); model.off("change:boxes", sync); };
+  return () => {
+    window.removeEventListener("scroll", updateRect, true);
+    resize.disconnect();
+    if (rectFrame !== undefined) cancelAnimationFrame(rectFrame);
+    clearTimeout(timer);
+    model.off("change:layers", drawn);
+    model.off("change:points", sync);
+    model.off("change:boxes", sync);
+  };
 }`;
 
 export const BOARD_PY = `    def lh_board(points=None, boxes=None, *, xlim=(0, 10), ylim=(0, 10), snap=None, label="Drag board"):

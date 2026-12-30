@@ -64,17 +64,36 @@ def _probe_sliders(app, defs, notes_path, budget=2.5):
     stop.daemon = True
     stop.start()
     import base64, hashlib, html, math, re
-    import numpy as np
+    np = sys.modules.get('numpy')
     noise = re.compile(r'''(object-id|random-id|id|data-[a-z-]*id)=['"][^'"]*['"]|&quot;uid&quot;:&quot;[^&]*&quot;''')
     figure = re.compile(r"data-figure='([^']*)'")
     def extent(fig, axis):
+        nonlocal np
         low, high = math.inf, -math.inf
         for trace in fig.get('data', ()):
             data = trace.get(axis)
+            if data is None:
+                continue
             if isinstance(data, dict):
+                if np is None:
+                    import numpy as np
                 data = np.frombuffer(base64.b64decode(data['bdata']), dtype=data['dtype'])
-            for value in data if data is not None else ():
-                if isinstance(value, (int, float, np.number)) and math.isfinite(value):
+            if np is not None and isinstance(data, (list, np.ndarray)) and len(data) > 32:
+                try:
+                    values = np.asarray(data)
+                except (TypeError, ValueError, OverflowError):
+                    values = None
+                if values is not None and values.ndim == 1 and values.dtype.kind in 'iuf':
+                    if values.dtype.kind == 'f':
+                        finite = np.isfinite(values)
+                        if not finite.all():
+                            values = values[finite]
+                    if values.size:
+                        low = min(low, values.min().item())
+                        high = max(high, values.max().item())
+                    continue
+            for value in data:
+                if (isinstance(value, (int, float)) or (np is not None and isinstance(value, np.number))) and math.isfinite(value):
                     low, high = min(low, value), max(high, value)
         return low, high
     def axes(fig):
@@ -96,6 +115,8 @@ def _probe_sliders(app, defs, notes_path, budget=2.5):
             clean = noise.sub('', text).encode()
             digest.update(len(clean).to_bytes(8, 'little'))
             digest.update(clean)
+            if "data-figure='" not in text:
+                continue
             for match in figure.finditer(text):
                 figures.append(axes(json.loads(html.unescape(match[1]))))
         return digest.digest(), figures
@@ -115,29 +136,31 @@ def _probe_sliders(app, defs, notes_path, budget=2.5):
     views = any(type(control) in (mo.ui.radio, mo.ui.dropdown, mo.ui.tabs) for control in defs.values())
     cells = [cell for cell in app._cell_manager.cells() if cell is not None]
     setup_defs = set(app._setup._glbls) if getattr(app, '_setup', None) is not None else set()
+    homes, consumers, reusable = {}, {}, {}
+    for index, cell in enumerate(cells):
+        for key in cell.defs:
+            homes[key] = index
+        for key in cell.refs:
+            consumers.setdefault(key, []).append(index)
+        if cell.defs and not (cell.defs & setup_defs) and all(key in defs for key in cell.defs):
+            reusable.update((key, defs[key]) for key in cell.defs)
     for name, control, picks in sliders:
-        home = next((cell for cell in cells if name in cell.defs), None)
+        home = homes.get(name)
         if home is None:
             continue
-        # Only re-execute cells transitively downstream of this slider; skip upstream imports/helpers/meshes.
-        dirty = {name}
-        while True:
-            added = False
-            for cell in cells:
-                if cell is home or not (cell.refs & dirty):
+        # A move changes only this name, not other controls defined alongside it.
+        known = reusable.copy()
+        known.update((key, defs[key]) for key in cells[home].defs if key in defs)
+        visited = {home}
+        pending = [name]
+        while pending:
+            for index in consumers.get(pending.pop(), ()):
+                if index in visited:
                     continue
-                if cell.defs - dirty:
-                    dirty |= cell.defs
-                    added = True
-            if not added:
-                break
-        known = {key: defs[key] for key in home.defs if key in defs}
-        for cell in cells:
-            if cell is home or not cell.defs or (cell.refs & dirty) or (cell.defs & setup_defs):
-                continue
-            if all(key in defs for key in cell.defs):
-                for key in cell.defs:
-                    known[key] = defs[key]
+                visited.add(index)
+                for key in cells[index].defs:
+                    known.pop(key, None)
+                    pending.append(key)
         # Convert like a real move does, so an integer slider stays an integer.
         values = [control._convert_value(pick) for pick in picks]
         original, seen, runs = control._value, set(), []

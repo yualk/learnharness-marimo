@@ -19,14 +19,16 @@ export const CODE_LAB_PY = String.raw`    def lh_code_lab(starter, *, language="
                 self.first_failure = next((r for r in rows if not r["ok"]), None)
                 self.ok = error is None and self.first_failure is None and self.total > 0
                 status = f"{self.passed} / {self.total} checks passing" if submitted else f"Starter code — edit & click {submit_label} (Ctrl+Enter)"
-                tone = "#2DD4BF" if self.ok else ("#F472B6" if submitted else "currentColor")
+                success, failure = "light-dark(#0f766e, #2dd4bf)", "light-dark(#b91c1c, #fb7185)"
+                tone = success if self.ok else (failure if submitted else "currentColor")
                 body = [f'<div style="display:flex;align-items:center;gap:.45rem;margin-bottom:.25rem"><strong style="color:{tone}">{escape(status)}</strong></div>']
                 for row in rows:
-                    mark = '<span style="color:#2DD4BF;font-weight:700">✓</span>' if row["ok"] else '<span style="color:#F472B6;font-weight:700">✗</span>'
+                    color, symbol = (success, "✓") if row["ok"] else (failure, "✗")
+                    mark = f'<span style="color:{color};font-weight:700">{symbol}</span>'
                     body.append(f'<div style="border-top:1px solid color-mix(in srgb,currentColor 14%,transparent);padding:.2rem 0">{mark} {escape(str(row["name"]))}</div>')
                 bad = self.first_failure
                 if error:
-                    body.append(f'<code style="display:block;margin-top:.35rem;color:#F472B6">{escape(error)}</code>')
+                    body.append(f'<code style="display:block;margin-top:.35rem;color:{failure}">{escape(error)}</code>')
                 elif bad:
                     for key in ("input", "expected", "actual"):
                         body.append(f'<div style="font-size:.84rem;opacity:.88">{key.capitalize()}: <code>{escape(short(bad[key]))}</code></div>')

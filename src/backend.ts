@@ -14,19 +14,25 @@ import { Store } from "./store.ts";
 
 const objSchema = (properties: Record<string, unknown>, required: string[] = []): TSchema =>
   (required.length ? { type: "object", properties, required } : { type: "object", properties }) as unknown as TSchema;
-const title = { type: "string", minLength: 1, maxLength: MAX_TITLE_LENGTH };
-const summary = { type: "string", minLength: 1, maxLength: MAX_SUMMARY_LENGTH };
-const code = { type: "string", description: 'Plain Python cells split by "# %%", or a complete marimo notebook.' };
-const packages = { type: "array", items: { type: "string" }, maxItems: MAX_PACKAGES_PER_CALL, minItems: 1 };
+const str = { type: "string" };
+const int = { type: "integer" };
+const strList = { type: "array", items: str };
+const lesson = { title: str, summary: str, code: str, packages: strList };
+const edit = objSchema({ before: str, after: str }, ["before", "after"]);
 const MAX_DRAFTS = 16;
 const MAX_DRAFT_BYTES = 512 * 1024;
-const visualizerId = { type: "string" };
-const revision = { type: "integer", minimum: 1 };
 const pkgKey = (name: string) => name.toLowerCase().replace(/[-_.]+/g, "-");
 
 function object(input: unknown): Record<string, unknown> {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Expected an object");
   return input as Record<string, unknown>;
+}
+
+function packageList(value: unknown, minimum = 0) {
+  if (!Array.isArray(value) || value.length < minimum || value.length > MAX_PACKAGES_PER_CALL) {
+    throw new Error(`Expected ${minimum}–${MAX_PACKAGES_PER_CALL} package names`);
+  }
+  return normalizePackageList(value);
 }
 
 function id(value: unknown) {
@@ -154,8 +160,7 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
     if (args.edit !== undefined && (!previous || args.code !== undefined)) throw new Error("Use either edit or code, not both");
     const { raw, bytes: rawBytes } = checkedCode(previous && args.edit !== undefined
       ? applyExactEdit(expandStoredHelpers(store.readRevisionSource(previous.id, previous.revision).code), args.edit) : args.code);
-    if (args.packages !== undefined && !Array.isArray(args.packages)) throw new Error("Expected a package list");
-    const packages = allowedPackages(normalizePackageList(args.packages ?? previous?.packages));
+    const packages = allowedPackages(args.packages === undefined ? normalizePackageList(previous?.packages) : packageList(args.packages));
     signal = trustedSignal(signal);
     const { code, validation } = await prepare(raw, packages, signal);
     signal.throwIfAborted();
@@ -188,19 +193,21 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
         summary: record.summary, file: record.file, routeSlug: record.routeSlug, packages: record.packages,
         sessionId: chatId, validationMs: validation.durationMs, warnings: validation.warnings };
       const warnText = validation.warnings.length
-        ? `\nQuality checks (consider fixing via ${TOOL_NAMES.update}):\n- ${validation.warnings.join("\n- ")}`
+        ? `\nQuality checks:\n- ${validation.warnings.join("\n- ")}`
         : "";
-      const checks = `\nVerified: it runs, layout rules pass${validation.sliders ? `, ${validation.sliders} slider${validation.sliders === 1 ? "" : "s"} moved end to end` : ""}.`;
-      return result(`${update ? "Updated" : "Created"} “${record.title}” (ID ${record.id}, revision ${record.revision}).${checks}${update ? "" : "\nIt is on screen now. Name one control to move, ask what will change, then let the learner try it."}${warnText}`, details);
+      const sweep = validation.sliders ? `, ${validation.sliders} slider${validation.sliders === 1 ? "" : "s"} swept end to end` : "";
+      return result(`${update ? "Updated" : "Showing"} “${record.title}” (ID ${record.id}, revision ${record.revision}). Verified: run, layout${sweep}.${update ? "" : "\nName a control. Ask for a prediction, then let them try."}${warnText}`, details);
     };
     return [
-      { name: TOOL_NAMES.visualize, label: "Interactive marimo visualizer",
-        description: `Show an interactive lesson in this chat${settings.preferOverDemo ? ", in place of `demo`" : ""}. Use it when the concept is DYNAMIC: something to sweep, step, sample or simulate. Not async: it is tested and on screen when the call returns.`,
-        parameters: objSchema({ title, summary, code, packages }, ["title", "summary", "code"]), execute: write(false) },
-      { name: TOOL_NAMES.update, label: "Update marimo visualizer", description: "Change a saved lesson with one unique literal {before,after} edit, or code. Give expectedRevision, except when visualizerId is \"draft\" (the last failed attempt).",
-        parameters: objSchema({ visualizerId, expectedRevision: revision, edit: objSchema({ before: { type: "string", minLength: 1 }, after: { type: "string" } }, ["before", "after"]), code, title, summary, packages }, ["visualizerId"]), execute: write(true) },
-      { name: TOOL_NAMES.read, label: "Read marimo visualizer", description: "Read source in this chat, optionally by revision or line window.",
-        parameters: objSchema({ visualizerId, revision, startLine: revision, lineCount: { ...revision, maximum: 200 } }, ["visualizerId"]), async execute(_callId, input, signal) {
+      { name: TOOL_NAMES.visualize, label: "Marimo visualizer",
+        description: "Create, validate, and show a live Python visualizer.",
+        parameters: objSchema(lesson, ["title", "summary", "code"]), execute: write(false) },
+      { name: TOOL_NAMES.update, label: "Update visualizer",
+        description: "Patch with unique {before,after} edit or code; give expectedRevision unless \"draft\".",
+        parameters: objSchema({ visualizerId: str, expectedRevision: int, edit, ...lesson }, ["visualizerId"]), execute: write(true) },
+      { name: TOOL_NAMES.read, label: "Read visualizer",
+        description: "Read saved visualizer source or line window.",
+        parameters: objSchema({ visualizerId: str, revision: int, startLine: int, lineCount: int }, ["visualizerId"]), async execute(_callId, input, signal) {
           active.throwIfAborted(); signal?.throwIfAborted();
           const args = object(input);
           const current = owned(args.visualizerId, chatId);
@@ -211,9 +218,9 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
           const details = { ...record, ...range };
           return result(`${JSON.stringify(details)}\n${selection}`, details);
         } },
-      { name: TOOL_NAMES.widgetHelp, label: "Marimo widget help",
-        description: "Verified usage for named widgets, helpers, plotting and layout. Omit names for an index.",
-        parameters: objSchema({ widgets: { type: "array", items: { type: "string" } } }), async execute(_callId, input, signal) {
+      { name: TOOL_NAMES.widgetHelp, label: "Widget help",
+        description: "Get widget/helper recipes; omit names for index.",
+        parameters: objSchema({ widgets: strList }), async execute(_callId, input, signal) {
           active.throwIfAborted(); signal?.throwIfAborted();
           const { widgets } = object(input);
           if (widgets !== undefined && (!Array.isArray(widgets) || widgets.some(name => typeof name !== "string"))) {
@@ -221,10 +228,11 @@ export function activate(ctx: PluginBackendContext): () => Promise<void> {
           }
           return result(getWidgetHelp(widgets), {});
         } },
-      { name: TOOL_NAMES.installPackage, label: "Install Python packages", description: "Stage approved Python distributions. A settings restart may be required.",
-        parameters: objSchema({ packages }, ["packages"]), async execute(_callId, input, signal) {
+      { name: TOOL_NAMES.installPackage, label: "Install packages",
+        description: "Stage approved Python packages.",
+        parameters: objSchema({ packages: strList }, ["packages"]), async execute(_callId, input, signal) {
           active.throwIfAborted(); signal?.throwIfAborted();
-          const names = allowedPackages(normalizePackageList(object(input).packages));
+          const names = allowedPackages(packageList(object(input).packages, 1));
           const runSignal = trustedSignal(signal ? AbortSignal.any([active, signal]) : active);
           const status = await runtime.installPackages(names, runSignal);
           runSignal.throwIfAborted();

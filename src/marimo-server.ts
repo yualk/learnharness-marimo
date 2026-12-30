@@ -15,22 +15,30 @@ import { HOST } from "./runtime/host-server.ts";
 import { RUNTIME_HELPERS_PY } from "./source/normalizer.ts";
 
 const windows = process.platform === "win32";
+let mathArchive: { path: string; size: number; mtimeMs: number; tag: string } | undefined;
 
 /** Resolve offline math assets, unpacking lossless dist/math.br once on ZIP installs. */
 export function ensureMathDir(codeDirectory: string, dataDirectory: string): string {
   const direct = join(codeDirectory, "math");
   if (fs.existsSync(join(direct, "mathjax", "tex-mml-svg.js"))) return direct;
   const packedPath = join(codeDirectory, "math.br");
-  if (!fs.existsSync(packedPath)) return direct;
-  const packed = fs.readFileSync(packedPath);
-  const tag = createHash("sha256").update(packed).digest("hex").slice(0, 16);
+  const stat = fs.statSync(packedPath, { throwIfNoEntry: false });
+  if (!stat) return direct;
+  const { size, mtimeMs } = stat;
+  let packed: Buffer | undefined;
+  if (mathArchive?.path !== packedPath || mathArchive.size !== size || mathArchive.mtimeMs !== mtimeMs) {
+    packed = fs.readFileSync(packedPath);
+    const tag = createHash("sha256").update(packed).digest("hex").slice(0, 16);
+    mathArchive = { path: packedPath, size, mtimeMs, tag };
+  }
+  const { tag } = mathArchive;
   const target = join(dataDirectory, "_lh_math", tag);
   if (fs.existsSync(join(target, ".ready"))) return target;
   const staging = `${target}.tmp-${randomBytes(4).toString("hex")}`;
   fs.mkdirSync(staging, { recursive: true });
   try {
     if (fs.existsSync(direct)) fs.cpSync(direct, staging, { recursive: true });
-    const raw = brotliDecompressSync(packed);
+    const raw = brotliDecompressSync(packed ?? fs.readFileSync(packedPath));
     if (raw.length < 4) throw new Error("Corrupt math.br header");
     const hdrLen = raw.readUInt32LE(0);
     const entries = JSON.parse(raw.subarray(4, 4 + hdrLen).toString("utf8")) as [string, number][];
@@ -560,7 +568,7 @@ export class MarimoRuntime {
       const mathDir = ensureMathDir(this.codeDirectory, this.directory);
       const child = this.server = spawn(envPython(this.directory, generation), [script, String(port), String(launch.includeCode),
         String(launch.sessionTtlSeconds), mathDir], { cwd: this.directory, windowsHide: true, detached: !windows,
-        stdio: ["pipe", "ignore", "pipe"], env: {
+        stdio: ["pipe", "pipe", "pipe"], env: {
           ...env, LH_MARIMO_SECRET: this.secret, LH_MARIMO_CAPABILITY: capability, PYTHONUTF8: "1", MPLBACKEND: "Agg",
           OMP_NUM_THREADS: "1", OPENBLAS_NUM_THREADS: "1", MKL_NUM_THREADS: "1", NUMEXPR_NUM_THREADS: "1",
         } });
@@ -585,8 +593,23 @@ export class MarimoRuntime {
       child.once("exit", exited);
       child.once("close", exited);
       this.recordSpawn(child, spawned);
+      // Avoid a connection-refused timeout while Python is still importing.
+      // The instance-checked health response remains the authority on readiness.
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(wake, 2500);
+        function wake() {
+          clearTimeout(timer);
+          child.stdout.off("data", wake);
+          child.off("close", wake);
+          resolve();
+        }
+        child.stdout.once("data", wake);
+        child.once("close", wake);
+      });
     }
     const deadline = Date.now() + 25_000;
+    const delays = [20, 35, 60];
+    let attempt = 0;
     while (Date.now() < deadline && this.server && !this.disposed) {
       const health = await this.healthCheck(baseUrl, 1200);
       if (health && this.server && !this.disposed) {
@@ -599,7 +622,7 @@ export class MarimoRuntime {
           installedPackages: health.packages, progressMessage: null, error: null };
         return promotion ? ready : this.publish(ready); // do not announce a new live endpoint until pointer commit
       }
-      await delay(120);
+      await delay(delays[attempt++] ?? 100);
     }
     await this.stop();
     throw new Error(`Marimo failed to start: ${log}`);

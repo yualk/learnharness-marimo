@@ -138,7 +138,7 @@ For an unchanged catalog install, LearnHarness manages updates without touching 
 
 Use a release ZIP if the plugin is not yet listed in **Browse** or if you want to pin a specific build:
 
-1. Download `marimo-visualizer-0.6.4.zip` from the [GitHub Release page](https://github.com/yualk/learnharness-marimo/releases/tag/v0.6.4).
+1. Download `marimo-visualizer-0.6.5.zip` from the [GitHub Release page](https://github.com/yualk/learnharness-marimo/releases/tag/v0.6.5).
 2. Open **Settings > Community plugins** in LearnHarness and click the folder button next to **Installed plugins** (or open `plugins/` inside your LearnHarness data directory).
 3. Extract the ZIP into `marimo-visualizer/dist/` so that `plugins/marimo-visualizer/dist/manifest.json` exists. When updating manually later, replace only `dist/` and keep sibling `data/`.
 4. Click **Refresh** in **Installed plugins**, enable **Marimo Visualizer**, and restart LearnHarness if you replaced already-loaded code.
@@ -168,7 +168,7 @@ Open **Settings > Plugins > Marimo Visualizer** to review or change plugin prefe
 | **Appearance** | `Auto` | Keep `Auto` | Matches the LearnHarness theme, or locks notebooks to `Light` or `Dark`. |
 | **Prefer Marimo over built-in HTML demos** | On | Keep On | Steers teaching and practice agents to call `marimo_visualize` instead of the built-in HTML `demo` tool. |
 | **Show Python source drawer** | On | Keep On | Adds **Source**, **Copy**, and **Edit & Run** controls to chat cards. |
-| **Keep lessons live after leaving a chat** | `5 minutes` | `5 minutes` or `10 minutes` | Keeps up to eight recent lessons alive for `1`, `2`, `5`, or `10` minutes so returning restores them with your slider state intact. |
+| **Keep lessons live after leaving a chat** | `5 minutes` | `5 minutes` or `10 minutes` | Keeps up to two recent lessons alive in the background (and up to eight during rapid chat updates) for `1`, `2`, `5`, or `10` minutes so returning restores them with your slider state intact. |
 
 In addition to plugin settings, **Settings > Community plugins** provides a per-plugin **Automatic updates** toggle that defaults to **Off**.
 
@@ -304,7 +304,7 @@ pnpm run verify:iframe
 pnpm run verify:drag
 ```
 
-`pnpm test` runs the backend, frontend, storage, transcript recovery, source normalization, and runtime policy test suites (234 tests with `LH_CHART_PYTHON` and `LH_EXPORT_VENV` set). `pnpm run pack:release` builds `dist/` and writes `release/marimo-visualizer-0.6.4.zip`.
+`pnpm test` runs the backend, frontend, storage, transcript recovery, source normalization, and runtime policy test suites (241 tests with `LH_CHART_PYTHON` and `LH_EXPORT_VENV` set). `pnpm run pack:release` builds `dist/` and writes `release/marimo-visualizer-0.6.5.zip`.
 
 ## License
 

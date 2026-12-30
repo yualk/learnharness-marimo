@@ -33,7 +33,9 @@ const helpers = {
         for name in ("blue", "pink", "teal", "gold", "purple", "orange", "lime"):
             latex = latex.replace(chr(92) + name + "{", chr(92) + "textcolor{" + p[name] + "}{")
         return latex`,
-  lh_line: `    def lh_line(label, reference=False, *, color=None, engine="plotly"):
+  lh_line: `    def lh_line(label, reference=False, *, color=None, engine="plotly", x=None, y=None):
+        if (x is None) != (y is None) or (x is not None and engine != "plotly"):
+            raise ValueError("Pass both x and y for a Plotly trace, or neither for styling")
         p = _lh_colors(lh_dark())
         color = p.get(color, color) if color else p["reference" if reference else "active"]
         if engine == "mpl":
@@ -41,11 +43,36 @@ const helpers = {
         if engine == "altair":
             return dict(description=label, color=color, strokeDash=[6, 4] if reference else [1, 0])
         if engine == "plotly":
-            return dict(name=label, line=dict(color=color, dash="dash" if reference else "solid"))
+            style = dict(name=label, line=dict(color=color, dash="dash" if reference else "solid"))
+            if x is None:
+                return style
+            from plotly.graph_objects import Scatter
+            return Scatter(x=x, y=y, mode="lines", **style)
         raise ValueError("engine must be plotly, mpl or altair")`,
-  lh_plotly: `    def lh_plotly(fig, height=360, selectable=False):
+  lh_figure: `    def lh_figure(*traces, **layout):
+        from plotly.graph_objects import Figure
+        data = traces[0] if len(traces) == 1 and isinstance(traces[0], (list, tuple)) else traces
+        return Figure(data=data, layout=layout)`,
+  lh_plotly: `    def lh_plotly(fig, height=360, selectable=False, *, title=None, xaxis=None, yaxis=None):
         import marimo as mo
         import plotly.io as pio
+        if isinstance(fig, (list, tuple)):
+            from plotly.graph_objects import Figure
+            fig = Figure(fig)
+        if title is not None:
+            fig.update_layout(title=title)
+        for axis, spec in (("xaxis", xaxis), ("yaxis", yaxis)):
+            if spec is None:
+                continue
+            if isinstance(spec, str):
+                fig.update_layout(**{axis + "_title": spec})
+            elif isinstance(spec, (tuple, list)) and len(spec) in (2, 3):
+                options = {axis + "_range": [spec[-2], spec[-1]], axis + "_autorange": False}
+                if len(spec) == 3 and spec[0]:
+                    options[axis + "_title"] = spec[0]
+                fig.update_layout(**options)
+            else:
+                raise ValueError(f"{axis} expects a label, (lo, hi), or (label, lo, hi)")
         layout = fig.layout
         def fill(obj, **defaults):
             obj.update({k:v for k,v in defaults.items() if getattr(obj,k) is None})
@@ -206,6 +233,8 @@ const helpers = {
         for item in items:
             raw = list(item)
             color = raw.pop() if len(raw) >= 5 and isinstance(raw[-1], str) and raw[-1] in swatches else None
+            if isinstance(raw[1], float):
+                raw[1] = f"{raw[1]:.2f}"
             label, value, *details = (escape(str(field)) for field in raw)
             dot = f'<span aria-hidden="true" style="display:inline-block;width:0.45rem;height:0.45rem;border-radius:50%;background:{swatches[color]};margin-inline-end:0.35rem;vertical-align:middle"></span>' if color else ""
             unit = f' <span style="font-size:0.85rem;font-weight:400;opacity:0.72">{details[0]}</span>' if details and details[0] else ""
@@ -325,6 +354,8 @@ const colors = `    def _lh_colors(dark):
         grid = "rgba(255,255,255,0.08)" if dark else "rgba(15,23,42,0.08)"
         heat = [[0,"#151822"],[0.32,"#1e3a5f"],[0.68,"#2dd4bf"],[1,"#fbbf24"]] if dark else "Cividis"
         return dict(stage=stage, deck=deck, fg=fg, axis=axis, outline=outline, grid=grid, heatmap=heat,
+                    muted=axis, fg_muted=axis, subtle=axis, surface=stage, red="#FCA5A5" if dark else "#B91C1C",
+                    text=fg, bg=stage, primary=blue, secondary=orange, accent=amber, gray=axis, grey=axis,
                     active=blue, reference=amber, series=[blue,amber,green,coral,purple,orange,lime], scalar="cividis",
                     blue=blue, pink=amber, teal=green, gold=coral, purple=purple, orange=orange, lime=lime, amber=amber, green=green, coral=coral,
                     text_blue=blue, text_amber=amber, text_green=green,

@@ -69,9 +69,9 @@ function addExpandToggle(card: HTMLElement, controls: HTMLElement, signal: Abort
   let promoted = false;
   let returnFocus: HTMLElement | undefined;
   const steps = element(controls, "div", "steps");
-  iconButton(steps, "previous", "Previous lesson (Left arrow)", signal, () => step(-1));
+  const previous = iconButton(steps, "previous", "Previous lesson (Left arrow)", signal, () => step(-1));
   const place = element(steps, "span", "place");
-  iconButton(steps, "next", "Next lesson (Right arrow)", signal, () => step(1));
+  const next = iconButton(steps, "next", "Next lesson (Right arrow)", signal, () => step(1));
   function step(by: number) {
     const all = lessonOrder(), next = all[(all.indexOf(card) + by + all.length) % all.length];
     if (!next || next === card || card.dataset.expanded !== "true") return;
@@ -89,7 +89,8 @@ function addExpandToggle(card: HTMLElement, controls: HTMLElement, signal: Abort
   function onKey(event: KeyboardEvent) {
     if (event.defaultPrevented) return;
     if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-      if (event.composedPath().some(node => "matches" in node && (node as Element).matches('input, textarea, button, pre, [role=separator], [role="menuitem"]'))) return;
+      if (event.composedPath().some(node => node !== toggle && node !== previous && node !== next &&
+        "matches" in node && (node as Element).matches('input, textarea, select, button, pre, [contenteditable="true"], [role=separator], [role="menuitem"], [role="slider"]'))) return;
       event.preventDefault();
       return step(event.key === "ArrowLeft" ? -1 : 1);
     }
@@ -199,7 +200,7 @@ function addExportMenu(controls: HTMLElement, feedback: HTMLElement, store: Plug
   const menu = element(wrap, "div", "export-menu");
   menu.setAttribute("role", "menu");
   menu.setAttribute("aria-label", "Download notebook");
-  menu.setAttribute("popover", "manual");
+  let promoted = false;
   menu.hidden = true;
   const items = formats.map(([format, title, hint]) => {
     const item = button(menu, title, signal, () => {
@@ -245,7 +246,10 @@ function addExportMenu(controls: HTMLElement, feedback: HTMLElement, store: Plug
   function close() {
     session?.abort();
     session = undefined;
-    if (!menu.hidden) menu.hidePopover?.();
+    if (promoted) {
+      try { menu.hidePopover(); } catch { /* Already detached. */ }
+      promoted = false;
+    }
     menu.hidden = true;
     download.setAttribute("aria-expanded", "false");
   }
@@ -254,8 +258,16 @@ function addExportMenu(controls: HTMLElement, feedback: HTMLElement, store: Plug
     menu.hidden = false;
     download.setAttribute("aria-expanded", "true");
     if (menu.showPopover) {
-      menu.style.maxHeight = "";
-      menu.showPopover();
+      menu.setAttribute("popover", "manual");
+      menu.style.maxHeight = menu.style.top = menu.style.left = "";
+      try {
+        menu.showPopover();
+        promoted = true;
+      } catch {
+        menu.removeAttribute("popover");
+      }
+    }
+    if (promoted) {
       const rect = download.getBoundingClientRect();
       const below = win.innerHeight - rect.bottom;
       const above = below < menu.offsetHeight + 12 && rect.top > below;
@@ -332,6 +344,7 @@ function mountNotebook(body: HTMLElement, bar: HTMLElement, dot: HTMLElement, st
     if (edit.hidden || original === undefined) return;
     if (!hasDraft) editor.value = original;
     hasDraft = editing = true;
+    read?.abort();
     syncEditor();
     editor.focus();
   });
@@ -342,6 +355,7 @@ function mountNotebook(body: HTMLElement, bar: HTMLElement, dot: HTMLElement, st
   const view = button(header, "View", signal, () => {
     editing = false;
     syncEditor();
+    showSource();
     code.focus();
   });
   function syncEditor() {
@@ -407,7 +421,7 @@ function mountNotebook(body: HTMLElement, bar: HTMLElement, dot: HTMLElement, st
     const text = fork?.code ?? original;
     code.textContent = text;
     copy.disabled = false;
-    if (ui) void decorateSource(code, text, ui, read.signal);
+    if (ui && !editing) void decorateSource(code, text, ui, read.signal);
   }
   let reset: ReturnType<typeof setTimeout> | undefined;
   const copy = button(header, "Copy", signal, async () => {

@@ -35,7 +35,13 @@ function minifyBridge(source) {
     return html.replace(/(<style>|<style id="lh-widget-styles">|<script>)([\s\S]*?)(<\/style>|<\/script>)/g,
       (original, open, body, close) => {
         const loader = open === "<script>" ? "js" : "css";
-        const { code } = transformSync(body, { ...minify, loader, supported: { "template-literal": false } });
+        const shrink = text => transformSync(text, { ...minify, loader, supported: { "template-literal": false } }).code;
+        // Compile the deferred script separately: combining statements or
+        // renaming across the split can leave dangling references in either half.
+        const region = loader === "js" && /window\.__lhExtStart=1;([\s\S]*?)window\.__lhExtEnd=1;/.exec(body);
+        const code = region
+          ? shrink(body.replace(region[0], "")) + "window.__lhExtStart=1;" + shrink(region[1]) + "window.__lhExtEnd=1;"
+          : shrink(body);
         if (/'''|`|\$\{|<\/(?:style|script)>/i.test(code)) return original;
         return open + code + close;
       });

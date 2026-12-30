@@ -13,12 +13,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
+import { buildSync } from "esbuild";
 import { DEFAULT_SETTINGS } from "../src/contract.ts";
 import { MarimoRuntime } from "../src/marimo-server.ts";
 import { Store } from "../src/store.ts";
 
 const REPO = resolve(fileURLToPath(new URL("../", import.meta.url)));
-const DIST_DIR = join(REPO, "dist");
 
 function findChrome() {
   const candidates = [
@@ -284,15 +284,33 @@ try {
       result: { content: [], details: { visualizerId: rec.id, revision: rec.revision, title: rec.title, summary: rec.summary, routeSlug: rec.routeSlug, file: rec.file, packages: [], sessionId: rec.sessionId, validationMs: 0, warnings: [] } },
       signal: new AbortController().signal,
     });
+    // Measure the actual shell after its message handler, including the resize footer.
+    window.__cold = {};
+    window.addEventListener("message", event => {
+      const frame = host.querySelector("iframe");
+      if (!frame || frame.contentWindow !== event.source || event.origin !== new URL(frame.src).origin) return;
+      const shell = frame.closest(".lh-marimo-frame");
+      const type = event.data?.type;
+      requestAnimationFrame(() => {
+        if (type === "lh-marimo-ready") window.__cold.reserved = shell.offsetHeight;
+        if (type === "lh-marimo-painted" && frame.classList.contains("lh-marimo-loaded") && !frame.inert) {
+          window.__cold.measured = event.data.height;
+          window.__cold.reveal = shell.offsetHeight;
+        }
+        if (type === "lh-marimo-settled") window.__cold.settle = shell.offsetHeight;
+      });
+    });
     window.__hasShimmer = () => {
       const el = document.querySelector(".lh-marimo-status .lh-marimo-shimmer");
       return Boolean(el && !el.hidden);
     };
     </script></body></html>`;
 
+  // Use the current shell even when dist has not been built or is stale.
+  const main = spokesRec && buildSync({ entryPoints: [join(REPO, "src/main.ts")], bundle: true, format: "esm", write: false }).outputFiles[0].contents;
   hostServer = http.createServer((req, res) => {
-    if (req.url === "/main.js") { res.writeHead(200, { "content-type": "text/javascript" }); res.end(fs.readFileSync(join(DIST_DIR, "main.js"))); return; }
-    if (req.url === "/styles.css") { res.writeHead(200, { "content-type": "text/css" }); res.end(fs.readFileSync(join(DIST_DIR, "styles.css"))); return; }
+    if (req.url === "/main.js") { res.writeHead(200, { "content-type": "text/javascript" }); res.end(main); return; }
+    if (req.url === "/styles.css") { res.writeHead(200, { "content-type": "text/css" }); res.end(fs.readFileSync(join(REPO, "src/styles.css"))); return; }
     if (req.url === "/shimmer") { res.writeHead(200, { "content-type": "text/html; charset=utf-8" }); res.end(shimmerHtml); return; }
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
     res.end(hostHtml());
@@ -450,6 +468,18 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     await delay(50);
   }
   record("shimmer@1024/dark", { shimmerPresent: hasShimmer });
+  const cold = await cdp.eval(`(async () => {
+    ${probe}
+    await waitFor(() => window.__cold?.settle, 15000);
+    return window.__cold;
+  })()`);
+  const deltaPx = Math.abs(cold.reveal - cold.settle);
+  record("shell cold reveal@1024/dark", {
+    initialReservation: cold.reserved === 540,
+    paintedHeight: cold.measured > 0 && cold.reveal !== cold.reserved,
+    stableReveal: deltaPx <= 4,
+  });
+  report.at(-1).heights = { ...cold, deltaPx };
 
   // 1. Spokes: auto-height iframe idle stability + Expand/Collapse + Drag jitter
   for (const [width, theme] of [[740, "dark"], [840, "dark"], [1024, "dark"], [1440, "dark"], [840, "light"]]) {
@@ -481,7 +511,16 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         previous = rects;
         return match;
       });
-      if (!stable) return {paramFound:!!window.__param(), stable:false};
+      if (!stable) {
+        const w0 = deep('marimo-anywidget')[0];
+        const chain = [];
+        for (let n = w0; n; n = n.parentElement || n.getRootNode?.()?.host) {
+          const cs = getComputedStyle(n);
+          const r = n.getBoundingClientRect();
+          chain.push(n.tagName + '.' + String(n.className || '').slice(0, 30) + '[d=' + cs.display + ',o=' + cs.opacity + ',v=' + cs.visibility + ',w=' + Math.round(r.width) + ',h=' + Math.round(r.height) + ']');
+        }
+        return { paramFound: !!window.__param(), stable: false, diag: { chain, appH: document.getElementById('App')?.getBoundingClientRect().height } };
+      }
       const samples = [];
       const tick = () => {
         const [plot, dl] = elements();
@@ -508,6 +547,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     }
     const samples = ready.stable ? await cdp.eval(`window.__finish()`, ctx) : [];
     const constant = i => samples.length > 1 && samples.every(s => s && s[i] === samples[0][i]);
+    if (!ready.stable) console.error(`spokes@${width}/${theme} diag:`, JSON.stringify(ready.diag));
     record(`spokes@${width}/${theme}`, {
       idleResizesZero: idleResizes === 0,
       postCollapseResizesZero: postCollapseResizes === 0,

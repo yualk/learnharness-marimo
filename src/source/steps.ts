@@ -10,7 +10,7 @@ export function render({ model, el }) {
   const bar = node("div", "bar", root), saybox = node("div", "say", root), body = node("div", "body", root);
   const press = (text, label, act) => { const b = node("button", "", bar, text); b.type = "button"; b.title = label; b.setAttribute("aria-label", label); b.addEventListener("click", act); return b; };
   const places = window.lhSteps ??= {}, place = JSON.stringify([graph?.nodes.map(n => n.id), levels, axes, Object.keys(frames[0].grids), Object.keys(frames[0].lists)]);
-  let at = 0, timer;
+  let at = -1, timer;
   const stop = () => { clearInterval(timer); timer = undefined; play.textContent = "\\u25B6"; play.title = "Play"; play.setAttribute("aria-label", "Play"); };
   const back = press("Back", "Previous step", () => { stop(); show(at - 1); });
   const next = press("Next", "Next step", () => { stop(); show(at + 1); });
@@ -21,6 +21,8 @@ export function render({ model, el }) {
     play.textContent = "\\u275A\\u275A"; play.title = "Pause"; play.setAttribute("aria-label", "Pause");
     timer = setInterval(() => { if (!root.isConnected || at >= last) return stop(); show(at + 1); }, 1400);
   });
+  const park = e => { if (e.source === window.parent && e.data?.type === "lh-marimo-parked" && timer) stop(); };
+  window.addEventListener("message", park);
   const range = node("input", "", bar);
   range.type = "range"; range.min = 0; range.max = last; range.value = 0; range.setAttribute("aria-label", "Step");
   range.addEventListener("input", () => { stop(); show(Number(range.value)); });
@@ -31,7 +33,13 @@ export function render({ model, el }) {
     e.preventDefault(); e.stopPropagation(); stop(); show(at + d);
   });
   // Every caption shares one grid cell, so its height never changes between steps.
-  const says = frames.map(f => { const n = node("div", "", saybox); node("p", "", n, f.say); if (f.ask) node("p", "ask", n, f.ask); return n; });
+  const says = frames.map(f => {
+    const n = node("div", "", saybox);
+    n.setAttribute("aria-hidden", "true");
+    node("p", "", n, f.say);
+    if (f.ask) node("p", "ask", n, f.ask);
+    return n;
+  });
   saybox.setAttribute("aria-live", "polite");
 
   const nodes = {}, edges = [], key = {};
@@ -72,7 +80,7 @@ export function render({ model, el }) {
   root.classList.toggle("flat", !graph);
   const num = v => typeof v === "number" ? String(Number.isInteger(v) ? v : Number(v.toFixed(Math.abs(v) < 1 ? 3 : 2))) : String(v);
   const hits = (marks, i, j, rows, cols) => marks?.some(m => Array.isArray(m) ? (m[0] === null || (m[0] + rows) % rows === i) && (m[1] === null || (m[1] + cols) % cols === j) : j < 0 ? (m + rows) % rows === i : rows === 1 ? (m + cols) % cols === j : (m + rows) % rows === i);
-  function fill(i) {
+  function fill(i, side) {
     const f = frames[i], was = frames[i - 1] || f;
     side.replaceChildren();
     if (Object.keys(f.vars).length) { const strip = node("div", "vars", side); for (const [k, v] of Object.entries(f.vars)) { const n = node("span", k in was.vars && was.vars[k] !== v ? "changed" : "", strip); node("em", "", n, k); node("b", "", n, num(v)); } }
@@ -86,20 +94,31 @@ export function render({ model, el }) {
     const wrap = Object.keys(f.grids).length ? node("div", "grids", side) : null;
     for (const [name, rows] of Object.entries(f.grids)) {
       const box = node("figure", "", wrap), cap = node("figcaption", "", box, name);
-      node("small", "", cap, " " + rows.length + " \\u00D7 " + rows[0].length);
+      const cols = rows[0]?.length ?? 0;
+      node("small", "", cap, " " + rows.length + " \\u00D7 " + cols);
+      if (!cols) { node("small", "", box, "empty"); continue; }
       if (axes[name]) node("small", "axes", box, axes[name][0] + " \\u2193  " + axes[name][1] + " \\u2192");
       const table = node("table", "", box), old = was.grids[name];
       // When most cells change, marking them all says nothing.
-      const news = old && old.length === rows.length ? rows.flat().filter((v, n) => v !== old.flat()[n]).length : 0, few = news <= Math.max(1, rows.flat().length / 4);
+      const oldFlat = old && old !== rows && old.length === rows.length ? old.flat() : [];
+      const limit = Math.max(1, oldFlat.length / 4);
+      let news = 0, index = 0;
+      if (oldFlat.length) compare: for (const row of rows) for (const value of row) {
+        if (value !== oldFlat[index++] && ++news > limit) break compare;
+      }
+      const few = news <= limit;
       if (axes[name]) { const tr = node("tr", "", table); node("th", "", tr); rows[0].forEach((_, x) => node("th", "", tr, x)); }
       rows.forEach((r, y) => { const tr = node("tr", "", table); if (axes[name]) node("th", "", tr, y); r.forEach((v, x) => { const changed = news && few && old[y]?.[x] !== undefined && old[y][x] !== v; node("td", (hits(f.mark[name], y, x, rows.length, r.length) ? "mark" : "") + (changed ? " changed" : ""), tr, num(v)); }); });
     }
   }
   function show(i) {
-    at = Math.min(last, Math.max(0, i));
+    const step = Math.min(last, Math.max(0, i));
+    if (step === at) return;
+    says[at]?.setAttribute("aria-hidden", "true");
+    at = step;
     const f = frames[at];
-    says.forEach((n, j) => { n.style.visibility = j === at ? "" : "hidden"; n.setAttribute("aria-hidden", String(j !== at)); });
-    fill(at);
+    says[at].setAttribute("aria-hidden", "false");
+    fill(at, side);
     for (const id in nodes) {
       const [g, label, tag, n] = nodes[id], on = f.on.includes(id);
       g.setAttribute("class", "node" + (f.hide.includes(id) ? " hide" : on ? " on" : f.cut.includes(id) ? " cut" : f.done.includes(id) ? " done" : ""));
@@ -119,22 +138,42 @@ export function render({ model, el }) {
   }
   el.replaceChildren(root);
   // Reserve the tallest step, so the lesson never jumps while stepping.
+  const heights = window.lhStepHeights ??= new Map(), candidates = new Map();
+  const every = Math.max(1, Math.ceil(frames.length / 80));
+  const size = v => typeof v === "number" ? num(v).length : String(v);
+  for (let i = 0; i <= last; i += every) {
+    const f = frames[i];
+    const shape = JSON.stringify([
+      Object.entries(f.vars).map(([k,v]) => [k, size(v)]),
+      Object.entries(f.lists).map(([k,v]) => [k, v.map(size)]),
+      Object.entries(f.grids).map(([k,v]) => [k, v.length, v[0]?.length ?? 0])
+    ]);
+    candidates.set(shape, i);
+  }
+  const signature = JSON.stringify([place, ...candidates.keys()]);
   let width = 0;
   const reserve = () => {
     const now = Math.round(side.clientWidth);
     if (!now || now === width) return;
-    width = now; side.style.minHeight = "";
-    let most = 0;
-    const every = Math.max(1, Math.ceil(frames.length / 80));
-    for (let i = 0; i < frames.length; i += every) { fill(i); most = Math.max(most, side.scrollHeight); }
-    fill(at);
+    width = now;
+    const key = signature + width;
+    let most = heights.get(key);
+    if (most === undefined) {
+      const probe = node("div", "side", root);
+      probe.style.cssText = "position:absolute;visibility:hidden;width:" + width + "px";
+      most = 0;
+      for (const i of candidates.values()) { fill(i, probe); most = Math.max(most, probe.scrollHeight); }
+      probe.remove();
+      if (heights.size >= 24) heights.delete(heights.keys().next().value);
+      heights.set(key, most);
+    }
     side.style.minHeight = most + "px";
   };
   // Changing a control replays the algorithm; stay on the same step so the two runs can be compared.
   show(places[place] ?? 0);
   const watch = new ResizeObserver(reserve);
   watch.observe(side);
-  return () => { stop(); watch.disconnect(); };
+  return () => { window.removeEventListener("message", park); stop(); watch.disconnect(); };
 }
 const CSS = \`
 .lh-steps { --a: var(--lh-tangle, #3b82f6); --f: var(--lh-fg, currentColor); --m: var(--lh-muted-fg, #8a8f98); --l: var(--lh-border, #8a8f9866); --b: var(--lh-bg, Canvas); color: var(--f); font: 14px/1.45 system-ui, sans-serif; }
@@ -150,6 +189,7 @@ const CSS = \`
 .lh-steps .count { color: var(--m); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .lh-steps .say { display: grid; margin: .75rem 0; }
 .lh-steps .say > div { grid-area: 1 / 1; }
+.lh-steps .say > div[aria-hidden=true] { visibility: hidden; }
 .lh-steps .say p { margin: 0; max-width: 72ch; font-size: 15px; }
 .lh-steps .say .ask { margin-top: .25rem; color: var(--a); font-weight: 600; }
 .lh-steps .body { display: flex; flex-wrap: wrap; gap: 1rem 2rem; align-items: flex-start; }
