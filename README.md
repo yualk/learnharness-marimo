@@ -108,7 +108,7 @@ Lessons follow the LearnHarness theme. Drag the formula coefficients to turn a d
 Before you install the plugin, confirm that your machine has the following tools:
 
 - LearnHarness `0.9.0` or newer
-- Either [`uv`](https://docs.astral.sh/uv/) (recommended for faster first-run setup) or Python `3.10` or newer with `venv` and `pip` on your `PATH`
+- Either [`uv`](https://docs.astral.sh/uv/) (recommended for faster first-run setup) or Python `3.11` or newer with `venv` and `pip` on your `PATH`
 
 ## Install and updates
 
@@ -138,7 +138,7 @@ For an unchanged catalog install, LearnHarness manages updates without touching 
 
 Use a release ZIP if the plugin is not yet listed in **Browse** or if you want to pin a specific build:
 
-1. Download `marimo-visualizer-0.6.5.zip` from the [GitHub Release page](https://github.com/yualk/learnharness-marimo/releases/tag/v0.6.5).
+1. Download `marimo-visualizer-0.7.0.zip` from the [GitHub Release page](https://github.com/yualk/learnharness-marimo/releases/tag/v0.7.0).
 2. Open **Settings > Community plugins** in LearnHarness and click the folder button next to **Installed plugins** (or open `plugins/` inside your LearnHarness data directory).
 3. Extract the ZIP into `marimo-visualizer/dist/` so that `plugins/marimo-visualizer/dist/manifest.json` exists. When updating manually later, replace only `dist/` and keep sibling `data/`.
 4. Click **Refresh** in **Installed plugins**, enable **Marimo Visualizer**, and restart LearnHarness if you replaced already-loaded code.
