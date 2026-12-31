@@ -4,8 +4,8 @@ import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { NORMALIZER_PY } from "../src/source/normalizer.ts";
-import { normalizeNotebookSource } from "../src/helpers.ts";
+import { NORMALIZER_PY } from "../src/py-helpers.ts";
+import { normalizeNotebookSource } from "../src/notebook-ops.ts";
 
 function validAfterTwice(raw: string) {
   const { code } = normalizeNotebookSource(raw);
@@ -283,6 +283,6 @@ def _():
 });
 
 test("runtime helpers avoid viewport-height units that oscillate inside auto-height inline iframes", async () => {
-  const { RUNTIME_HELPERS_PY } = await import("../src/source/normalizer.ts");
+  const { RUNTIME_HELPERS_PY } = await import("../src/py-helpers.ts");
   assert.doesNotMatch(RUNTIME_HELPERS_PY, /\b\d+(?:\.\d+)?(?:d|s|l)?vh\b/i);
 });

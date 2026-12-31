@@ -6,9 +6,9 @@ import test, { type TestContext } from "node:test";
 import type { PluginBackendContext, PluginTools } from "learnharness-plugin-api";
 import { activate } from "../src/backend.ts";
 import { MAX_CODE_BYTES, RPC_OPS, TOOL_NAMES, TOPICS, type ExportResult, type LearnerForkResult } from "../src/contract.ts";
-import { exportFilename, marimoToIpynb } from "../src/export.ts";
+import { exportFilename, marimoToIpynb } from "../src/notebook-ops.ts";
 import { MarimoRuntime } from "../src/marimo-server.ts";
-import { envPython, writeEnvPointer } from "../src/runtime/environment.ts";
+import { envPython, writeEnvPointer } from "../src/store.ts";
 import { Store } from "../src/store.ts";
 
 const source = `import marimo
@@ -136,6 +136,7 @@ test("learner edits have independent provenance, CAS, teacher draft isolation an
   await assert.rejects(run({ ...edit, forkId: base.id }), /does not belong/);
   await assert.rejects(run({ ...edit, expectedForkRevision: undefined }), /positive integer/);
   const second = await run(edit);
+  assert.ok(second.ok);
   assert.equal(second.revision, 2);
   assert.equal(second.visualizerId, forkId);
   assert.equal(events.at(-1), TOPICS.visualizerUpdated);

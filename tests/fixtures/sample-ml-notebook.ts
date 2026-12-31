@@ -1,4 +1,4 @@
-import { normalizeNotebookSource } from "../../src/helpers.ts";
+import { normalizeNotebookSource } from "../../src/notebook-ops.ts";
 
 export const SAMPLE_ML_NOTEBOOK = normalizeNotebookSource(String.raw`@app.cell
 def _():

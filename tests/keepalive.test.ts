@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { beforeRemoval, dropParked, finishOpening, isParked, parkFrame, recallHeight, rememberHeight, requestOpening, takeParked } from "../src/ui-keepalive.ts";
+import { beforeRemoval, dropParked, finishOpening, isParked, parkFrame, recallHeight, rememberHeight, requestOpening, takeParked } from "../src/ui-frame.ts";
 
 class El extends EventTarget {
   children: El[] = []; parentNode: El | null = null; style: any = { removeProperty(name: string) { delete this[name]; } };

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants as zlibConstants } from "node:zlib";
-import { build, transformSync } from "esbuild";
+import { build, buildSync, transformSync } from "esbuild";
 import ts from "typescript";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -27,43 +27,48 @@ fs.mkdirSync(output, { recursive: true });
 
 const minify = { target: "es2022", minify: true, legalComments: "none" };
 
-function minifyBridge(source) {
-  // The host is a raw TS template containing a raw Python string. Never parse
-  // either as JS, or let generated delimiters escape either string.
-  return source.replace(/BRIDGE_HTML = r'''<style>[\s\S]*?<\/script>'''/, html => {
-    if (html.includes("${") || html.includes("`")) return html;
-    return html.replace(/(<style>|<style id="lh-widget-styles">|<script>)([\s\S]*?)(<\/style>|<\/script>)/g,
-      (original, open, body, close) => {
-        const loader = open === "<script>" ? "js" : "css";
-        const shrink = text => transformSync(text, { ...minify, loader, supported: { "template-literal": false } }).code;
-        // Compile the deferred script separately: combining statements or
-        // renaming across the split can leave dangling references in either half.
-        const region = loader === "js" && /window\.__lhExtStart=1;([\s\S]*?)window\.__lhExtEnd=1;/.exec(body);
-        const code = region
-          ? shrink(body.replace(region[0], "")) + "window.__lhExtStart=1;" + shrink(region[1]) + "window.__lhExtEnd=1;"
-          : shrink(body);
-        if (/'''|`|\$\{|<\/(?:style|script)>/i.test(code)) return original;
-        return open + code + close;
-      });
-  });
+function compileMinifiedBridge() {
+  const shrinkCss = rel => transformSync(fs.readFileSync(path.join(root, rel), "utf8"), { ...minify, loader: "css" }).code;
+  const shrinkJs = entryExport => {
+    const out = buildSync({
+      stdin: { contents: `import { ${entryExport} } from "./bridge.ts"; ${entryExport}();`, resolveDir: path.join(root, "src"), loader: "ts" },
+      bundle: true,
+      treeShaking: true,
+      format: "iife",
+      ...minify,
+      supported: { "template-literal": false },
+      write: false,
+    });
+    return out.outputFiles[0].text;
+  };
+  const baseCss = shrinkCss("src/bridge-base.css");
+  const widgetCss = shrinkCss("src/bridge-widgets.css");
+  const coreJs = shrinkJs("bootCore");
+  const extJs = shrinkJs("bootExt");
+  for (const part of [baseCss, widgetCss, coreJs, extJs]) {
+    if (/'''|<\/(?:style|script)>/i.test(part)) throw new Error("Unsafe delimiter in compiled bridge asset");
+  }
+  return `BRIDGE_HTML = r'''<style>${baseCss}</style><style id="lh-widget-styles">${widgetCss}</style><script>${coreJs}window.__lhExtStart=1;${extJs}window.__lhExtEnd=1;</script>'''`;
 }
 
 function minifyWidget(source, file) {
-  // Read the cooked value (including escaped backticks and Unicode escapes).
-  // Only replace an entire, interpolation-free widget constant, never its Python wrapper.
+  // Replace every interpolation-free widget ESM constant (BOARD_ESM, STEPS_ESM).
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
+  const replacements = [];
   for (const statement of tree.statements) {
     if (!ts.isVariableStatement(statement)) continue;
     for (const { name, initializer } of statement.declarationList.declarations) {
       if (!ts.isIdentifier(name) || !["BOARD_ESM", "STEPS_ESM"].includes(name.text)
           || !initializer || !ts.isNoSubstitutionTemplateLiteral(initializer)) continue;
       const { code } = transformSync(initializer.text, { ...minify, format: "esm" });
-      // Board uses a non-raw Python literal; backslashes there would be decoded again.
-      if (code.includes("'''") || (name.text === "BOARD_ESM" && code.includes("\\"))) return source;
-      return source.slice(0, initializer.getStart(tree)) + JSON.stringify(code) + source.slice(initializer.end);
+      if (code.includes("'''") || (name.text === "BOARD_ESM" && code.includes("\\"))) continue;
+      replacements.push([initializer.getStart(tree), initializer.end, JSON.stringify(code)]);
     }
   }
-  return source;
+  replacements.sort((a, b) => b[0] - a[0]);
+  let out = source;
+  for (const [start, end, text] of replacements) out = out.slice(0, start) + text + out.slice(end);
+  return out;
 }
 
 // Lossless Python comment/blank-line stripper for embedded Python template strings.
@@ -122,13 +127,12 @@ function stripPythonComments(py, compactIndent = false) {
 }
 
 function minifyPythonTemplates(source, file) {
-  // Compact indentation only on standalone top-level Python modules (not 4-space helper snippets).
-  const compactIndent = /[\\/]runtime[\\/](host-server|host-audit|host-policy|offline|owner-shutdown|validator-runner)\.ts$|[\\/]source[\\/]assembler\.ts$/.test(file);
+  const compactIndent = /[\\/]py-runtime\.ts$/.test(file);
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
   const replacements = [];
   const visit = node => {
     const isRaw = ts.isTaggedTemplateExpression(node) && node.tag.getText(tree) === "String.raw";
-    const isHelperTemplate = !isRaw && /[\\/]source[\\/](normalizer|codelab|steps|board)\.ts$/.test(file) &&
+    const isHelperTemplate = !isRaw && /[\\/]py-helpers\.ts$/.test(file) &&
       (ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node));
     if (isRaw || isHelperTemplate) {
       const tpl = isRaw ? node.template : node;
@@ -224,20 +228,26 @@ function makeEmbeddedAssetsPlugin() {
     "src/instructions.ts",
     "src/marimo-server.ts",
     "src/backend.ts",
-    "src/storage/claims.ts",
-    ...fs.readdirSync(path.join(root, "src/runtime")).filter(f => f.endsWith(".ts")).map(f => `src/runtime/${f}`),
-    ...fs.readdirSync(path.join(root, "src/source")).filter(f => f.endsWith(".ts")).map(f => `src/source/${f}`),
+    "src/store.ts",
+    "src/py-runtime.ts",
+    "src/py-helpers.ts",
   ];
   for (const rel of targets) {
     const abs = path.resolve(root, rel);
     let contents = fs.readFileSync(abs, "utf8");
-    if (abs.endsWith("host-bridge.ts")) {
-      contents = collectLiterals(minifyBridge(contents), pool, 64);
-    } else if (abs.endsWith("instructions.ts") || abs.endsWith("marimo-server.ts") || abs.endsWith("backend.ts") || abs.endsWith("claims.ts")) {
-      contents = collectLiterals(contents, pool, 64);
-    } else {
-      if (abs.endsWith("board.ts") || abs.endsWith("steps.ts")) contents = minifyWidget(contents, abs);
+    if (abs.endsWith("py-runtime.ts")) {
+      const idx = pool.length;
+      pool.push(compileMinifiedBridge());
+      contents = contents.replace(
+        /\/\* __LH_DEV_BRIDGE_START__ \*\/[\s\S]*?\/\* __LH_DEV_BRIDGE_END__ \*\//,
+        `export const BRIDGE_HTML_PY = _lhP[${idx}];`,
+      );
       contents = collectLiterals(minifyPythonTemplates(contents, abs), pool, 64);
+      if (!contents.startsWith('import { _lhP }')) contents = 'import { _lhP } from "virtual:lh-pool";\n' + contents;
+    } else if (abs.endsWith("py-helpers.ts")) {
+      contents = collectLiterals(minifyPythonTemplates(minifyWidget(contents, abs), abs), pool, 64);
+    } else {
+      contents = collectLiterals(contents, pool, 64);
     }
     transformed.set(abs, contents);
   }
@@ -249,7 +259,7 @@ function makeEmbeddedAssetsPlugin() {
     name: "embedded-assets",
     setup(builder) {
       builder.onResolve({ filter: /^virtual:lh-pool$/ }, () => ({ path: "virtual:lh-pool", namespace: "lh-pool" }));
-      builder.onLoad({ filter: /[\\/]src[\\/](instructions|marimo-server|backend|storage[\\/]claims|runtime[\\/][^\\/]+|source[\\/][^\\/]+)\.ts$/ }, ({ path: file }) => {
+      builder.onLoad({ filter: /[\\/]src[\\/](instructions|marimo-server|backend|store|py-runtime|py-helpers)\.ts$/ }, ({ path: file }) => {
         const hit = transformed.get(path.resolve(file));
         return hit !== undefined ? { contents: hit, loader: "ts" } : undefined;
       });

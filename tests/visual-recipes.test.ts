@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { DEFAULT_SETTINGS } from "../src/contract.ts";
-import { normalizeNotebookSource } from "../src/helpers.ts";
+import { normalizeNotebookSource } from "../src/notebook-ops.ts";
 import { buildTeacherInstructions, getWidgetHelp } from "../src/instructions.ts";
-import { HOST_AUDIT_PY } from "../src/runtime/host-audit.ts";
-import { compactStoredHelpers, expandStoredHelpers, RUNTIME_HELPERS_PY } from "../src/source/normalizer.ts";
+import { HOST_AUDIT_PY } from "../src/py-runtime.ts";
+import { compactStoredHelpers, expandStoredHelpers, RUNTIME_HELPERS_PY } from "../src/py-helpers.ts";
 
 function runPython(input: string, python = process.platform === "win32" ? "python" : "python3") {
   const result = spawnSync(python, ["-I", "-"], { input, encoding: "utf8", windowsHide: true, timeout: 30_000 });

@@ -1,6 +1,193 @@
-import { buildNotebookUrl, type ThemeMode } from "./contract.ts";
-import { message, type PluginStore } from "./ui-state.ts";
-import { beforeRemoval, finishOpening, isParked, parkFrame, recallHeight, rememberHeight, requestOpening, takeParked } from "./ui-keepalive.ts";
+import { Type } from "typebox";
+import { Check } from "typebox/value";
+import { buildNotebookUrl, parseBridgeMessage, type ThemeMode } from "./contract.ts";
+import { message, type PluginStore } from "./main.ts";
+
+declare global {
+  interface ParentNode {
+    moveBefore?(node: Node, child: Node | null): void;
+  }
+}
+
+const HostRootSchema = Type.Object({ host: Type.Any() });
+const HeightEntrySchema = Type.Array(Type.Tuple([Type.Number(), Type.Number()]));
+const StoredHeightsSchema = Type.Record(Type.String(), Type.Any());
+const ParkDropMessageSchema = Type.Object({
+  type: Type.Union([Type.Literal("lh-marimo-disconnected"), Type.Literal("lh-marimo-error")]),
+});
+const MAX_HEIGHT = 2200;
+const MAX_PARKED = 2;
+const MAX_BURST = 8;
+const TRIM_DELAY_MS = 500;
+const MAX_OPENING = 2;
+const STORAGE_KEY = "lh-marimo-heights";
+const MAX_HEIGHTS = 150;
+
+/* Keepalive frame parking, opening queue, and remembered frame heights. */
+export function moveFrame(parent: HTMLElement, frame: HTMLIFrameElement) {
+  if (!parent.moveBefore || !parent.isConnected || !frame.isConnected) return false;
+  try { parent.moveBefore(frame, null); return true; }
+  catch { return false; }
+}
+
+const live = new Map<HTMLElement, () => void>();
+const guarded = new Map<Node, number>();
+const parentOrHost = (node: Node): Node | null =>
+  node.parentNode ?? (Check(HostRootSchema, node) && node.host ? node.host : null);
+
+function guard(node: Node) {
+  const count = guarded.get(node);
+  if (count) { guarded.set(node, count + 1); return true; }
+  if (Object.hasOwn(node, "removeChild")) return false;
+  const original = node.removeChild.bind(node);
+  guarded.set(node, 1);
+  node.removeChild = function <T extends Node>(child: T): T {
+    try { for (const [root, park] of Array.from(live)) if (child.contains(root)) park(); }
+    catch { /* Removal must still happen; the card reloads as usual. */ }
+    original(child);
+    return child;
+  };
+  return true;
+}
+
+export function beforeRemoval(root: HTMLElement, signal: AbortSignal, park: () => void) {
+  if (signal.aborted) return;
+  live.set(root, park);
+  const ancestors: Node[] = [];
+  for (let node: Node | null = parentOrHost(root); node; node = parentOrHost(node)) {
+    if (guard(node)) ancestors.push(node);
+  }
+  signal.addEventListener("abort", () => {
+    live.delete(root);
+    for (const node of ancestors) {
+      const count = guarded.get(node)!;
+      if (count > 1) guarded.set(node, count - 1);
+      else { guarded.delete(node); Reflect.deleteProperty(node, "removeChild"); }
+    }
+  }, { once: true });
+}
+
+interface Parked { key: string; frame: HTMLIFrameElement; height: number; stop(): void }
+const parked: Parked[] = [];
+let lot: HTMLElement | undefined;
+let trimTimer: number | undefined;
+let trimWin: Window | undefined;
+
+const cancelTrim = () => { if (trimTimer !== undefined) trimWin?.clearTimeout(trimTimer); trimTimer = undefined; trimWin = undefined; };
+const removeEmptyLot = () => { if (!parked.length) { cancelTrim(); lot?.remove(); lot = undefined; } };
+function release(entry: Parked) {
+  const index = parked.indexOf(entry);
+  if (index < 0) return false;
+  parked.splice(index, 1);
+  entry.stop();
+  if (parked.length <= MAX_PARKED) cancelTrim();
+  return true;
+}
+function drop(entry: Parked) { if (release(entry)) entry.frame.remove(); removeEmptyLot(); }
+export function dropParked() { cancelTrim(); for (const entry of parked.slice()) drop(entry); }
+
+export function parkFrame(key: string, frame: HTMLIFrameElement, origin: string, height: number, ttlSeconds: number) {
+  const doc = frame.ownerDocument, win = doc.defaultView!;
+  if (!lot?.isConnected) {
+    lot = doc.createElement("div");
+    lot.inert = true;
+    lot.setAttribute("aria-hidden", "true");
+    lot.style.cssText = "position:fixed;top:0;left:-20000px;visibility:hidden;pointer-events:none;contain:strict;width:1px;height:1px";
+    doc.body.append(lot);
+  }
+  const { width, height: tall } = frame.getBoundingClientRect();
+  if (!moveFrame(lot, frame)) { removeEmptyLot(); return false; }
+  if (width > 0) frame.style.width = `${width}px`;
+  if (tall > 0 || height > 0) frame.style.height = `${tall || height}px`;
+  frame.style.maxWidth = "none";
+  frame.contentWindow?.postMessage({ type: "lh-marimo-parked" }, origin);
+  const events = new AbortController();
+  const timer = win.setTimeout(() => drop(entry), ttlSeconds * 1000);
+  const entry: Parked = { key, frame, height, stop() { win.clearTimeout(timer); events.abort(); } };
+  win.addEventListener("message", event => {
+    if (event.source === frame.contentWindow && event.origin === origin && Check(ParkDropMessageSchema, event.data)) drop(entry);
+  }, { signal: events.signal });
+  parked.push(entry);
+  while (parked.length > MAX_BURST) drop(parked[0]!);
+  if (parked.length > MAX_PARKED && trimTimer === undefined) {
+    trimWin = win;
+    trimTimer = win.setTimeout(() => { trimTimer = undefined; trimWin = undefined; while (parked.length > MAX_PARKED) drop(parked[0]!); }, TRIM_DELAY_MS);
+  }
+  return true;
+}
+
+export const isParked = (key: string) => parked.some(entry => entry.key === key);
+
+export function takeParked(key: string, stage: HTMLElement) {
+  const entry = parked.find(item => item.key === key);
+  if (!entry || !stage.isConnected) return undefined;
+  release(entry);
+  const moved = moveFrame(stage, entry.frame);
+  removeEmptyLot();
+  if (!moved) { entry.frame.remove(); return undefined; }
+  for (const name of ["width", "height", "max-width"]) entry.frame.style.removeProperty(name);
+  return entry;
+}
+
+const waiting: { signal: AbortSignal; open: () => void; cancel: () => void }[] = [];
+let opening = 0;
+
+export function requestOpening(signal: AbortSignal, open: () => void) {
+  if (signal.aborted) return false;
+  if (opening < MAX_OPENING) { opening++; return true; }
+  const cancel = () => { const i = waiting.indexOf(entry); if (i >= 0) waiting.splice(i, 1); };
+  const entry = { signal, open, cancel };
+  waiting.push(entry);
+  signal.addEventListener("abort", cancel, { once: true });
+  return false;
+}
+
+export function finishOpening() {
+  while (waiting.length) {
+    const next = waiting.pop()!;
+    next.signal.removeEventListener("abort", next.cancel);
+    if (!next.signal.aborted) { next.open(); return; }
+  }
+  opening = Math.max(0, opening - 1);
+}
+
+type SizePair = [width: number, height: number];
+const heightsByWindow = new WeakMap<Window, Map<string, SizePair[]>>();
+
+function readHeights(win: Window): Map<string, SizePair[]> {
+  const known = heightsByWindow.get(win);
+  if (known) return known;
+  const heights = new Map<string, SizePair[]>();
+  heightsByWindow.set(win, heights);
+  try {
+    const saved = JSON.parse(win.localStorage.getItem(STORAGE_KEY) ?? "{}");
+    if (Check(StoredHeightsSchema, saved)) {
+      for (const [slug, sizes] of Object.entries(saved)) {
+        if (Check(HeightEntrySchema, sizes) && sizes.every(([w, h]) => Number.isFinite(w) && Number.isFinite(h))) heights.set(slug, sizes);
+      }
+    }
+  } catch { /* Storage can be blocked. */ }
+  return heights;
+}
+
+export function recallHeight(win: Window, slug: string, width: number) {
+  const best = readHeights(win).get(slug)?.reduce<SizePair | undefined>((a, b) =>
+    !a || Math.abs(b[0] - width) < Math.abs(a[0] - width) ? b : a, undefined);
+  return best && Math.abs(best[0] - width) <= width * 0.12 ? best[1] : undefined;
+}
+
+export function rememberHeight(win: Window, slug: string, width: number, height: number) {
+  if (width < 1) return;
+  const all = readHeights(win), roundedWidth = Math.round(width), roundedHeight = Math.round(height);
+  if (all.get(slug)?.some(([w, h]) => w === roundedWidth && h === roundedHeight)) return;
+  const sizes = (all.get(slug) ?? []).filter(([w]) => Math.abs(w - width) > 24);
+  all.delete(slug);
+  sizes.push([roundedWidth, roundedHeight]);
+  all.set(slug, sizes.slice(-4));
+  while (all.size > MAX_HEIGHTS) all.delete(all.keys().next().value!);
+  try { win.localStorage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(all))); }
+  catch { /* See readHeights. */ }
+}
 
 export function element<K extends keyof HTMLElementTagNameMap>(parent: HTMLElement, tag: K, name: string, text?: string) {
   const node = parent.ownerDocument.createElement(tag);
@@ -56,8 +243,8 @@ interface Palette {
   border: string;
   muted: string;
   mutedFg: string;
-  fontSans?: string;
-  fontMono?: string;
+  fontSans?: string | undefined;
+  fontMono?: string | undefined;
 }
 
 export function buildHostThemePalette(mode: ThemeMode, hostDark: boolean, readStyles: () => Pick<CSSStyleDeclaration, "getPropertyValue">): Palette {
@@ -69,15 +256,26 @@ export function buildHostThemePalette(mode: ThemeMode, hostDark: boolean, readSt
   const styles = readStyles();
   const token = (name: string) => styles.getPropertyValue(`--${name}`).trim();
   return {
-    dark, bg: token("card") || token("background") || fallback.bg,
+    dark,
+    bg: token("card") || token("background") || fallback.bg,
     fg: token("card-foreground") || token("foreground") || fallback.fg,
-    border: token("border") || fallback.border, muted: token("muted") || fallback.muted,
+    border: token("border") || fallback.border,
+    muted: token("muted") || fallback.muted,
     mutedFg: token("muted-foreground") || fallback.mutedFg,
-    fontSans: token("font-sans"), fontMono: token("font-mono"),
+    fontSans: token("font-sans"),
+    fontMono: token("font-mono"),
   };
 }
 
-function createThemeSource(doc: Document) {
+interface ThemeSource {
+  get(mode: ThemeMode): Palette;
+  subscribe(signal: AbortSignal, listener: () => void): void;
+}
+const themeSources = new WeakMap<Document, ThemeSource>();
+
+function themeSourceFor(doc: Document): ThemeSource {
+  let source = themeSources.get(doc);
+  if (source) return source;
   const win = doc.defaultView!;
   const html = doc.documentElement;
   const listeners = new Set<() => void>();
@@ -87,7 +285,7 @@ function createThemeSource(doc: Document) {
     for (const listener of listeners) listener();
   });
   observer.observe(html, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
-  return {
+  source = {
     get(mode: ThemeMode) {
       const hostDark = html.classList.contains("dark");
       const dark = resolveDark(mode, hostDark);
@@ -106,19 +304,10 @@ function createThemeSource(doc: Document) {
       }, { once: true });
     },
   };
-}
-const themeSources = new WeakMap<Document, {
-  get(mode: ThemeMode): Palette;
-  subscribe(signal: AbortSignal, listener: () => void): void;
-}>();
-
-function themeSourceFor(doc: Document) {
-  let source = themeSources.get(doc);
-  if (!source) themeSources.set(doc, source = createThemeSource(doc));
+  themeSources.set(doc, source);
   return source;
 }
 
-// The drawer is host UI. Its light-dark() highlight colors must not follow a notebook override.
 export function followHostScheme(node: HTMLElement, signal: AbortSignal) {
   const themes = themeSourceFor(node.ownerDocument);
   const sync = () => { node.style.colorScheme = themes.get("auto").dark ? "dark" : "light"; };
@@ -130,17 +319,12 @@ let traceId = 0;
 
 function observeStage(stage: HTMLElement, child: HTMLIFrameElement, origin: string, signal: AbortSignal, onResize: () => void) {
   const win = stage.ownerDocument.defaultView!;
-  if (typeof win.ResizeObserver !== "function") return;
+  if (!win.ResizeObserver) return;
   let lastStageWidth = Math.round(stage.getBoundingClientRect().width);
   let debounce: number | undefined;
   let trailing: number | undefined;
-  function cancel() {
-    win.clearTimeout(debounce);
-    win.clearTimeout(trailing);
-  }
-  function relayout() {
-    child.contentWindow?.postMessage({ type: "lh-marimo-relayout" }, origin);
-  }
+  const cancel = () => { win.clearTimeout(debounce); win.clearTimeout(trailing); };
+  const relayout = () => { child.contentWindow?.postMessage({ type: "lh-marimo-relayout" }, origin); };
   const observer = new win.ResizeObserver(([entry]) => {
     if (!entry) return;
     onResize();
@@ -149,15 +333,11 @@ function observeStage(stage: HTMLElement, child: HTMLIFrameElement, origin: stri
     lastStageWidth = width;
     cancel();
     debounce = win.setTimeout(relayout, 60);
-    // Charts and grids can settle after the first measurement.
     trailing = win.setTimeout(relayout, 260);
   });
   observer.observe(stage);
   signal.addEventListener("abort", () => { observer.disconnect(); cancel(); }, { once: true });
 }
-
-// Tall enough for a stacked lesson at chat width without a second scrollbar.
-const MAX_HEIGHT = 2200;
 
 function addResizeGrip(root: HTMLElement, initial: number, signal: AbortSignal, onAuto: (height: number) => void) {
   const footer = element(root, "div", "size");
@@ -176,9 +356,9 @@ function addResizeGrip(root: HTMLElement, initial: number, signal: AbortSignal, 
   grip.title = "Drag to resize · Double-click to reset auto-height";
   grip.setAttribute("aria-valuemin", "240");
   grip.setAttribute("aria-valuemax", String(MAX_HEIGHT));
-  let height = initial;
-  let lastAuto = initial;
-  let manual = false;
+
+  let height = initial, lastAuto = initial, manual = false, offset = 0, pending: number | undefined, target = initial;
+  const win = root.ownerDocument.defaultView!;
   const resize = (px: number, user = false) => {
     if (user) manual = true;
     height = Math.max(240, Math.min(MAX_HEIGHT, Math.round(px)));
@@ -189,22 +369,11 @@ function addResizeGrip(root: HTMLElement, initial: number, signal: AbortSignal, 
     grip.setAttribute("aria-valuetext", `${height} pixels, ${manual ? "manual" : "automatic"}`);
   };
   resize(initial);
-  let offset = 0;
-  const win = root.ownerDocument.defaultView!;
-  let pending: number | undefined;
-  let target = initial;
-  function cancelDrag() {
-    if (pending !== undefined) win.cancelAnimationFrame(pending);
-    pending = undefined;
-  }
-  function resetHeight() {
-    cancelDrag();
-    manual = false;
-    field.value = "";
-    resize(lastAuto);
-  }
+  const cancelDrag = () => { if (pending !== undefined) win.cancelAnimationFrame(pending); pending = undefined; };
+  const resetHeight = () => { cancelDrag(); manual = false; field.value = ""; resize(lastAuto); };
   button(footer, "Auto", signal, resetHeight).title = "Restore automatic notebook height";
   signal.addEventListener("abort", cancelDrag, { once: true });
+
   field.addEventListener("change", () => {
     cancelDrag();
     if (!field.value) resetHeight();
@@ -220,10 +389,7 @@ function addResizeGrip(root: HTMLElement, initial: number, signal: AbortSignal, 
   grip.addEventListener("pointermove", event => {
     if (!grip.hasPointerCapture(event.pointerId)) return;
     target = offset + event.clientY;
-    pending ??= win.requestAnimationFrame(() => {
-      pending = undefined;
-      resize(target, true);
-    });
+    pending ??= win.requestAnimationFrame(() => { pending = undefined; resize(target, true); });
   }, { signal });
   grip.addEventListener("keydown", event => {
     if (event.key === "Home") { event.preventDefault(); resetHeight(); return; }
@@ -232,6 +398,7 @@ function addResizeGrip(root: HTMLElement, initial: number, signal: AbortSignal, 
     cancelDrag();
     resize(height + (event.key === "ArrowDown" ? 20 : -20), true);
   }, { signal });
+
   return {
     autoResize(px: number) {
       const next = px + footer.offsetHeight;
@@ -243,14 +410,28 @@ function addResizeGrip(root: HTMLElement, initial: number, signal: AbortSignal, 
   };
 }
 
-interface Notebook { routeSlug: string; title: string }
-interface FrameOptions extends Notebook {
+function createWatchdog(win: Window) {
+  let timer: number | undefined;
+  let stalled = false;
+  return {
+    get stalled() { return stalled; },
+    clear() { win.clearTimeout(timer); timer = undefined; stalled = false; },
+    arm(ms: number, onTimeout: () => void) {
+      if (stalled || timer !== undefined) return;
+      timer = win.setTimeout(() => { stalled = true; onTimeout(); }, ms);
+    },
+  };
+}
+
+interface FrameOptions {
+  routeSlug: string;
+  title: string;
   store: PluginStore;
   signal: AbortSignal;
-  openSettings?: () => void;
-  shouldPark?: () => boolean;
+  openSettings?: (() => void) | undefined;
+  shouldPark?: (() => boolean) | undefined;
   onEscape: () => void;
-  onStep?: (step: number) => void;
+  onStep?: ((step: number) => void) | undefined;
   onState: (state: "loading" | "ready" | "error" | "idle") => void;
 }
 
@@ -260,6 +441,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
   const root = element(container, "div", "frame");
   const doc = root.ownerDocument;
   const win = doc.defaultView!;
+
   const banner = element(root, "div", "banner");
   banner.hidden = true;
   const summary = element(banner, "div", "info");
@@ -271,9 +453,8 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
   const error = element(details, "pre", "diagnostic");
   const actions = element(banner, "div", "actions");
   const retry = button(actions, "Retry", signal, reload);
-  const dismiss = button(actions, "Dismiss", signal, () => {
-    if (!dismiss.hidden) banner.hidden = true;
-  });
+  const dismiss = button(actions, "Dismiss", signal, () => { if (!dismiss.hidden) banner.hidden = true; });
+
   const stage = element(root, "div", "stage");
   const status = element(stage, "div", "status");
   const progress = element(status, "span", "progress");
@@ -282,71 +463,54 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
   shimmer.setAttribute("aria-hidden", "true");
   shimmer.hidden = true;
   localExecutionChoice(status, store, signal, options.openSettings);
+
   const themes = themeSourceFor(doc);
   let palette: Palette;
   let syncTheme: (() => void) | undefined;
   let expanded = false;
   let postLayout: (() => void) | undefined;
   let keep: (() => void) | undefined;
+  let frame: HTMLIFrameElement | undefined;
+  let previous: HTMLIFrameElement | undefined;
+  let queued = false, admitted = false, starting = false;
+  let attachRetry: number | undefined, settling: number | undefined;
+  let loadedRoute: string | undefined;
+  let navigation: AbortController | undefined;
+  let connection: "waiting" | "timed-out" | "disconnected" | "complete" = "waiting";
+
+  const settingsWatch = createWatchdog(win);
+  const startupWatch = createWatchdog(win);
+  const dropPrevious = () => { previous?.remove(); previous = undefined; };
+
   function syncLayout(next: boolean) {
     if (expanded === next) return;
     expanded = next;
-    // A full-screen card is outside the scroll area that decides which lessons start.
     if (next && !visible) { io?.disconnect(); io = undefined; visible = true; render(); }
     postLayout?.();
   }
+
   const rootWidth = () => root.getBoundingClientRect?.().width ?? 0;
   const sizer = addResizeGrip(root, recallHeight(win, options.routeSlug, rootWidth()) ?? 540, signal,
     height => rememberHeight(win, options.routeSlug, rootWidth(), height));
-  let frame: HTMLIFrameElement | undefined;
-  let queued = false, admitted = false;
-  let attachRetry: number | undefined;
-  // The old lesson stays on screen until its reset copy is ready to replace it.
-  let previous: HTMLIFrameElement | undefined;
-  function dropPrevious() { previous?.remove(); previous = undefined; }
-  let loadedRoute: string | undefined;
-  let navigation: AbortController | undefined;
-  let starting = false;
-  let connection: "waiting" | "timed-out" | "disconnected" | "complete" = "waiting";
-  let settingsTimer: number | undefined;
-  let settingsStalled = false;
-  function clearSettingsWait() {
-    win.clearTimeout(settingsTimer);
-    settingsTimer = undefined;
-    settingsStalled = false;
-  }
-  let startupTimer: number | undefined;
-  let startupStalled = false;
-  function endStartupWait() {
-    win.clearTimeout(startupTimer);
-    startupTimer = undefined;
-    startupStalled = false;
-  }
-  function watchStartup() {
-    if (startupStalled || startupTimer !== undefined) return;
-    startupTimer = win.setTimeout(() => {
-      startupStalled = true;
-      fail("The local Python runtime did not report ready within 60 seconds.", "Python is taking longer than expected. Setup may still be running. Retry to check the runtime.");
-    }, 60_000);
-  }
-  let settling: number | undefined;
-  let visible = typeof win.IntersectionObserver !== "function";
+
+  let visible = !win.IntersectionObserver;
   let io: IntersectionObserver | undefined;
   const loadHere = button(status, "Load notebook", signal, () => {
     if (!trusted() || !io || loadHere.hidden) return;
     io.disconnect(); io = undefined; visible = true; render();
   });
   loadHere.hidden = true;
+
   if (!visible) {
-    function containerOf(el: Element): Element | null {
+    const parentOf = (el: Element): Element | null => {
       const tree = el.getRootNode?.();
-      return el.assignedSlot || el.parentElement || (tree && "host" in tree ? (tree as ShadowRoot).host : null);
-    }
-    let scrollRoot: Element | null = containerOf(root);
+      return el.assignedSlot || el.parentElement || (Check(HostRootSchema, tree) ? tree.host : null);
+    };
+    let scrollRoot: Element | null = parentOf(root);
     while (scrollRoot && scrollRoot !== doc.documentElement) {
       const ov = win.getComputedStyle(scrollRoot).overflowY;
       if (ov === "auto" || ov === "scroll") break;
-      scrollRoot = containerOf(scrollRoot);
+      scrollRoot = parentOf(scrollRoot);
     }
     io = new win.IntersectionObserver(entries => {
       if (!io || !entries.length) return;
@@ -361,35 +525,30 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     io.observe(root);
   }
 
-  function applyTheme(node: HTMLElement) {
+  const applyTheme = (node: HTMLElement) => {
     node.style.backgroundColor = palette.bg;
     node.style.colorScheme = palette.dark ? "dark" : "light";
-  }
-  function updateTheme(next: Palette) {
+  };
+  const updateTheme = (next: Palette) => {
     palette = next;
     applyTheme(stage);
     stage.style.color = palette.mutedFg;
-  }
+  };
   themes.subscribe(signal, render);
 
-  function clearFrame() {
-    dropPrevious();
-    clearNavigation();
-  }
   function clearNavigation() {
     if (!signal.aborted) onState("loading");
-    syncTheme = undefined;
-    postLayout = undefined;
-    keep = undefined;
+    syncTheme = postLayout = keep = loadedRoute = undefined;
     navigation?.abort();
     frame?.remove();
     frame = undefined;
-    loadedRoute = undefined;
     connection = "waiting";
     stage.dataset.preview = "false";
     banner.hidden = true;
     status.hidden = false;
   }
+  const clearFrame = () => { dropPrevious(); clearNavigation(); };
+
   function fail(text: string, action = "Some output may be unavailable. Retry to reload the notebook.", title = "Notebook couldn't render") {
     onState("error");
     dropPrevious();
@@ -402,20 +561,24 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     banner.hidden = false;
     status.hidden = true;
   }
-  // Never launch Python from a cached card until the persisted local trust choice is known.
-  const trusted = () => store.state.loaded && store.state.settings.trustLocalPython === true;
+
+  const trusted = () => store.state.loaded && store.state.settings.trustLocalPython;
+  const watchStartup = () => startupWatch.arm(60_000, () =>
+    fail("The local Python runtime did not report ready within 60 seconds.", "Python is taking longer than expected. Setup may still be running. Retry to check the runtime."));
+
   async function start() {
     if (starting || signal.aborted || !trusted()) return;
     starting = true;
     progress.textContent = "Warming Python & marimo runtime…";
     try { await store.ensureReady(); }
     catch (reason) {
-      if (!signal.aborted && trusted() && !frame) { endStartupWait(); fail(message(reason)); }
+      if (!signal.aborted && trusted() && !frame) { startupWatch.clear(); fail(message(reason)); }
     } finally { starting = false; }
   }
+
   function render() {
     if (signal.aborted) return;
-    const { runtime, loaded, loading, error } = store.state;
+    const { runtime, loaded, loading, error: loadErr } = store.state;
     const live = trusted();
     const next = themes.get(live ? store.state.settings.themeMode : "auto");
     const paletteChanged = palette !== next;
@@ -423,85 +586,80 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     root.dataset.inactive = String(!live);
     loadHere.hidden = !live || visible;
     shimmer.hidden = !live || !visible;
-    if (loaded || error) clearSettingsWait();
+    if (loaded || loadErr) settingsWatch.clear();
+
     if (!live) {
-      endStartupWait();
-      if (!loaded && settingsStalled && !error) return;
+      startupWatch.clear();
+      if (!loaded && settingsWatch.stalled && !loadErr) return;
       clearFrame();
-      if (error) {
-        fail(error, "Retry to check your local Python permissions.", loaded ? "Couldn't refresh settings" : "Couldn't load settings");
+      if (loadErr) {
+        fail(loadErr, "Retry to check your local Python permissions.", loaded ? "Couldn't refresh settings" : "Couldn't load settings");
         return;
       }
-      if (!loaded && settingsTimer === undefined) {
-        settingsTimer = win.setTimeout(() => {
-          settingsStalled = true;
-          fail("Settings did not load within 20 seconds. Python has not been started.", "Settings have not loaded. Retry to check again.");
-        }, 20_000);
+      if (!loaded) {
+        settingsWatch.arm(20_000, () =>
+          fail("Settings did not load within 20 seconds. Python has not been started.", "Settings have not loaded. Retry to check again."));
       }
       if (loaded) onState("idle");
       progress.textContent = !loaded ? "Loading visualizer settings…" :
         `Live Python is off. You can ${store.state.settings.includeCode ? "view or download" : "download"} the source without running it. Review the option below or open Marimo Visualizer settings.`;
       return;
     }
+
     const theme = palette.dark ? "dark" : "light";
     const routeKey = `${runtime.baseUrl}|${options.routeSlug}|${theme}`;
     if (!visible && !isParked(routeKey)) {
-      endStartupWait();
+      startupWatch.clear();
       status.hidden = false;
       onState("idle");
       progress.textContent = "This notebook starts when it comes into view. You can also load it now.";
       return;
     }
+
     if (runtime.phase !== "ready" || !runtime.baseUrl) {
-      if (error || runtime.phase === "error") {
-        endStartupWait(); clearFrame(); return fail(error || runtime.error || "Runtime unavailable", "Python is not ready. Retry, or check the runtime in Settings.");
+      if (loadErr || runtime.phase === "error") {
+        startupWatch.clear();
+        clearFrame();
+        fail(loadErr || runtime.error || "Runtime unavailable", "Python is not ready. Retry, or check the runtime in Settings.");
+        return;
       }
-      if (startupStalled) return;
+      if (startupWatch.stalled) return;
       clearFrame();
       watchStartup();
       if (runtime.phase === "idle" && !loading) void start();
       progress.textContent = runtime.progressMessage || "Warming Python & marimo runtime…";
       return;
     }
-    endStartupWait();
+
+    startupWatch.clear();
     if (frame && loadedRoute === routeKey) {
       if (paletteChanged) { applyTheme(frame); syncTheme?.(); }
       return;
     }
     if (queued) return;
     if (isParked(routeKey) && !stage.isConnected) {
-      attachRetry ??= win.requestAnimationFrame(() => {
-        attachRetry = undefined;
-        if (!signal.aborted) render();
-      });
+      attachRetry ??= win.requestAnimationFrame(() => { attachRetry = undefined; if (!signal.aborted) render(); });
       return;
     }
+
     const kept = takeParked(routeKey, stage);
     if (!kept && !admitted) {
       clearNavigation();
       progress.textContent = "Opening notebook…";
       if (!requestOpening(signal, () => {
         queued = false;
-        // The card may have left the screen, changed or closed while it waited.
         admitted = true;
         try { render(); }
         finally { if (admitted) { admitted = false; finishOpening(); } }
       })) { queued = true; return; }
     }
-    // Only a new navigation takes ownership of the admission. A resumed
-    // notebook leaves it for the waiting callback to pass on.
     if (!kept) admitted = false;
     visible = true;
     io?.disconnect();
     io = undefined;
-    if (!kept) {
-      clearNavigation();
-      progress.textContent = "Opening notebook…";
-    } else {
-      navigation?.abort();
-      frame?.remove();
-      banner.hidden = true;
-    }
+    if (!kept) { clearNavigation(); progress.textContent = "Opening notebook…"; }
+    else { navigation?.abort(); frame?.remove(); banner.hidden = true; }
+
     const url = buildNotebookUrl(runtime.baseUrl, options.routeSlug, true, theme, true);
     const origin = new URL(url).origin;
     navigation = new AbortController();
@@ -515,46 +673,35 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
       child.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-downloads");
     }
     applyTheme(child);
-    let ready = !!kept;
-    let revealed = !!kept;
+
+    let ready = !!kept, revealed = !!kept, painted = !!kept, settled = !!kept;
+    let fallbackElapsed = false, renderFailed = false, slot = !kept;
+    let nextHeight: number | undefined, holdTimer: number | undefined, fallback: number | undefined, renderWatchdog: number | undefined;
+    let sent: string | undefined, lastHeight = 0;
+
     const id = ++traceId;
     const clock = win.performance;
     const navigationStart = clock?.now();
-    // Diagnostic hints only: neither bridge receipt nor removing opacity proves pixels/input.
-    // Bounded buffer per phase; live observers can correlate by this non-identifying navigation id.
-    function note(phase: "bridge-ready" | "paint-hint" | "reveal-after-hint" | "reveal-fallback" | "settled") {
+    const note = (phase: "bridge-ready" | "paint-hint" | "reveal-after-hint" | "reveal-fallback" | "settled") => {
       if (navigationStart === undefined) return;
       const name = `lh-marimo:navigation:${phase}`;
-      try {
-        clock.clearMeasures(name);
-        clock.measure(name, { start: navigationStart, end: clock.now(), detail: { id } });
-      } catch { /* Unsupported User Timing API must not affect a card. */ }
-    }
-    let painted = !!kept;
-    let fallbackElapsed = false;
-    let renderFailed = false;
-    let settled = !!kept;
-    let slot = !kept;
-    let nextHeight: number | undefined;
-    let holdTimer: number | undefined;
+      try { clock.clearMeasures(name); clock.measure(name, { start: navigationStart, end: clock.now(), detail: { id } }); }
+      catch { /* optional User Timing API */ }
+    };
     const freeSlot = () => { if (slot) { slot = false; finishOpening(); } };
-    let fallback: number | undefined;
-    let renderWatchdog: number | undefined;
-    let sent: string | undefined;
-    let lastHeight = 0;
-    function sendLayout(resized = false) {
+    const sendLayout = (resized = false) => {
       const availableHeight = expanded ? Math.round(stage.getBoundingClientRect().height || stage.clientHeight) : 0;
       if (resized && availableHeight === lastHeight) return;
       lastHeight = availableHeight;
       child.contentWindow?.postMessage({ type: "lh-marimo-layout", expanded, availableHeight }, origin);
-    }
+    };
     postLayout = sendLayout;
     const watchStage = () => observeStage(stage, child, origin, nav, () => { if (expanded) sendLayout(true); });
-    function applyHeight() {
+    const applyHeight = () => {
       win.clearTimeout(holdTimer);
       holdTimer = undefined;
       if (nextHeight !== undefined && !expanded) sizer.autoResize(nextHeight);
-    }
+    };
     syncTheme = () => {
       if (!ready || !child.contentWindow) return;
       const key = JSON.stringify(palette);
@@ -562,7 +709,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
       child.contentWindow.postMessage({ type: "lh-marimo-theme", ...palette }, origin);
       sent = key;
     };
-    function reveal() {
+    const reveal = () => {
       if (revealed || connection === "disconnected" || (!ready && !settled) || (!painted && (renderFailed || !fallbackElapsed))) return;
       revealed = true;
       note(painted ? "reveal-after-hint" : "reveal-fallback");
@@ -571,49 +718,40 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
       stage.dataset.preview = String(!settled);
       child.inert = false;
       child.classList.add("lh-marimo-loaded");
-    }
-    function timeoutFailure(text: string) {
+    };
+    const timeoutFailure = (text: string) => {
       if (renderFailed || connection !== "waiting") return;
-      // A deadline is not a navigation boundary: the same notebook can still finish.
       connection = "timed-out";
       freeSlot();
       fail(text, "You can keep waiting or retry to reload the notebook.", "Notebook is taking longer than expected");
-    }
-    // A bridge handshake, iframe load, or visible introduction is not completion.
-    const completion = kept ? undefined : win.setTimeout(() => {
-      timeoutFailure("No completed notebook output was reported in 45 seconds.");
-    }, 45_000);
-    const timeout = kept ? undefined : win.setTimeout(() => {
-      timeoutFailure("No bridge handshake within 10 seconds.");
-    }, 10_000);
+    };
+
+    const completion = kept ? undefined : win.setTimeout(() => timeoutFailure("No completed notebook output was reported in 45 seconds."), 45_000);
+    const timeout = kept ? undefined : win.setTimeout(() => timeoutFailure("No bridge handshake within 10 seconds."), 10_000);
     nav.addEventListener("abort", () => {
-      win.clearTimeout(timeout);
-      win.clearTimeout(completion);
-      win.clearTimeout(holdTimer);
+      for (const t of [timeout, completion, holdTimer, fallback, renderWatchdog]) win.clearTimeout(t);
       freeSlot();
-      win.clearTimeout(fallback);
-      win.clearTimeout(renderWatchdog);
     }, { once: true });
     child.addEventListener("load", () => {
       if (!painted) fallback = win.setTimeout(() => { fallbackElapsed = true; reveal(); }, 1800);
     }, { signal: nav, once: true });
+
     win.addEventListener("message", event => {
-      if (!child.contentWindow || event.source !== child.contentWindow || event.origin !== origin) return;
-      const data = event.data;
-      if (!data || typeof data !== "object" || Array.isArray(data) || connection === "disconnected") return;
-      switch (data.type) {
+      if (!child.contentWindow || event.source !== child.contentWindow || event.origin !== origin || connection === "disconnected") return;
+      const msg = parseBridgeMessage(event.data);
+      if (!msg) return;
+      switch (msg.type) {
         case "lh-marimo-ready":
           if (ready) return;
           note("bridge-ready");
           win.clearTimeout(timeout);
           watchStage();
           ready = true;
-          // Ignore provisional resizes until paint supplies a measured height or output settles.
           holdTimer = win.setTimeout(applyHeight, 2500);
           progress.textContent = "Waiting for notebook output…";
           if (!painted && !renderFailed && renderWatchdog === undefined) {
             renderWatchdog = win.setTimeout(() => {
-              if (fallback === undefined) return timeoutFailure("No iframe load or paint within 4.5 seconds of connecting.");
+              if (fallback === undefined) { timeoutFailure("No iframe load or paint within 4.5 seconds of connecting."); return; }
               fallbackElapsed = true;
               reveal();
             }, 4500);
@@ -626,22 +764,22 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
           options.onEscape();
           break;
         case "lh-marimo-step":
-          if (expanded && (data.step === 1 || data.step === -1)) options.onStep?.(data.step);
+          if (expanded) options.onStep?.(msg.step);
           break;
         case "lh-marimo-paint":
         case "lh-marimo-painted":
           if (painted) return;
           note("paint-hint");
           painted = true;
-          if (!expanded && Number.isFinite(data.height) && data.height > 0) {
-            nextHeight = data.height;
-            sizer.autoResize(data.height);
+          if (!expanded && msg.height !== undefined && Number.isFinite(msg.height) && msg.height > 0) {
+            nextHeight = msg.height;
+            sizer.autoResize(msg.height);
           }
           reveal();
           break;
         case "lh-marimo-rendered":
         case "lh-marimo-settled":
-          if (!settled && (ready || data.type === "lh-marimo-rendered")) {
+          if (!settled && (ready || msg.type === "lh-marimo-rendered")) {
             settled = painted = true;
             dropPrevious();
             freeSlot();
@@ -650,10 +788,7 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
             win.clearTimeout(completion);
             note("settled");
             connection = "complete";
-            if (!renderFailed) {
-              banner.hidden = true;
-              onState("ready");
-            }
+            if (!renderFailed) { banner.hidden = true; onState("ready"); }
             dismiss.hidden = false;
             status.hidden = true;
             reveal();
@@ -664,24 +799,25 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
           connection = "disconnected";
           freeSlot();
           child.inert = true;
-          fail(typeof data.reason === "string" && data.reason.trim() ? data.reason : "Connection to the Python kernel lost.",
+          fail(msg.reason?.trim() ? msg.reason : "Connection to the Python kernel lost.",
             "Reload to start a new Python session.", "Notebook session disconnected");
           break;
         case "lh-marimo-height":
         case "lh-marimo-resize":
-          if (expanded || !Number.isFinite(data.height) || data.height <= 0) break;
-          nextHeight = data.height;
+          if (expanded) break;
+          nextHeight = msg.height;
           if (settled || holdTimer === undefined) applyHeight();
           break;
         case "lh-marimo-error":
           if (!renderFailed) {
             renderFailed = true;
             freeSlot();
-            fail(typeof data.message === "string" && data.message ? data.message : "Notebook reported an error.");
+            fail(msg.message || "Notebook reported an error.");
           }
           break;
       }
     }, { signal: nav });
+
     keep = () => {
       if (!frame || frame !== child || !settled || renderFailed || connection !== "complete") return;
       if (parkFrame(routeKey, child, origin, nextHeight ?? 0, store.state.settings.sessionTtlSeconds)) frame = undefined;
@@ -703,15 +839,14 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
     child.src = url;
     stage.append(child);
   }
+
   function reload() {
     if (signal.aborted) return;
-    if (!store.state.loaded || store.state.error) {
-      clearSettingsWait(); void store.resync(); return;
-    }
+    if (!store.state.loaded || store.state.error) { settingsWatch.clear(); void store.resync(); return; }
     if (!trusted()) return;
-    const stalled = startupStalled;
+    const stalled = startupWatch.stalled;
     const refreshRuntime = connection === "timed-out" || connection === "disconnected" || store.state.runtime.phase !== "ready";
-    endStartupWait();
+    startupWatch.clear();
     if (frame && connection === "complete" && !refreshRuntime && banner.hidden) {
       dropPrevious();
       previous = frame;
@@ -720,18 +855,20 @@ export function mountMarimoFrame(container: HTMLElement, options: FrameOptions) 
       previous.classList.add("lh-marimo-previous");
     }
     clearNavigation();
-    if (stalled) {
-      watchStartup();
-      void store.resync();
-      return;
-    }
+    if (stalled) { watchStartup(); void store.resync(); return; }
     if (refreshRuntime) { watchStartup(); void start(); }
     else render();
   }
+
   signal.addEventListener("abort", () => {
     if (options.shouldPark?.()) keep?.();
     if (attachRetry !== undefined) win.cancelAnimationFrame(attachRetry);
-    clearSettingsWait(); endStartupWait(); win.clearTimeout(settling); io?.disconnect(); clearFrame(); root.remove();
+    settingsWatch.clear();
+    startupWatch.clear();
+    win.clearTimeout(settling);
+    io?.disconnect();
+    clearFrame();
+    root.remove();
   }, { once: true });
   beforeRemoval(root, signal, () => keep?.());
   store.subscribe(signal, render);

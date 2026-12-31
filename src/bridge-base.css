@@ -1,0 +1,81 @@
+@property --lh-tex-size{syntax:"<length>";inherits:true;initial-value:25px}
+:root{color-scheme:light;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;--content-width:100%!important;--content-width-medium:100%!important;--lh-bg:#fcfcfa;--lh-fg:#18181b;--lh-muted:#f1f2f3;--lh-muted-fg:#52525b;--lh-border:#d8dadd;--lh-tangle:#1d4ed8;--lh-tangle-border:rgba(29,78,216,.5);--lh-body:var(--lh-sans,Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif)}
+:root.dark{color-scheme:dark;--lh-bg:#141414;--lh-fg:#e8eaed;--lh-muted:#222428;--lh-muted-fg:#b4bac4;--lh-border:#393c41;--lh-tangle:#60a5fa;--lh-tangle-border:rgba(96,165,250,.55)}
+.lh-embed :is(.marimo-watermark,#marimo-footer,[data-testid=marimo-logo],[data-testid=marimo-badge],[data-testid=notebook-actions-dropdown],[data-testid=app-config-button],[aria-label="App menu"]){display:none!important}
+/* Marimo's floating notebook outline renders a dash for each heading, even in an embed. */
+.lh-embed .fixed.right-8[class~="top-[25vh]"]:has(>.items-end>[class~="h-[2px]"]){display:none!important}
+/* Suppress the default divider on a pane's first metric strip. */
+.lh-embed [data-lh-pane] > dl[data-lh-metrics]:first-child,.lh-embed [data-lh-pane] > span:first-child > dl[data-lh-metrics]:first-child,.lh-embed [data-lh-pane] > div:first-child > dl[data-lh-metrics]:first-child{--lh-metrics-rule:0;--lh-metrics-pt:0}
+.vega-actions-wrapper,.vega-actions,details[title="Click to view actions"]{display:none!important}
+html.lh-embed,.lh-embed body,.lh-embed #root,.lh-embed #App{background:var(--lh-bg)!important;color:var(--lh-fg)!important;font-family:var(--lh-body);font-variant-numeric:tabular-nums}
+.lh-embed,.lh-embed *{scrollbar-width:thin;scrollbar-color:var(--lh-border) transparent}
+.lh-embed #App{padding:.9rem 1.25rem 1rem!important;max-width:100%!important}
+.lh-embed #App{
+&>div{width:100%!important;max-width:var(--lh-stage,100%)!important;margin-inline:auto!important;padding:0!important;min-width:0}
+&>div>.pb-24{padding-bottom:0!important}
+& .marimo-cell{background:transparent!important}
+& :is(.markdown,p,li,h1,h2,h3){font-family:var(--lh-body);color:inherit}
+& :is(h1,h2,h3){font-weight:600;letter-spacing:-.02em;line-height:1.25;text-wrap:balance}
+& h1{font-size:1.45rem}
+& h2{font-size:1.28rem}
+& h3{font-size:clamp(1.12rem,1.02rem + .38vw,1.3rem)!important;font-weight:600!important;letter-spacing:-.015em;line-height:1.28}
+& :is(h1,h2,h3):first-child{margin-top:0}
+& :is(h1,h2,h3):last-child{margin-bottom:0}
+& :is(p,li){line-height:1.62;max-inline-size:74ch;text-wrap:pretty}
+& :is(code,pre){font-family:var(--lh-mono,ui-monospace,Consolas,monospace)}
+& [data-lh-pane] pre{white-space:pre-wrap;overflow-wrap:anywhere}
+& :not(pre)>code{background:var(--lh-muted);color:var(--lh-fg);padding:.1em .3em;border-radius:.25em;font-size:.9em}
+}
+.lh-embed{--lh-tex-size:clamp(1.38rem,1.1rem + .85vw,1.75rem);--lh-tex-align:center}
+.lh-embed [data-lh-pane]>*{--lh-tex-size:clamp(1.2rem,.9rem + 2.2cqi,1.58rem)}
+.lh-embed [data-lh-pane=left]>*{--lh-tex-align:start}
+.lh-embed .katex,marimo-tex{color:inherit}
+.lh-embed .katex-display,marimo-tex .katex-display{margin:.4rem 0 .6rem!important;padding:.15rem 0!important;background:transparent!important;border:0!important;overflow:visible!important;text-align:var(--lh-tex-align)}
+.lh-embed .katex-display>.katex,marimo-tex .katex-display>.katex{font-size:calc(var(--lh-tex-size) * var(--lh-tex-scale,1))!important;text-align:inherit}
+.lh-embed .katex :is(.sizing.reset-size6.size1,.reset-size3.size1){font-size:.62em!important}
+.lh-embed [data-lh-pane=left] marimo-ui-element:has(>:is(marimo-slider,marimo-range-slider)),.lh-embed [data-lh-pane=left] :is(marimo-slider,marimo-range-slider){display:block!important;width:100%!important}
+.lh-embed #vg-tooltip-element{background:var(--lh-bg);color:var(--lh-fg);border-color:var(--lh-border);font-family:var(--lh-body)}
+.lh-embed #vg-tooltip-element td.key{color:var(--lh-muted-fg)}
+.lh-embed marimo-button[data-kind*=neutral] button,.lh-embed button[data-kind*=neutral]{background:var(--lh-muted)!important;color:var(--lh-fg)!important;border-color:var(--lh-border)!important;box-shadow:none!important}
+.lh-embed marimo-button[data-kind*=neutral] button:hover,.lh-embed button[data-kind*=neutral]:hover{background:color-mix(in srgb,var(--lh-muted),var(--lh-fg) 8%)!important}
+.lh-embed .output-area{overflow-x:auto}
+.lh-embed .output-area:has(marimo-tex,.katex-display){overflow:visible!important}
+.lh-embed [style*="flex: 1 1 0%"][style*="min-width: 0px"]>[style*="flex-flow: column"]{min-width:0}
+.lh-embed [data-lh-pane]{container:lh-pane / inline-size}
+:where(.lh-embed [data-lh-pane]) dl[style*=auto-fit]:has(>:nth-child(3)){gap:.625rem 1rem!important;grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr))!important}
+@container lh-pane (width < 35rem){dl[style*=auto-fit]:has(>:nth-child(4):last-child){grid-template-columns:repeat(2,minmax(0,1fr))!important}
+}
+@container lh-pane (width < 26rem){dl[style*=auto-fit]:has(>:nth-child(3):last-child){grid-template-columns:1fr!important}
+}
+@container lh-pane (17rem <= width < 44rem){dl[style*=auto-fit]:has(>:nth-child(5):last-child){grid-template-columns:repeat(3,minmax(0,1fr))!important}
+}
+@container lh-pane (26rem <= width < 53rem){dl[style*=auto-fit]:has(>:nth-child(6):last-child){grid-template-columns:repeat(3,minmax(0,1fr))!important}
+}
+@media(min-width:781px){.lh-embed #App>div:has([data-lh-pane]){max-width:1600px!important}
+.lh-embed #App .flex.flex-col:has(>.marimo-cell [data-lh-pane=left]):has(>.marimo-cell [data-lh-pane=right]){display:grid!important;grid-template-columns:fit-content(54%) minmax(0,1fr);column-gap:clamp(1.25rem,2vw,2rem);row-gap:.6rem;align-items:start!important;>.marimo-cell{grid-column:1 / -1;min-width:0}
+>.marimo-cell:not(:has(.output-area *)){display:none!important}
+>.marimo-cell:has([data-lh-pane=left]){grid-column:1;width:auto;max-width:100%}
+>.marimo-cell:has([data-lh-pane=right]){grid-column:2;min-width:0}
+}
+.lh-embed [data-lh-pane=left]{width:clamp(19rem,38vw,38rem)}
+}
+@media(max-width:780px){.lh-embed [data-lh-pane]{width:100%!important}
+}
+@media(min-width:480px)and (max-width:780px){.lh-embed [data-lh-pane=left]:not(:has(marimo-anywidget,marimo-form,marimo-code-editor,marimo-plotly,marimo-image-comparison)){>[style*="flex-flow: column"]{flex-flow:row wrap!important;align-items:center!important;column-gap:1.5rem!important;>*{flex:0 1 auto;min-width:0}
+>:is(:has(>marimo-slider,>marimo-range-slider,>marimo-number,>marimo-dropdown,>marimo-radio),.markdown,[style*="display: flex"]){display:block;flex:1 1 14rem!important}
+>:has(marimo-tex,.katex-display){flex:1 1 100%!important}
+>[style*="display: flex"]{display:flex!important}
+}
+}
+}
+@media(min-width:561px){.lh-embed :is([style*="flex-flow: row"],[style*="flex-flow: wrap"]):has(marimo-anywidget,marimo-matrix):not(:has(marimo-plotly,canvas,img)){justify-content:center!important;column-gap:4.5rem!important}
+}
+@media(max-width:560px){.lh-embed [style*="flex-flow: row"]:has(>marimo-ui-element>marimo-anywidget){flex-wrap:wrap!important;justify-content:center!important}
+}
+.lh-embed [style*="flex-flow: row"]:has(>marimo-ui-element>marimo-button){flex-wrap:wrap!important}
+.lh-embed marimo-ui-element:has(>marimo-button){flex:0 0 auto}
+@media(min-width:781px){.lh-embed [data-lh-pane=left]>:is([style*="flex-flow: row"],[style*="flex-flow: wrap"]):has(>marimo-ui-element>marimo-anywidget){flex-flow:column nowrap!important;align-items:flex-start!important;justify-content:flex-start!important;gap:1rem!important}
+}
+html.lh-inline{min-height:0!important;height:auto!important;overflow-y:auto!important;scrollbar-gutter:stable}
+html.lh-inline body,html.lh-inline body[data-scroll-locked],html.lh-inline #root,html.lh-inline #App{min-height:0!important;height:auto!important;overflow:visible!important;margin-right:0!important;padding-right:0!important}
+html.lh-inline body[data-scroll-locked]{position:static!important}

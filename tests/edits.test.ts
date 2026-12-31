@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyExactEdit, lineWindow } from "../src/edits.ts";
+import { applyExactEdit, lineWindow } from "../src/notebook-ops.ts";
 
 test("exact edits reject ambiguous or overlapping anchors and preserve unrelated bytes", () => {
   const code = "# 🧬\r\namount = f'α {x + 3}'\r\n";

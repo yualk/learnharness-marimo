@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { Store } from "../src/store.ts";
-import { activation, writer } from "../src/storage/claims.ts";
+import { activation, writer } from "../src/store.ts";
 
 function setup(t: TestContext) {
   const dir = fs.mkdtempSync(join(tmpdir(), "lh-activation-")), claims = join(dir, ".visualizer-claims");

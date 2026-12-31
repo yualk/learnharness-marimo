@@ -3,8 +3,9 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import assert from "node:assert/strict";
 import { DEFAULT_SETTINGS, RPC_OPS, TOPICS, type VisualizerRecord } from "../src/contract.ts";
-import { initialState, hydrate, reduceNotification } from "../src/ui-state.ts";
+import { initialState, hydrate, reduceNotification } from "../src/main.ts";
 import { buildHostThemePalette, resolveDark } from "../src/ui-frame.ts";
+import { BRIDGE_HTML_PY } from "../src/py-runtime.ts";
 import { extractToolDetails, extractToolDiagnostic, isFailedDraft, toolRenderer } from "../src/ui-card.ts";
 
 import { bridge, first, mountedCard } from "./loading-ui-fixture.ts";
@@ -112,8 +113,7 @@ test("tool renderer accepts output or native result details but rejects failed, 
 
 function inlineNotebook(frameMs = 0) {
   const motion = Object.assign(new EventTarget(), { matches: false });
-  const source = readFileSync(new URL("../src/runtime/host-bridge.ts", import.meta.url), "utf8");
-  const script = source.match(/<script>([\s\S]*?lh-marimo-ready[\s\S]*?)<\/script>/)![1]!;
+  const script = BRIDGE_HTML_PY.match(/<script>([\s\S]*?lh-marimo-ready[\s\S]*?)<\/script>/)![1]!;
   const win = Object.assign(new EventTarget(), { innerWidth: 720 });
   const heights: number[] = [];
   const messages: string[] = [];
@@ -540,8 +540,7 @@ test("comparison images reserve decoded height through reloads but release it on
 });
 
 test("formula widgets keep intrinsic width and comparison sliders fill the host", () => {
-  const source = readFileSync(new URL("../src/runtime/host-bridge.ts", import.meta.url), "utf8");
-  const css = source.match(/<style id="lh-widget-styles">([\s\S]*?)<\/style>/)![1]!;
+  const css = BRIDGE_HTML_PY.match(/<style id="lh-widget-styles">([\s\S]*?)<\/style>/)![1]!;
   const formulas = css.match(/\.latex-tangle,\s*\.formula-animation\s*\{([^}]*)\}/)![1]!;
   assert.doesNotMatch(formulas, /container-type:\s*inline-size/);
   assert.match(formulas, /min-width:\s*min\(100%, 260px\)/);

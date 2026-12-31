@@ -14,7 +14,7 @@ export async function checkRuntimeAdmission(runtime: MarimoRuntime, base: string
   await health.body?.cancel();
   const source="@app.cell\ndef _():\n    return\n";
   assert.match((await runtime.normalizeCode(source)).code,/app = marimo.App/);
-  const post=(code:string,signal?:AbortSignal)=>fetch(base+"/lh-api/normalize",{method:"POST",headers,body:JSON.stringify({code}),signal});
+  const post=(code:string,signal?:AbortSignal)=>fetch(base+"/lh-api/normalize",{method:"POST",headers,body:JSON.stringify({code}),signal:signal ?? null});
   assert.equal((await post("x".repeat(MAX_CODE_BYTES+1))).status,413);
   // Hold two streaming request bodies open without starting two ML workers.
   const controllers=[new AbortController(),new AbortController()];

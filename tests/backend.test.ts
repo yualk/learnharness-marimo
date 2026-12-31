@@ -15,11 +15,11 @@ import { activate } from "../src/backend.ts";
 import { DEFAULT_SETTINGS, MAX_CODE_BYTES, RPC_OPS, TOOL_NAMES, TOPICS, buildNotebookUrl,
   isMarimoToolDetails, isValidRouteSlug, isValidVisualizerId, normalizePackageList,
   normalizeSettings, parseSettings, parseSettingsPatch, slugifyTitle, stripBom } from "../src/contract.ts";
-import { normalizeNotebookSource } from "../src/helpers.ts";
+import { normalizeNotebookSource } from "../src/notebook-ops.ts";
 import { buildTeacherInstructions, getWidgetHelp } from "../src/instructions.ts";
 import { MarimoRuntime, resolvePythonInstaller } from "../src/marimo-server.ts";
-import { HOST_AUDIT_PY } from "../src/runtime/host-audit.ts";
-import { OWNER_SHUTDOWN_PY } from "../src/runtime/owner-shutdown.ts";
+import { HOST_AUDIT_PY } from "../src/py-runtime.ts";
+import { OWNER_SHUTDOWN_PY } from "../src/py-runtime.ts";
 import { Store } from "../src/store.ts";
 
 import { SAMPLE_ML_NOTEBOOK } from "./fixtures/sample-ml-notebook.ts";
@@ -34,7 +34,7 @@ function temp(t: TestContext) {
 const draft = { title: "Loss & Learning", summary: "Tune a rate", code: SAMPLE_ML_NOTEBOOK, packages: [], sessionId: "chat" };
 
 test("virtual-file grace honors mixed media and module deadlines and bounds retired media", async () => {
-  const source = fs.readFileSync(new URL("../src/runtime/host-server.ts", import.meta.url), "utf8");
+  const source = fs.readFileSync(new URL("../src/py-runtime.ts", import.meta.url), "utf8");
   const patch = source.slice(source.indexOf("    _orig_vf_store ="), source.indexOf("except Exception as _vf_err:"));
   const code = String.raw`
 import sys, threading, time
@@ -693,21 +693,23 @@ def _():
     return
 `).replaceAll("\n", "\r\n");
       const cold = await runtime.validateCode(code());
-      assert.ok(cold.ok, cold.error);
+      assert.ok(cold.ok, cold.ok ? "" : cold.error);
       // A Windows venv may put a launcher between the host and Python.
       const pid = await readyWorker();
       const warm = await runtime.validateCode(code(pid));
-      assert.ok(warm.ok, warm.error);
+      assert.ok(warm.ok, warm.ok ? "" : warm.error);
       assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
       t.diagnostic(`warm ${warm.durationMs}ms vs cold ${cold.durationMs}ms`);
       assert.ok(warm.durationMs <= cold.durationMs + 1000, "preloaded validation exceeded the scheduler allowance");
       await readyWorker();
       const premature = await runtime.validateCode(header + cell("x", "", "__import__('os')._exit(0)"));
+      assert.ok(!premature.ok);
       assert.equal(premature.stage, "runtime");
-      assert.match(premature.error!, /completion receipt/);
+      assert.match(premature.error, /completion receipt/);
       const failure = await runtime.validateCode(header + cell("x", "", "1 / 0"));
+      assert.ok(!failure.ok);
       assert.equal(failure.stage, "runtime");
-      assert.match(failure.error!, /ZeroDivisionError/);
+      assert.match(failure.error, /ZeroDivisionError/);
     });
     await t.test("validation strips credentials, preserves Python settings and kills timed-out descendants", async () => {
       const pidFile = join(dir, "descendant.pid");
@@ -747,8 +749,9 @@ def _():
     urllib.request.urlopen('https://example.invalid/data.csv')
     return
 `);
+      assert.ok(!result.ok);
       assert.equal(result.stage, "runtime");
-      assert.match(result.error!, /Offline visualizer: network access is disabled/);
+      assert.match(result.error, /Offline visualizer: network access is disabled/);
     });
     await t.test("validation notes sliders that change nothing or fail, and never blocks on them", async () => {
       const lesson = (result: string) => runtime.validateCode(header + cell("mo", "", "__import__('marimo')") +
@@ -760,7 +763,7 @@ def _(level, mo):
 `);
       const notes = async (result: string) => {
         const checked = await lesson(result);
-        assert.equal(checked.ok, true, checked.error);
+        assert.ok(checked.ok, checked.ok ? "" : checked.error);
         return checked.warnings.join("\n");
       };
       assert.match(await notes("min(level.value, 1)"), /\[inert-control\].*'level'.*changes only once/);
@@ -774,7 +777,8 @@ def _(level, mo):
       ["runtime", header + cell("x", "", "1 / 0")],
     ] as const) {
       const result = await runtime.validateCode(code);
-      t.diagnostic(`${stage}: ${result.durationMs} ms · ${result.error?.slice(-110)}`);
+      assert.ok(!result.ok);
+      t.diagnostic(`${stage}: ${result.durationMs} ms · ${result.error.slice(-110)}`);
       assert.equal(result.stage, stage, JSON.stringify(result));
       assert.equal(result.ok, false);
     }
@@ -828,7 +832,7 @@ def _(
       assert.match(code, /if __name__ == "__main__":\n    app.run\(\)\n$/);
       assert.equal(normalizeNotebookSource(code).code, code);
       const checked = await runtime.validateCode(code);
-      assert.ok(checked.ok, checked.error);
+      assert.ok(checked.ok, checked.ok ? "" : checked.error);
       assert.deepEqual(checked.warnings, []);
       const file = join(dir, "portable.py");
       fs.writeFileSync(file, code);
@@ -956,7 +960,7 @@ def _(lh_code_lab):
     lab = lh_code_lab("${"x = " + "1 + ".repeat(24) + "1"}")
     lab
     return (lab,)`);
-      assert.ok(longCodeLine.ok, longCodeLine.error);
+      assert.ok(longCodeLine.ok, longCodeLine.ok ? "" : longCodeLine.error);
       assert.match(longCodeLine.warnings.join(), /\[codelab-line-width\]/);
 
       const brTick = await check(`@app.cell
@@ -971,7 +975,7 @@ def _(go, lh_plotly):
     _f.update_layout(margin=dict(b=45))
     lh_plotly(_f)
     return`);
-      assert.ok(brTick.ok, brTick.error);
+      assert.ok(brTick.ok, brTick.ok ? "" : brTick.error);
       assert.match(brTick.warnings.join(), /\[multiline-tick-margin\]/);
 
       const sweep = (sweepCell: string, params: string, use: string) => `@app.cell
@@ -993,10 +997,10 @@ def _(${params}):
     return`;
       const fits = "[SVC(gamma=k).fit([[0], [1]], [0, 1]).score([[0], [1]], [0, 1]) for k in (1, 2)]";
       const repeated = await check(sweep("", "SVC, g, mo", `_scores = ${fits}`));
-      assert.ok(repeated.ok, repeated.error);
+      assert.ok(repeated.ok, repeated.ok ? "" : repeated.error);
       assert.match(repeated.warnings.join(), /\[repeated-fits\].*'g'/);
       const split = await check(sweep(`@app.cell\ndef _(SVC):\n    scores = ${fits}\n    return (scores,)\n\n`, "g, mo, scores", "_scores = scores"));
-      assert.ok(split.ok, split.error);
+      assert.ok(split.ok, split.ok ? "" : split.error);
       assert.doesNotMatch(split.warnings.join(), /repeated-fits/);
 
       const tangle = (digits: string) => check(`@app.cell
@@ -1017,7 +1021,7 @@ def _():
     assert (_f.layout.margin.l, _f.layout.margin.r, _f.layout.margin.b) == (0, 0, 0)
     _shown
     return`);
-      assert.ok(solid.ok, solid.error);
+      assert.ok(solid.ok, solid.ok ? "" : solid.error);
 
       const loneSquare = await check(`@app.cell
 def _():
@@ -1038,17 +1042,20 @@ def _(g, go, lh_pane, lh_plotly):
     _f.update_yaxes(range=[0, 5], scaleanchor="x", scaleratio=1)
     lh_pane(lh_plotly(_f), "right")
     return`);
-      assert.ok(loneSquare.ok, loneSquare.error);
+      assert.ok(loneSquare.ok, loneSquare.ok ? "" : loneSquare.error);
 
       const hidden = await check("s = mo.ui.slider(1, 3)\n# %%\nif s.value > 1:\n    mo.md('big')\nelse:\n    mo.md('small')");
-      assert.match(hidden.error ?? "", /\[hidden-output\]/);
+      assert.ok(!hidden.ok);
+      assert.match(hidden.error, /\[hidden-output\]/);
       const parallel = await check("m = LogisticRegression(n_jobs=-1)\nmo.md(str(m))");
-      assert.match(parallel.error ?? "", /\[single-job\]/);
+      assert.ok(!parallel.ok);
+      assert.match(parallel.error, /\[single-job\]/);
       const silent = await check("x = 1");
+      assert.ok(!silent.ok);
       assert.equal(silent.stage, "layout");
-      assert.match(silent.error ?? "", /\[nothing-shown\]/);
+      assert.match(silent.error, /\[nothing-shown\]/);
       const loose = await check("a = mo.ui.slider(1, 9)\nb = mo.ui.slider(1, 9)\nlh_plotly(go.Figure(go.Bar(x=['p', 'q'], y=[a.value, b.value])))");
-      assert.ok(loose.ok, loose.error);
+      assert.ok(loose.ok, loose.ok ? "" : loose.error);
       assert.equal(loose.sliders, 2);
       assert.equal(loose.warnings.filter(text => text.includes("[free-axes]")).length, 1, "one note per axis, not per slider");
       const board = await check(`board = lh_board(points={"Start": (1, 1), "Goal": (8, 5)}, boxes=[(3, 2, 5, 4)], xlim=(0, 10), ylim=(0, 6), label="Drag the start or goal")
@@ -1056,7 +1063,7 @@ start, goal = board.points["Start"], board.points["Goal"]
 board.draw([dict(x=[start[0], goal[0]], y=[start[1], goal[1]], name="Path")])
 # %%
 lh_metrics({"Distance": f"{math.dist(board.points['Start'], board.points['Goal']):.2f} m"})`);
-      assert.ok(board.ok, board.error);
+      assert.ok(board.ok, board.ok ? "" : board.error);
 
       const traced = await check(`seen, q = [], ["A"]
 s = lh_steps(graph={"A": ["B", "C"], "B": ["D"]}, levels=["one", "two", "three"], axes={"W": ("row", "column")})
@@ -1069,18 +1076,19 @@ assert s.frames[0]["lists"]["Queue"] == ["A"] and s.frames[0]["grids"]["W"] == [
 assert s.frames[0]["vars"]["best"] == "∞" and s.frames[1]["path"] == ["A", "B"]
 assert s.frames[2]["done"] == ["A"] and s.frames[2]["on"] == [] and s.frames[2]["mark"] == {}, "facts stay, focus does not"
 s`);
-      assert.ok(traced.ok, traced.error);
+      assert.ok(traced.ok, traced.ok ? "" : traced.error);
       const example = getWidgetHelp(["example"]);
       const shown = await check(example.slice(example.indexOf("lh_title("), example.indexOf("Why it works")));
-      assert.ok(shown.ok, shown.error);
+      assert.ok(shown.ok, shown.ok ? "" : shown.error);
       assert.deepEqual(shown.warnings, [], "the example the model copies meets every rule");
       const thin = await check('lh_title("Why?", r"y = \\blue{x}")\nlh_plotly(go.Figure(go.Scatter(x=[1, 2], y=[1, 2])))');
-      assert.ok(thin.ok, thin.error);
+      assert.ok(thin.ok, thin.ok ? "" : thin.error);
       assert.match(thin.warnings.join(), /\[unfinished\].*second linked view.*lh_metrics/);
       const essay = await check('lh_title("Why?")\nmo.md("' + "word ".repeat(200) + '")');
       assert.match(essay.warnings.join(), /\[wall-of-text\]/);
 
       const unknown = await check('s = lh_steps(graph={"A": "B"})\ns.add("x", on="Q")\ns');
+      assert.ok(!unknown.ok);
       assert.equal(unknown.error, "ValueError: lh_steps: 'Q' is not in this drawing. Known: A, B\nAt: s.add(\"x\", on=\"Q\")", "a failure names the lesson line, not a traceback");
 
       const hiddenAnim = await check(`@app.cell
@@ -1093,7 +1101,7 @@ def _():
 def _(FormulaAnimation, mo):
     mo.accordion({"Steps": mo.ui.anywidget(FormulaAnimation(steps=[{"tex": "x=1", "note": "a"}]))})
     return`);
-      assert.ok(hiddenAnim.ok, hiddenAnim.error);
+      assert.ok(hiddenAnim.ok, hiddenAnim.ok ? "" : hiddenAnim.error);
       assert.match(hiddenAnim.warnings.join(), /\[expanded-derivations\]/);
 
       const mismatchedRow = await check(`@app.cell
@@ -1110,10 +1118,10 @@ def _(go, lh_plotly, mo):
     _b.update_layout(title="B", margin=dict(l=48, r=14, t=78, b=40))
     mo.hstack([lh_plotly(_a, height=340), lh_plotly(_b, height=420)], widths="equal", wrap=True)
     return`);
-      assert.equal(mismatchedRow.ok, false);
+      assert.ok(!mismatchedRow.ok);
       assert.equal(mismatchedRow.stage, "layout");
-      assert.match(mismatchedRow.error ?? "", /\[paired-chart-heights\]/);
-      assert.match(mismatchedRow.error ?? "", /\[paired-top-margins\]/);
+      assert.match(mismatchedRow.error, /\[paired-chart-heights\]/);
+      assert.match(mismatchedRow.error, /\[paired-top-margins\]/);
 
       const compliant = await check(`@app.cell
 def _():
@@ -1134,12 +1142,12 @@ def _(go, lh_pane, lh_plotly, mat):
     _f.update_yaxes(range=[-3, 3])
     lh_pane(lh_plotly(_f), "right")
     return`);
-      assert.equal(compliant.ok, true, compliant.error);
+      assert.ok(compliant.ok, compliant.ok ? "" : compliant.error);
       assert.deepEqual(compliant.warnings, []);
     });
     const validation = await runtime.validateCode(`\ufeff${draft.code}`);
     t.diagnostic(`sample: ${validation.durationMs} ms · warnings: ${validation.warnings.join("; ")}`);
-    assert.equal(validation.ok, true, validation.error);
+    assert.ok(validation.ok, validation.ok ? "" : validation.error);
     assert.deepEqual(validation.warnings, []);
     const record = store.createVisualizer(draft);
     const response = await fetch(buildNotebookUrl(base, record.routeSlug, false), { redirect: "manual" });
@@ -1335,7 +1343,7 @@ def _(go, lh_pane, lh_plotly, mat):
       assert.match(log,/\/r\/<cap>\/nb token=<redacted> secret=<redacted>/);
       assert.ok(!log.includes(cap) && !log.includes(secret) && !log.includes("abc123") && !log.includes("def456"));
       const result = await runtime.validateCode(header + "\n\n@app.cell\ndef _():\n    x = 42\n    [x]\n    return\n");
-      assert.ok(result.ok, result.error);
+      assert.ok(result.ok, result.ok ? "" : result.error);
       const recovered = await runtime.ensureStarted();
       assert.equal(recovered.phase, "ready");
       assert.notEqual((await health(recovered.baseUrl!)).pid, pid);

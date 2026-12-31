@@ -3,8 +3,8 @@ import test from "node:test";
 import { setImmediate as flush } from "node:timers/promises";
 import type { PluginUi } from "learnharness-plugin-api";
 import { RPC_OPS, TOPICS } from "../src/contract.ts";
-import { renderSettings } from "../src/ui-settings.ts";
-import { initialState, PluginStore } from "../src/ui-state.ts";
+import { renderSettings } from "../src/main.ts";
+import { initialState, PluginStore } from "../src/main.ts";
 import { bridge } from "./loading-ui-fixture.ts";
 
 test("unloaded rows stay disabled and runtime failures survive notifications until retry", async t => {

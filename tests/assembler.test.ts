@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { withoutHelpers, applyExactEdit } from "../src/edits.ts";
-import { normalizeNotebookSource } from "../src/helpers.ts";
+import { withoutHelpers, applyExactEdit } from "../src/notebook-ops.ts";
+import { normalizeNotebookSource } from "../src/notebook-ops.ts";
 import { getWidgetHelp } from "../src/instructions.ts";
 
 /** The generated cells, without the header, helper cell and run guard. */

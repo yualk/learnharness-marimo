@@ -4,7 +4,7 @@ import { setImmediate as flush } from "node:timers/promises";
 import { DEFAULT_SETTINGS, RPC_OPS, TOPICS } from "../src/contract.ts";
 import { mountedCard, first } from "./loading-ui-fixture.ts";
 import { toolRenderer } from "../src/ui-card.ts";
-import { dropParked, parkFrame } from "../src/ui-keepalive.ts";
+import { dropParked, parkFrame } from "../src/ui-frame.ts";
 
 test("host tool replacement aborts without flickering or reloading settled notebooks", async t => {
   const c = await mountedCard();
@@ -93,7 +93,7 @@ test("visible geometry opens immediately; preload margin and missing or empty ge
   t.after(() => c.activation.abort());
   c.emit({ topic: TOPICS.runtimeStatus, data: c.runtime });
   for (const boundingClientRect of [undefined, { top: 20, bottom: 20, height: 0 }, { top: -100, bottom: 0, height: 100 }]) {
-    c.observe({ isIntersecting: true, boundingClientRect });
+    c.observe(boundingClientRect ? { isIntersecting: true, boundingClientRect } : { isIntersecting: true });
     assert.equal(c.frames.length, 0);
     assert.ok(c.timers.has(120));
   }

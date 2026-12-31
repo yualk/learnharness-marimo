@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { PluginSettings } from "../src/contract.ts";
 import type { MarimoRuntime } from "../src/marimo-server.ts";
-import { envPython, readEnvPointer, renameWithRetry } from "../src/runtime/environment.ts";
+import { envPython, readEnvPointer, renameWithRetry } from "../src/store.ts";
 
 // Run in the existing real-uv suite: bootstrap only once. Extra distribution
 // never comes from PyPI. The shared uv cache supplies the already-installed

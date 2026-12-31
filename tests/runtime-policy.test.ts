@@ -6,9 +6,9 @@ import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { HOST_POLICY_PY, KERNEL_STARTUP_PY } from "../src/runtime/host-policy.ts";
-import { OWNER_SHUTDOWN_PY, VALIDATOR_CLEANUP_PY } from "../src/runtime/owner-shutdown.ts";
-import { childEnvironment, readEnvPointer, renameWithRetry, writeEnvPointer } from "../src/runtime/environment.ts";
+import { HOST_POLICY_PY, KERNEL_STARTUP_PY } from "../src/py-runtime.ts";
+import { OWNER_SHUTDOWN_PY, VALIDATOR_CLEANUP_PY } from "../src/py-runtime.ts";
+import { childEnvironment, readEnvPointer, renameWithRetry, writeEnvPointer } from "../src/store.ts";
 
 test("kernel guard serializes traced startup, permits re-entry, and bounds waits off the host loop", () => {
   const code = String.raw`

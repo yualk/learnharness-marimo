@@ -2,7 +2,7 @@ import * as assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
-import { OFFLINE_ASSETS_PY, OFFLINE_PY } from "../src/runtime/offline.ts";
+import { OFFLINE_ASSETS_PY, OFFLINE_PY } from "../src/py-runtime.ts";
 
 function probe(code: string) {
   const python = process.env.LH_CHART_PYTHON || (process.platform === "win32" ? "python" : "python3");
@@ -188,4 +188,41 @@ with ThreadPoolExecutor(1) as pool:
         assert subprocess.check_output(command).strip() == b'42'
 denied(subprocess.run, command)
 `);
+});
+
+test("runtime pins marimo and wigglystuff and clears broken venv readiness on failed startup", async () => {
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { MarimoRuntime, PINNED_RUNTIME_PACKAGES } = await import("../src/marimo-server.ts");
+  assert.equal(PINNED_RUNTIME_PACKAGES.marimo, "marimo==0.25.2");
+  assert.equal(PINNED_RUNTIME_PACKAGES.wigglystuff, "wigglystuff==0.6.3");
+
+  const dir = mkdtempSync(join(tmpdir(), "lh-broken-venv-"));
+  try {
+    const venvBin = join(dir, ".venv", process.platform === "win32" ? "Scripts" : "bin");
+    mkdirSync(venvBin, { recursive: true });
+    const fakePython = join(venvBin, process.platform === "win32" ? "python.exe" : "python");
+    writeFileSync(fakePython, "not-a-real-python-binary");
+    const marker = join(dir, ".venv", ".lh-marimo-0.25.2-v2");
+    writeFileSync(marker, "uv");
+    const runtime = new MarimoRuntime(dir);
+    assert.equal(runtime.status.venvReady, true);
+    await assert.rejects(() => runtime.ensureStarted(), /damaged or missing required packages/i);
+    assert.equal(runtime.status.venvReady, false);
+    assert.equal(existsSync(marker), false);
+    await runtime.dispose();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("installed wigglystuff matches every offline localization patch with zero warnings", {
+  skip: !process.env.LH_CHART_PYTHON && "Set LH_CHART_PYTHON to verify live wigglystuff offline patches",
+}, () => {
+  const result = spawnSync(process.env.LH_CHART_PYTHON!, ["-I", "-c", "from pathlib import Path\nimport sys\n" + OFFLINE_ASSETS_PY + "\n_localize_widgets('/lh-assets/math')\nassert not _OFFLINE_PATCH_WARNINGS, _OFFLINE_PATCH_WARNINGS\n"], {
+    encoding: "utf8", windowsHide: true, timeout: 15000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
 });

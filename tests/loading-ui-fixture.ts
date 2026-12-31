@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { PluginFrontendContext, PluginNotification } from "learnharness-plugin-api";
 import { DEFAULT_SETTINGS, PLUGIN_ID, type VisualizerRecord } from "../src/contract.ts";
-import { initialState, PluginStore } from "../src/ui-state.ts";
+import { initialState, PluginStore } from "../src/main.ts";
 import { toolRenderer } from "../src/ui-card.ts";
 export const first: VisualizerRecord = {
   id: "slope-123", revision: 1, title: "Slope", summary: "Rate of change", slug: "slope",

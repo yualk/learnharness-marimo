@@ -6,9 +6,9 @@ import test, { type TestContext } from "node:test";
 import type { ChatRecord, PluginBackendContext } from "learnharness-plugin-api";
 import { activate } from "../src/backend.ts";
 import { DEFAULT_SETTINGS, RPC_OPS, TOOL_NAMES, TOPICS, type RestoreVisualizerResult } from "../src/contract.ts";
-import { normalizeNotebookSource } from "../src/helpers.ts";
+import { normalizeNotebookSource } from "../src/notebook-ops.ts";
 import { MarimoRuntime } from "../src/marimo-server.ts";
-import { extractVisualizerStepsFromChat } from "../src/source/transcript-restore.ts";
+import { extractVisualizerStepsFromChat } from "../src/notebook-ops.ts";
 import { Store } from "../src/store.ts";
 import { first, mountedCard } from "./loading-ui-fixture.ts";
 
